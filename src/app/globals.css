@@ -1,0 +1,444 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="aurora"] {
+  --brand-color: #4f46e5;
+  --in-oklab: ;
+  --in-oklch: ;
+  --spring-easing: linear(
+    0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077,
+    1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%,
+    1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%,
+    0.997 69.8%, 1.003 76.9%, 1
+  );
+  color-scheme: light;
+
+  /* 页面与卡片 */
+  --page-bg: #f4f6fb;
+  --page-bg-image:
+    radial-gradient(at 0% 0%, color-mix(in oklab, #6366f1 9%, transparent) 0px, transparent 52%),
+    radial-gradient(at 100% 0%, color-mix(in oklab, #14b8a6 8%, transparent) 0px, transparent 48%),
+    radial-gradient(at 60% 100%, color-mix(in oklab, #f59e0b 6%, transparent) 0px, transparent 50%);
+  --page-text: #0f172a;
+  --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.9) 100%);
+  --card-border: color-mix(in oklab, #cbd5e1 65%, white);
+  --card-radius: 1rem;
+  --card-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 10px 28px -8px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --card-hover-border: color-mix(in oklab, #6366f1 42%, #cbd5e1);
+  --card-hover-shadow:
+    0 4px 10px rgba(79, 70, 229, 0.06),
+    0 18px 36px -10px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+
+  /* 顶部横幅与按钮 */
+  --hero-bg: linear-gradient(130deg, #1e1b4b 0%, #312e81 48%, #0f766e 100%);
+  --hero-shadow:
+    0 18px 40px -12px rgba(30, 27, 75, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --hero-radius: 1.25rem;
+  --btn-bg: linear-gradient(135deg, #4f46e5 0%, #4338ca 55%, #3730a3 100%);
+  --btn-shadow:
+    0 2px 6px rgba(79, 70, 229, 0.28),
+    0 8px 18px -4px rgba(67, 56, 202, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --btn-hover-shadow:
+    0 4px 12px rgba(79, 70, 229, 0.36),
+    0 12px 24px -4px rgba(67, 56, 202, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  --input-focus-border: #6366f1;
+  --input-focus-ring: color-mix(in oklab, #6366f1 18%, transparent);
+
+  /* 顶栏与侧边栏 */
+  --header-bg: rgba(255, 255, 255, 0.8);
+  --header-border: rgba(226, 232, 240, 0.75);
+  --sidebar-bg: linear-gradient(180deg, #0b0f1d 0%, #11172b 58%, #0c1222 100%);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-logo-frame: linear-gradient(135deg, #6366f1, #8b5cf6, #2dd4bf);
+  --sidebar-logo-inner: rgba(2, 6, 23, 0.85);
+  --sidebar-logo-icon: #a5b4fc;
+  --sidebar-title: #ffffff;
+  --sidebar-sub: rgba(165, 180, 252, 0.82);
+  --sidebar-item-text: #94a3b8;
+  --sidebar-item-hover-bg: rgba(255, 255, 255, 0.05);
+  --sidebar-item-hover-text: #f1f5f9;
+  --sidebar-icon-bg: rgba(255, 255, 255, 0.05);
+  --sidebar-icon-color: #94a3b8;
+  --sidebar-active-bg: linear-gradient(90deg, rgba(79, 70, 229, 0.92), rgba(124, 58, 237, 0.78));
+  --sidebar-active-border: rgba(129, 140, 248, 0.35);
+  --sidebar-active-text: #ffffff;
+  --sidebar-active-icon-bg: rgba(255, 255, 255, 0.16);
+  --sidebar-active-icon-color: #ffffff;
+  --sidebar-group-active-bg: rgba(255, 255, 255, 0.08);
+  --sidebar-group-active-text: #ffffff;
+  --sidebar-guide-border: rgba(255, 255, 255, 0.1);
+  --sidebar-user-bg: rgba(255, 255, 255, 0.05);
+  --sidebar-user-border: rgba(255, 255, 255, 0.1);
+  --sidebar-user-avatar: linear-gradient(45deg, #6366f1, #2dd4bf);
+}
+
+/* 方案 A：温润书院 · 教育暖调 */
+[data-theme="academy"] {
+  --brand-color: #0f766e;
+  --page-bg: #faf8f4;
+  --page-bg-image: none;
+  --page-text: #1c1917;
+  --card-bg: #ffffff;
+  --card-border: #e7e2d8;
+  --card-radius: 0.9rem;
+  --card-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --card-hover-border: #b8c9c4;
+  --card-hover-shadow: 0 10px 24px -10px rgba(15, 118, 110, 0.14);
+
+  --hero-bg: linear-gradient(130deg, #134e4a 0%, #0f766e 56%, #115e59 100%);
+  --hero-shadow: 0 14px 32px -12px rgba(19, 78, 74, 0.34);
+  --hero-radius: 1rem;
+  --btn-bg: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
+  --btn-shadow: 0 2px 6px rgba(15, 118, 110, 0.24);
+  --btn-hover-shadow: 0 6px 14px rgba(15, 118, 110, 0.32);
+  --input-focus-border: #0f766e;
+  --input-focus-ring: rgba(15, 118, 110, 0.16);
+
+  --header-bg: rgba(250, 248, 244, 0.88);
+  --header-border: #e7e2d8;
+  --sidebar-bg: #f2eee6;
+  --sidebar-border: #e5dfd3;
+  --sidebar-logo-frame: linear-gradient(135deg, #0f766e, #d97706);
+  --sidebar-logo-inner: #134e4a;
+  --sidebar-logo-icon: #fef3c7;
+  --sidebar-title: #1c1917;
+  --sidebar-sub: #78716c;
+  --sidebar-item-text: #57534e;
+  --sidebar-item-hover-bg: rgba(15, 118, 110, 0.07);
+  --sidebar-item-hover-text: #1c1917;
+  --sidebar-icon-bg: rgba(28, 25, 23, 0.05);
+  --sidebar-icon-color: #78716c;
+  --sidebar-active-bg: linear-gradient(90deg, #0f766e, #115e59);
+  --sidebar-active-border: #0f766e;
+  --sidebar-active-text: #ffffff;
+  --sidebar-active-icon-bg: rgba(255, 255, 255, 0.18);
+  --sidebar-active-icon-color: #ffffff;
+  --sidebar-group-active-bg: rgba(15, 118, 110, 0.1);
+  --sidebar-group-active-text: #0f766e;
+  --sidebar-guide-border: #dcd5c8;
+  --sidebar-user-bg: rgba(255, 255, 255, 0.72);
+  --sidebar-user-border: #e5dfd3;
+  --sidebar-user-avatar: linear-gradient(45deg, #0f766e, #d97706);
+}
+
+/* 方案 B：极简高效 · 飞书 / Linear 办公风 */
+[data-theme="linear"] {
+  --brand-color: #2563eb;
+  --page-bg: #f7f8fa;
+  --page-bg-image: none;
+  --page-text: #0f172a;
+  --card-bg: #ffffff;
+  --card-border: #e2e8f0;
+  --card-radius: 0.7rem;
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --card-hover-border: #93c5fd;
+  --card-hover-shadow: 0 6px 18px -6px rgba(37, 99, 235, 0.12);
+
+  --hero-bg: linear-gradient(125deg, #0f172a 0%, #1e3a8a 60%, #1d4ed8 100%);
+  --hero-shadow: 0 10px 24px -10px rgba(15, 23, 42, 0.28);
+  --hero-radius: 0.85rem;
+  --btn-bg: #2563eb;
+  --btn-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
+  --btn-hover-shadow: 0 4px 10px rgba(37, 99, 235, 0.32);
+  --input-focus-border: #2563eb;
+  --input-focus-ring: rgba(37, 99, 235, 0.15);
+
+  --header-bg: rgba(255, 255, 255, 0.92);
+  --header-border: #e2e8f0;
+  --sidebar-bg: #f8fafc;
+  --sidebar-border: #e2e8f0;
+  --sidebar-logo-frame: #2563eb;
+  --sidebar-logo-inner: #2563eb;
+  --sidebar-logo-icon: #ffffff;
+  --sidebar-title: #0f172a;
+  --sidebar-sub: #64748b;
+  --sidebar-item-text: #475569;
+  --sidebar-item-hover-bg: #eef2f7;
+  --sidebar-item-hover-text: #0f172a;
+  --sidebar-icon-bg: #eef2f7;
+  --sidebar-icon-color: #64748b;
+  --sidebar-active-bg: #eff6ff;
+  --sidebar-active-border: #bfdbfe;
+  --sidebar-active-text: #1d4ed8;
+  --sidebar-active-icon-bg: #dbeafe;
+  --sidebar-active-icon-color: #1d4ed8;
+  --sidebar-group-active-bg: #eff6ff;
+  --sidebar-group-active-text: #1d4ed8;
+  --sidebar-guide-border: #e2e8f0;
+  --sidebar-user-bg: #ffffff;
+  --sidebar-user-border: #e2e8f0;
+  --sidebar-user-avatar: linear-gradient(45deg, #2563eb, #0284c7);
+}
+
+/* 方案 C：青绿生机 · 成长森林风 */
+[data-theme="forest"] {
+  --brand-color: #059669;
+  --page-bg: #f4f8f6;
+  --page-bg-image:
+    radial-gradient(at 0% 0%, rgba(5, 150, 105, 0.08) 0px, transparent 52%),
+    radial-gradient(at 100% 0%, rgba(20, 184, 166, 0.08) 0px, transparent 48%),
+    radial-gradient(at 65% 100%, rgba(234, 88, 12, 0.05) 0px, transparent 50%);
+  --page-text: #0f2922;
+  --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(255, 255, 255, 0.92) 100%);
+  --card-border: #d5e5de;
+  --card-radius: 1rem;
+  --card-shadow:
+    0 1px 2px rgba(15, 41, 34, 0.04),
+    0 10px 26px -8px rgba(15, 41, 34, 0.07);
+  --card-hover-border: #6ee7b7;
+  --card-hover-shadow:
+    0 4px 10px rgba(5, 150, 105, 0.08),
+    0 16px 32px -10px rgba(15, 41, 34, 0.12);
+
+  --hero-bg: linear-gradient(130deg, #064e3b 0%, #047857 52%, #0f766e 100%);
+  --hero-shadow: 0 18px 38px -12px rgba(6, 78, 59, 0.36);
+  --hero-radius: 1.2rem;
+  --btn-bg: linear-gradient(135deg, #059669 0%, #047857 100%);
+  --btn-shadow:
+    0 2px 6px rgba(5, 150, 105, 0.28),
+    0 8px 16px -4px rgba(4, 120, 87, 0.3);
+  --btn-hover-shadow:
+    0 4px 12px rgba(5, 150, 105, 0.36),
+    0 12px 22px -4px rgba(4, 120, 87, 0.4);
+  --input-focus-border: #059669;
+  --input-focus-ring: rgba(5, 150, 105, 0.18);
+
+  --header-bg: rgba(244, 248, 246, 0.85);
+  --header-border: #d5e5de;
+  --sidebar-bg: linear-gradient(180deg, #081c16 0%, #0f2922 58%, #0a201a 100%);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-logo-frame: linear-gradient(135deg, #10b981, #14b8a6, #fbbf24);
+  --sidebar-logo-inner: rgba(6, 30, 23, 0.9);
+  --sidebar-logo-icon: #6ee7b7;
+  --sidebar-title: #ffffff;
+  --sidebar-sub: rgba(167, 243, 208, 0.78);
+  --sidebar-item-text: #94b4a8;
+  --sidebar-item-hover-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-item-hover-text: #ecfdf5;
+  --sidebar-icon-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-icon-color: #94b4a8;
+  --sidebar-active-bg: linear-gradient(90deg, rgba(5, 150, 105, 0.92), rgba(13, 148, 136, 0.82));
+  --sidebar-active-border: rgba(110, 231, 183, 0.35);
+  --sidebar-active-text: #ffffff;
+  --sidebar-active-icon-bg: rgba(255, 255, 255, 0.16);
+  --sidebar-active-icon-color: #ffffff;
+  --sidebar-group-active-bg: rgba(255, 255, 255, 0.09);
+  --sidebar-group-active-text: #ffffff;
+  --sidebar-guide-border: rgba(167, 243, 208, 0.16);
+  --sidebar-user-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-user-border: rgba(255, 255, 255, 0.1);
+  --sidebar-user-avatar: linear-gradient(45deg, #10b981, #0d9488);
+}
+
+/* 方案 D：典雅海蓝 · 集团汇报风 */
+[data-theme="executive"] {
+  --brand-color: #1d4ed8;
+  --page-bg: #f2f5f9;
+  --page-bg-image:
+    radial-gradient(at 0% 0%, rgba(29, 78, 216, 0.07) 0px, transparent 50%),
+    radial-gradient(at 100% 100%, rgba(180, 83, 9, 0.05) 0px, transparent 48%);
+  --page-text: #0f172a;
+  --card-bg: #ffffff;
+  --card-border: #d8e1ec;
+  --card-radius: 0.85rem;
+  --card-shadow:
+    0 1px 2px rgba(15, 30, 58, 0.04),
+    0 8px 22px -8px rgba(15, 30, 58, 0.08);
+  --card-hover-border: #93b4e8;
+  --card-hover-shadow:
+    0 4px 10px rgba(29, 78, 216, 0.08),
+    0 14px 28px -10px rgba(15, 30, 58, 0.14);
+
+  --hero-bg: linear-gradient(130deg, #0b162c 0%, #0f1e3a 45%, #1d4ed8 100%);
+  --hero-shadow:
+    0 18px 36px -12px rgba(15, 30, 58, 0.42),
+    inset 0 1px 0 rgba(251, 191, 36, 0.25);
+  --hero-radius: 1rem;
+  --btn-bg: linear-gradient(135deg, #1d4ed8 0%, #1e40af 100%);
+  --btn-shadow:
+    0 2px 6px rgba(29, 78, 216, 0.28),
+    0 8px 16px -4px rgba(30, 64, 175, 0.34);
+  --btn-hover-shadow:
+    0 4px 12px rgba(29, 78, 216, 0.36),
+    0 12px 22px -4px rgba(30, 64, 175, 0.44);
+  --input-focus-border: #1d4ed8;
+  --input-focus-ring: rgba(29, 78, 216, 0.18);
+
+  --header-bg: rgba(255, 255, 255, 0.88);
+  --header-border: #d8e1ec;
+  --sidebar-bg: linear-gradient(180deg, #0b162c 0%, #0f1e3a 58%, #0c1830 100%);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-logo-frame: linear-gradient(135deg, #3b82f6, #f59e0b);
+  --sidebar-logo-inner: #0b162c;
+  --sidebar-logo-icon: #fcd34d;
+  --sidebar-title: #ffffff;
+  --sidebar-sub: rgba(191, 219, 254, 0.8);
+  --sidebar-item-text: #94a9c9;
+  --sidebar-item-hover-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-item-hover-text: #f8fafc;
+  --sidebar-icon-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-icon-color: #94a9c9;
+  --sidebar-active-bg: linear-gradient(90deg, #1d4ed8, #2563eb);
+  --sidebar-active-border: rgba(251, 191, 36, 0.45);
+  --sidebar-active-text: #ffffff;
+  --sidebar-active-icon-bg: rgba(255, 255, 255, 0.16);
+  --sidebar-active-icon-color: #ffffff;
+  --sidebar-group-active-bg: rgba(255, 255, 255, 0.09);
+  --sidebar-group-active-text: #ffffff;
+  --sidebar-guide-border: rgba(191, 219, 254, 0.16);
+  --sidebar-user-bg: rgba(255, 255, 255, 0.06);
+  --sidebar-user-border: rgba(251, 191, 36, 0.2);
+  --sidebar-user-avatar: linear-gradient(45deg, #1d4ed8, #d97706);
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+    --in-oklch: in oklch;
+  }
+}
+
+@layer base {
+  body {
+    accent-color: var(--brand-color);
+    background-color: var(--page-bg);
+    background-image: var(--page-bg-image);
+    background-attachment: fixed;
+    color: var(--page-text);
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.25s ease, color 0.2s ease;
+  }
+}
+
+@layer components {
+  .card-surface {
+    background: var(--card-bg);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--card-border);
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .card-interactive {
+      transition:
+        transform 0.55s ease-out,
+        border-color 0.25s ease,
+        box-shadow 0.25s ease;
+      transition-timing-function: var(--spring-easing);
+    }
+    .card-interactive:hover {
+      transform: translateY(-3px);
+      border-color: var(--card-hover-border);
+      box-shadow: var(--card-hover-shadow);
+    }
+  }
+
+  .hero-aurora {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    border-radius: var(--hero-radius);
+    background: var(--hero-bg);
+    box-shadow: var(--hero-shadow);
+  }
+
+  .hero-aurora::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    opacity: 0.22;
+    background-image: radial-gradient(circle, rgba(255, 255, 255, 0.55) 1px, transparent 1.5px);
+    background-size: 20px 20px;
+    mask-image: linear-gradient(to right, rgba(0, 0, 0, 0.8), transparent 85%);
+  }
+
+  .sidebar-obsidian {
+    background: var(--sidebar-bg);
+    border-color: var(--sidebar-border);
+    color: var(--sidebar-title);
+  }
+
+  .sidebar-nav-item {
+    color: var(--sidebar-item-text);
+  }
+
+  .sidebar-nav-item:hover {
+    background: var(--sidebar-item-hover-bg);
+    color: var(--sidebar-item-hover-text);
+  }
+
+  .sidebar-nav-active {
+    color: var(--sidebar-active-text);
+  }
+
+  .sidebar-active-pill {
+    background: var(--sidebar-active-bg);
+    border: 1px solid var(--sidebar-active-border);
+  }
+
+  .sidebar-group-active {
+    background: var(--sidebar-group-active-bg);
+    color: var(--sidebar-group-active-text);
+  }
+
+  .header-surface {
+    background: var(--header-bg);
+    border-color: var(--header-border);
+  }
+
+  .btn-primary-glow {
+    background: var(--btn-bg);
+    color: #ffffff;
+    box-shadow: var(--btn-shadow);
+    transition: opacity 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .btn-primary-glow {
+      transition:
+        transform 0.45s ease-out,
+        box-shadow 0.2s ease;
+      transition-timing-function: var(--spring-easing);
+    }
+    .btn-primary-glow:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--btn-hover-shadow);
+    }
+    .btn-primary-glow:active {
+      transform: scale(0.98);
+    }
+  }
+
+  .input-refined {
+    background-color: rgba(255, 255, 255, 0.94);
+    border: 1px solid #cbd5e1;
+    border-radius: 0.65rem;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+
+  .input-refined:focus {
+    outline: none;
+    background-color: #ffffff;
+    border-color: var(--input-focus-border);
+    box-shadow: 0 0 0 3px var(--input-focus-ring);
+  }
+}
+
+@media (forced-colors: active) {
+  .card-surface,
+  .hero-aurora,
+  .btn-primary-glow {
+    border: 1px solid CanvasText;
+  }
+}

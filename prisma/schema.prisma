@@ -1,0 +1,335 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id               String          @id @default(cuid())
+  username         String          @unique
+  password         String
+  name             String
+  role             String // hr | training_ops | trainer | mentor_supervisor | mentor | project_supervisor | new_teacher | executive
+  project          String          @default("") // 项目主管/培训师归属项目；跨项目角色为空
+  department       String          @default("")
+  teacherProfileId String?         @unique
+  teacherProfile   TeacherProfile? @relation(fields: [teacherProfileId], references: [id], onDelete: SetNull)
+  mentorProfileId  String?         @unique
+  mentorProfile    MentorProfile?  @relation(fields: [mentorProfileId], references: [id], onDelete: SetNull)
+  createdAt        DateTime        @default(now())
+}
+
+model MentorProfile {
+  id             String                @id @default(cuid())
+  name           String                @unique
+  project        String
+  level          String                @default("认证导师") // 精英导师 | 资深导师 | 认证导师
+  specialty      String                @default("")
+  maxCapacity    Int                   @default(3)
+  status         String                @default("可带教") // 可带教 | 已满载 | 暂停带教
+  notes          String                @default("")
+  user           User?
+  teachers       TeacherProfile[]
+  assignedToLogs MentorAssignmentLog[] @relation("AssignedToMentor")
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+}
+
+model MentorAssignmentLog {
+  id           String         @id @default(cuid())
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  fromMentor   String         @default("")
+  toMentorId   String
+  toMentor     MentorProfile  @relation("AssignedToMentor", fields: [toMentorId], references: [id], onDelete: Cascade)
+  toMentorName String
+  assignedBy   String
+  reason       String         @default("新师初始分配")
+  createdAt    DateTime       @default(now())
+}
+
+model Cohort {
+  id              String           @id @default(cuid())
+  name            String           @unique
+  businessLine    String           @default("素养+素质")
+  startDate       String
+  endDate         String
+  pointsThreshold Int              @default(50)
+  status          String           @default("进行中") // 进行中 | 已结营
+  drawLocked      Boolean          @default(false)
+  drawLockedAt    String?
+  teachers        TeacherProfile[]
+  createdAt       DateTime         @default(now())
+}
+
+model TeacherProfile {
+  id                  String   @id @default(cuid())
+  candidateCode       String   @unique
+  name                String
+  gender              String
+  age                 Int
+  phone               String   @default("")
+  email               String   @default("")
+  hometown            String
+  isLocal             Boolean  @default(true)
+  university          String
+  schoolTag           String // 指定语言类 | 指定师范类 | 211 | 双一流 | 普通本科
+  education           String // 本科 | 硕士
+  isHighQualityEdu    Boolean  @default(false)
+  major               String
+  majorCategory       String // 语言专业 | 教育师范 | 理工科 | 人文社科 | 艺术其他
+  graduationYear      Int
+  isUngraduated       Boolean  @default(false)
+  certStatus          String // 已持证 | 笔试已通过 | 无教资
+  channel             String // BOSS直聘 | 智联 | 校招 | 内推 | 公众号
+  expectedSalary      String   @default("8K-10K")
+  hasCivilServicePlan Boolean  @default(false)
+
+  // 业务流转与组织归属
+  stage               String // 待入营 | 职前培训中 | 职前淘汰 | 待入职 | 项目试用期 | 独立阶段 | 短期离职
+  project             String // 双语故事 | 宝贝素养 | 宝贝素质全能 | 人文素质全能 | 科学素质全能 | 双语一对一
+  classRole           String   @default("主班") // 主班 | 配班 | 全能
+  contractType        String   @default("正式") // 正式 | 劳务
+  mentorId            String?
+  mentor              MentorProfile? @relation(fields: [mentorId], references: [id], onDelete: SetNull)
+  mentorName          String   @default("")
+  trainerName         String   @default("")
+  supervisorName      String   @default("")
+  poolExitDate        String?
+  onboardDate         String?
+  onboardWeeks        Int      @default(0)
+  isExcellent         Boolean  @default(false)
+
+  // 终试抽签与综合拍板
+  drawGroup           String   @default("素养综合组")
+  drawOrder           Int?
+  finalDecisionStatus String   @default("待定") // 待定 | 通过 | 跨项目转岗 | 不通过
+  finalDecisionBy     String   @default("")
+  finalDecisionNote   String   @default("")
+  finalDecisionAt     String?
+
+  cohortId            String?
+  cohort              Cohort?  @relation(fields: [cohortId], references: [id])
+
+  user                User?
+  assessment          AssessmentRecord?
+  preService          PreServiceScore?
+  finalExams          FinalExamRecord[]
+  mentorshipLogs      MentorshipLog[]
+  teachingMetrics     TeachingMetrics[]
+  probationReview     ProbationReview?
+  churnRecord         ChurnRecord?
+  assignmentLogs      MentorAssignmentLog[]
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model AssessmentRecord {
+  id                    String         @id @default(cuid())
+  teacherId             String         @unique
+  teacher               TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  firstInterviewer      String
+  firstInterviewDate    String
+  firstSubjectPass      Boolean        @default(true)
+  firstLearningPass     Boolean        @default(true)
+  firstPersonalityPass  Boolean        @default(true)
+  firstExpressionPass   Boolean        @default(true)
+  firstCulturePass      Boolean        @default(true)
+  firstServicePass      Boolean        @default(true)
+  firstInterviewNotes   String         @default("")
+  interviewPdfName      String         @default("")
+
+  secondInterviewer     String
+  secondInterviewDate   String
+  secondContent         String         @default("合格")
+  secondForm            String         @default("合格")
+  secondState           String         @default("合格")
+
+  gpiPdfName            String         @default("")
+  gpiRecommendation     String
+  gpiRiskLevel          String
+  gpiBaseScore          Float
+  gpiStressScore        Float
+  gpiWillpowerScore     Float
+  gpiEmpathyScore       Float
+  gpiLearningScore      Float
+  gpiRiskDetailsJson    String
+  gpiCompetencyJson     String
+  gpiValuesJson         String
+}
+
+model PreServiceScore {
+  id                  String         @id @default(cuid())
+  teacherId           String         @unique
+  teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  day1Attendance      Float          @default(0)
+  day1Task            Float          @default(0)
+  day1Video           Float          @default(0)
+  day1Note            String         @default("")
+
+  day2Attendance      Float          @default(0)
+  day2Task            Float          @default(0)
+  day2Practice        Float          @default(0)
+  day2Video           Float          @default(0)
+  day2Note            String         @default("")
+
+  day3Attendance      Float          @default(0)
+  totalPoints         Float          @default(0)
+
+  subjectTestName     String         @default("素养学科功底测")
+  subjectTestScore    Float?
+  subjectPart1        Float?
+  subjectPart2        Float?
+  subjectPart3        Float?
+
+  trainerStageEval    String         @default("")
+  trainerAttitudeEval String         @default("")
+  trainerSocialEval   String         @default("")
+  first4WeeksFocus    String         @default("")
+}
+
+model FinalExamRecord {
+  id                  String         @id @default(cuid())
+  teacherId           String
+  teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  drawGroup           String         @default("素养综合组")
+  drawOrder           Int            @default(1)
+  judgeName           String
+  examRole            String         @default("主班")
+  teachingContent     String
+  teachingForm        String
+  teachingState       String
+  rulePassed          Boolean        @default(true)
+  grade               String
+  result              String // 通过 | 跨项目转岗推荐 | 不通过
+  transferProject     String?
+  overrideReason      String         @default("")
+  strengths           String         @default("")
+  improvements        String         @default("")
+  createdAt           DateTime       @default(now())
+}
+
+model MentorshipLog {
+  id                  String         @id @default(cuid())
+  teacherId           String
+  teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  logType             String // 磨课记录 | 线上督课 | 线下督课 | AI督课预警 | 新师自打卡
+  courseLevel         String         @default("体验课")
+  score               Float?
+  strengths           String         @default("")
+  improvements        String         @default("")
+  scenarioSimulated   Boolean        @default(false)
+  isAlert             Boolean        @default(false)
+  authorName          String
+  authorRole          String         @default("导师")
+  logDate             String
+  createdAt           DateTime       @default(now())
+}
+
+model TeachingMetrics {
+  id                  String         @id @default(cuid())
+  uniqueKey           String         @unique
+  teacherId           String
+  teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  period              String
+  s1Students          Int            @default(0)
+  s2Students          Int            @default(0)
+  l1Students          Int            @default(0)
+  attendanceRate      Float          @default(0)
+  trialConversionRate Float          @default(0)
+  renewalRate         Float          @default(0)
+  refundRate          Float          @default(0)
+  parentFeedback      String         @default("")
+  createdAt           DateTime       @default(now())
+}
+
+model ProbationReview {
+  id                  String         @id @default(cuid())
+  teacherId           String         @unique
+  teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+
+  status              String         @default("草稿") // 草稿 | 待主管审批 | 已锁定
+  mentorScore         Float
+  businessScore       Float          @default(80)
+  dailyScore          Float          @default(85)
+  weightedTotal       Float
+  mentorRecommend     String
+  mentorComment       String
+  mentorSubmittedAt   String?
+  supervisorDecision  String         @default("待审批")
+  supervisorComment   String         @default("")
+  approvedBy          String         @default("")
+  approvedAt          String?
+  isExcellent         Boolean        @default(false)
+  reviewedAt          String?
+}
+
+model ChurnRecord {
+  id                  String          @id @default(cuid())
+  uniqueKey           String          @unique
+  teacherId           String?         @unique
+  teacher             TeacherProfile? @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+
+  project             String
+  name                String
+  gender              String
+  university          String
+  schoolTag           String
+  education           String
+  isHighQualityEdu    Boolean         @default(false)
+  graduationYear      Int
+  isUngraduated       Boolean         @default(false)
+  certStatus          String
+  fiscalQuarter       String
+  onboardDate         String
+  leaveDate           String
+  tenureDays          Int
+  churnWindow         String
+  rawReason           String
+  leaveCategory       String
+  notes               String          @default("")
+  createdAt           DateTime        @default(now())
+}
+
+model SystemConfig {
+  id                  String @id @default("default")
+  mentorWeight        Int    @default(60)
+  businessWeight      Int    @default(20)
+  dailyWeight         Int    @default(20)
+  pointsThreshold     Int    @default(50)
+  shortChurnDays      Int    @default(90)
+  mentorOverdueDays   Int    @default(7)
+  projectsJson        String @default("[\"双语故事\",\"宝贝素养\",\"宝贝素质全能\",\"人文素质全能\",\"科学素质全能\",\"双语一对一\"]")
+  rolePermissionsJson String @default("{}")
+}
+
+model ConfigAuditLog {
+  id            String   @id @default(cuid())
+  operatorName  String
+  operatorRole  String
+  summary       String
+  createdAt     DateTime @default(now())
+}
+
+model SavedAnalyticsMetric {
+  id            String   @id @default(cuid())
+  name          String
+  dimension1    String
+  dimension2    String   @default("")
+  targetValue1  String
+  targetValue2  String   @default("")
+  cohortScope   String   @default("all_onboarded") // all_onboarded | closed_only | full_lifecycle
+  focusTarget   String   @default("churn") // churn | retention
+  note          String   @default("")
+  createdBy     String   @default("")
+  createdAt     DateTime @default(now())
+}

@@ -1,0 +1,167 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { GraduationCap, ChevronDown, ChevronUp, LogIn } from "lucide-react";
+import { useAuth } from "@/components/AuthContext";
+import { ROLES, RoleKey, getDefaultHomePath } from "@/lib/domain";
+
+interface DemoAccount {
+  username: string;
+  name: string;
+  role: RoleKey;
+  project: string;
+  department: string;
+}
+
+export default function LoginPage() {
+  const router = useRouter();
+  const { user, refresh } = useAuth();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [showDemo, setShowDemo] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+
+  useEffect(() => {
+    if (user) {
+      router.replace(getDefaultHomePath(user.role));
+    }
+  }, [user, router]);
+
+  useEffect(() => {
+    fetch("/api/auth/me")
+      .then((r) => r.json())
+      .then((d) => setDemoAccounts(d.demoAccounts || []));
+  }, []);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "登录失败");
+        setSubmitting(false);
+        return;
+      }
+      await refresh();
+      router.replace(getDefaultHomePath(data.user.role as RoleKey));
+    } catch {
+      setError("网络异常，请重试");
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="w-full max-w-md space-y-4">
+        <div className="card-surface p-7 lg:p-8 space-y-6">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-600 via-violet-600 to-teal-500 flex items-center justify-center shadow-md">
+              <GraduationCap className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold text-slate-900">新教师成长管理平台</h1>
+              <p className="text-xs text-slate-500 mt-0.5">素质素养事业线 · 员工账号登录</p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {error}
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">员工账号</label>
+              <input
+                required
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="请输入账号（如 wangxue）"
+                className="input-refined w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">密码</label>
+              <input
+                required
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="请输入密码"
+                className="input-refined w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="btn-primary-glow w-full py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              {submitting ? "登录中..." : "登录系统"}
+            </button>
+          </form>
+
+          {/* 底部默认折叠的演示测试账号 */}
+          <div className="pt-4 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowDemo(!showDemo)}
+              className="w-full flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer"
+            >
+              <span>演示测试账号快捷填入（初始密码均为 123456）</span>
+              {showDemo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {showDemo && (
+              <div className="mt-3 grid grid-cols-1 gap-1.5 max-h-64 overflow-y-auto pr-1">
+                {demoAccounts.map((acc) => {
+                  const r = ROLES[acc.role];
+                  return (
+                    <button
+                      key={acc.username}
+                      type="button"
+                      onClick={() => {
+                        setUsername(acc.username);
+                        setPassword("123456");
+                      }}
+                      className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/80 hover:border-indigo-300 hover:bg-indigo-50/50 text-left transition-colors cursor-pointer"
+                    >
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">
+                          {acc.name}{" "}
+                          <span className="font-mono font-normal text-slate-400">
+                            ({acc.username})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">{acc.department}</div>
+                      </div>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border whitespace-nowrap ${
+                          r?.badgeColor || "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {r?.label || acc.role}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

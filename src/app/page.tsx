@@ -1,0 +1,1278 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Award,
+  BarChart3,
+  Bookmark,
+  CheckCircle2,
+  ClipboardCheck,
+  FileWarning,
+  Plus,
+  UserCog,
+  UserPlus,
+} from "lucide-react";
+import { useAuth } from "@/components/AuthContext";
+import { getDefaultHomePath, getTeacherRiskBadges } from "@/lib/domain";
+import {
+  AnimatedNumber,
+  PageWrapper,
+  ScoreRing,
+  StaggerGrid,
+  StaggerItem,
+} from "@/components/ui/MotionPrimitives";
+
+interface TeacherItem {
+  id: string;
+  name: string;
+  project: string;
+  classRole: string;
+  stage: string;
+  mentorName: string;
+  onboardWeeks: number;
+  isUngraduated: boolean;
+  majorCategory: string;
+  hasCivilServicePlan: boolean;
+  isExcellent: boolean;
+  finalDecisionStatus?: string;
+  assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
+  preService?: { totalPoints: number; subjectTestScore: number | null } | null;
+  finalExams?: Array<{ id: string; judgeName: string }>;
+  teachingMetrics?: Array<{ trialConversionRate: number }>;
+  probationReview?: { status: string; weightedTotal: number; mentorRecommend: string } | null;
+  matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
+}
+
+interface MentorItem {
+  id: string;
+  name: string;
+  project: string;
+  activeCount: number;
+  maxCapacity: number;
+  regularizedCount: number;
+  overdueMentees: Array<{ id: string; name: string; lastLogDate: string }>;
+}
+
+interface CohortItem {
+  id: string;
+  name: string;
+  businessLine: string;
+  status: string;
+  drawLocked: boolean;
+  pointsThreshold: number;
+}
+
+interface ProjectCompItem {
+  project: string;
+  total: number;
+  passRate: number;
+  regularized: number;
+  shortChurnCount: number;
+  avgConversion: number;
+}
+
+interface SavedMetricItem {
+  id: string;
+  name: string;
+  total: number;
+  negativeCount: number;
+  negativeRate: number;
+  regRate: number;
+  focusTarget: string;
+  lift: number;
+}
+
+interface IncompleteTeacher {
+  id: string;
+  name: string;
+  stage: string;
+  project: string;
+  missing: string[];
+}
+
+export default function DashboardPage() {
+  const router = useRouter();
+  const { user, roleInfo, can } = useAuth();
+  const [teachers, setTeachers] = useState<TeacherItem[]>([]);
+  const [cohorts, setCohorts] = useState<CohortItem[]>([]);
+  const [pointsThreshold, setPointsThreshold] = useState(50);
+  const [shortChurnDays, setShortChurnDays] = useState(90);
+  const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
+
+  const [mentorsList, setMentorsList] = useState<MentorItem[]>([]);
+  const [unassignedTeachers, setUnassignedTeachers] = useState<
+    Array<{ id: string; name: string; project: string; classRole: string; stage: string }>
+  >([]);
+  const [overdueMentors, setOverdueMentors] = useState<MentorItem[]>([]);
+
+  const [analyticsSummary, setAnalyticsSummary] = useState<{
+    onboardedCount: number;
+    overallTrueShortRate: number;
+  } | null>(null);
+  const [projectComparison, setProjectComparison] = useState<ProjectCompItem[]>([]);
+  const [savedMetrics, setSavedMetrics] = useState<SavedMetricItem[]>([]);
+  const [incompleteTeachers, setIncompleteTeachers] = useState<IncompleteTeacher[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!user) return;
+    const defaultPath = getDefaultHomePath(user.role);
+    if (defaultPath !== "/") {
+      router.replace(defaultPath);
+      return;
+    }
+
+    const fetchMentors = ["mentor_supervisor", "executive"].includes(user.role);
+    const fetchAnalytics = can("view_analytics");
+
+    const tasks: Array<Promise<void>> = [
+      fetch("/api/teachers")
+        .then((r) => r.json())
+        .then((d) => {
+          setTeachers(d.teachers || []);
+        }),
+      fetch("/api/config")
+        .then((r) => r.json())
+        .then((d) => {
+          setCohorts(d.cohorts || []);
+          if (d.config) {
+            setPointsThreshold(d.config.pointsThreshold ?? 50);
+            setShortChurnDays(d.config.shortChurnDays ?? 90);
+            setMentorOverdueDays(d.config.mentorOverdueDays ?? 7);
+          }
+        }),
+    ];
+
+    if (fetchMentors) {
+      tasks.push(
+        fetch("/api/mentors")
+          .then((r) => r.json())
+          .then((mData) => {
+            const list = (mData?.mentors || []) as MentorItem[];
+            setMentorsList(list);
+            setUnassignedTeachers(mData?.unassignedTeachers || []);
+            setOverdueMentors(list.filter((m) => m.overdueMentees.length > 0));
+            if (typeof mData?.mentorOverdueDays === "number") {
+              setMentorOverdueDays(mData.mentorOverdueDays);
+            }
+          })
+      );
+    }
+
+    if (fetchAnalytics) {
+      tasks.push(
+        fetch("/api/analytics")
+          .then((r) => r.json())
+          .then((aData) => {
+            if (aData?.summary) {
+              setAnalyticsSummary({
+                onboardedCount: aData.summary.onboardedCount ?? 0,
+                overallTrueShortRate: aData.summary.overallTrueShortRate ?? 0,
+              });
+            }
+            setProjectComparison(aData?.projectComparison || []);
+            setSavedMetrics(aData?.savedMetrics || []);
+            setIncompleteTeachers(aData?.dataMaturity?.incompleteTeachers || []);
+          })
+      );
+    }
+
+    Promise.all(tasks).finally(() => setLoading(false));
+  }, [user, can, router]);
+
+  if (!user || !roleInfo || loading) {
+    return <div className="py-12 text-center text-sm text-slate-500">加载工作台中...</div>;
+  }
+
+  const inPreService = teachers.filter((t) => t.stage === "职前培训中");
+  const pendingOnboard = teachers.filter((t) => t.stage === "待入职");
+  const inProbation = teachers.filter((t) => t.stage === "项目试用期");
+  const independent = teachers.filter((t) => t.stage === "独立阶段");
+  const excellentCount = teachers.filter((t) => t.isExcellent).length;
+  const pendingApproval = teachers.filter(
+    (t) => t.probationReview?.status === "待主管审批"
+  );
+  const showSensitive = can("view_sensitive_gpi");
+  const riskTeachers = teachers.filter(
+    (t) =>
+      !["独立阶段", "短期离职", "职前淘汰"].includes(t.stage) &&
+      getTeacherRiskBadges(t, user.role, showSensitive).some((b) => b.severity !== "positive")
+  );
+
+  // Role-specific computed buckets
+  const activeCohorts = cohorts.filter((c) => c.status === "进行中");
+  const lowPointsTrainees = inPreService.filter(
+    (t) => (t.preService?.totalPoints ?? 0) < pointsThreshold
+  );
+  const missingTestTrainees = inPreService.filter(
+    (t) => t.preService?.subjectTestScore === null || t.preService?.subjectTestScore === undefined
+  );
+  const borderlineTrainees = inPreService.filter(
+    (t) => (t.preService?.totalPoints ?? 0) <= pointsThreshold
+  );
+  const pendingMyExamScore = inPreService.filter(
+    (t) =>
+      (t.preService?.totalPoints ?? 0) >= pointsThreshold &&
+      !(t.finalExams || []).some((ex) => ex.judgeName === user.name)
+  );
+  const pendingFinalDecision = inPreService.filter(
+    (t) =>
+      (t.preService?.totalPoints ?? 0) >= pointsThreshold &&
+      (!t.finalDecisionStatus || t.finalDecisionStatus === "待定")
+  );
+
+  const convValues = teachers
+    .map((t) => t.teachingMetrics?.[0]?.trialConversionRate)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const avgConversion = convValues.length
+    ? Number((convValues.reduce((a, b) => a + b, 0) / convValues.length).toFixed(1))
+    : 0;
+
+  const availableMentorSlots = mentorsList.reduce(
+    (sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount),
+    0
+  );
+  const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
+
+  const projectIncomplete =
+    user.role === "project_supervisor" && user.project
+      ? incompleteTeachers.filter((item) => item.project === user.project)
+      : incompleteTeachers;
+
+  const renderRiskCard = (title = "重点关注新师") => (
+    <div className="card-surface p-5 space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+          <AlertTriangle className="w-4 h-4 text-rose-500" />
+          {title}
+        </h2>
+        <Link href="/teachers" className="text-xs text-indigo-600 font-semibold hover:underline">
+          查看全部
+        </Link>
+      </div>
+      {riskTeachers.length === 0 ? (
+        <div className="py-4 text-center text-xs text-slate-400">当前无重点关注新师</div>
+      ) : (
+        <div className="space-y-2.5">
+          {riskTeachers.slice(0, 5).map((t) => {
+            const badges = getTeacherRiskBadges(t, user.role, showSensitive);
+            return (
+              <div
+                key={t.id}
+                className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                    <Link
+                      href={`/teachers/${t.id}`}
+                      className="font-bold text-slate-900 hover:text-indigo-600"
+                    >
+                      {t.name}
+                    </Link>
+                    <span className="text-slate-500">{t.project}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {badges.slice(0, 3).map((b, idx) => (
+                      <span
+                        key={idx}
+                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                          b.severity === "high"
+                            ? "bg-rose-50 text-rose-700 border border-rose-200"
+                            : b.severity === "positive"
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-amber-50 text-amber-800 border border-amber-200"
+                        }`}
+                      >
+                        {b.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <Link
+                  href={`/teachers/${t.id}`}
+                  className="text-xs px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold shrink-0"
+                >
+                  查看
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderIncompleteCard = (items: IncompleteTeacher[], defaultTab: string) =>
+    items.length > 0 && (
+      <div className="card-surface p-5 space-y-2.5">
+        <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+          <span className="flex items-center gap-1.5">
+            <FileWarning className="w-4 h-4 text-amber-600" />
+            档案待补全提醒
+          </span>
+          <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold">
+            {items.length}
+          </span>
+        </h2>
+        <div className="space-y-2 max-h-52 overflow-y-auto">
+          {items.map((item) => (
+            <Link
+              key={item.id}
+              href={`/teachers/${item.id}?tab=${defaultTab}`}
+              className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs hover:bg-amber-100/70 transition-colors"
+            >
+              <div className="font-bold text-slate-900">
+                {item.name} · {item.project}
+              </div>
+              <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+            </Link>
+          ))}
+        </div>
+      </div>
+    );
+
+  // ------------------------------------------------------------------
+  // 1. 机构管理者（executive）：经营总览台
+  // ------------------------------------------------------------------
+  if (user.role === "executive") {
+    return (
+      <PageWrapper className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {user.name} · 机构经营总览台
+          </h1>
+          <Link
+            href="/analytics"
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          >
+            <BarChart3 className="w-4 h-4" /> 进入人才分析与经营总览
+          </Link>
+        </div>
+
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">累计已入职新师</div>
+            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
+              <AnimatedNumber value={analyticsSummary?.onboardedCount ?? 0} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">{shortChurnDays}天短期离职率</div>
+            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
+              <AnimatedNumber value={analyticsSummary?.overallTrueShortRate ?? 0} suffix="%" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">已转正（独立阶段）</div>
+            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
+              <AnimatedNumber value={independent.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">优秀新师人数</div>
+            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+              <AnimatedNumber value={excellentCount} suffix=" 人" />
+            </div>
+          </StaggerItem>
+        </StaggerGrid>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            <div className="card-surface p-6 overflow-x-auto space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-indigo-600" />
+                  各项目经营横向对比
+                </h2>
+                <Link href="/analytics" className="text-xs font-semibold text-indigo-600 hover:underline">
+                  查看详细归因 →
+                </Link>
+              </div>
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+                    <th className="py-2.5 px-3">项目</th>
+                    <th className="py-2.5 px-3">建档</th>
+                    <th className="py-2.5 px-3">终试通过率</th>
+                    <th className="py-2.5 px-3">已转正</th>
+                    <th className="py-2.5 px-3">历史短离</th>
+                    <th className="py-2.5 px-3">平均体验课转化</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {projectComparison.map((p) => (
+                    <tr key={p.project} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-3 font-bold text-slate-900">{p.project}</td>
+                      <td className="py-2.5 px-3">{p.total}</td>
+                      <td className="py-2.5 px-3 font-semibold text-indigo-700">{p.passRate}%</td>
+                      <td className="py-2.5 px-3 font-semibold text-emerald-700">{p.regularized}</td>
+                      <td className="py-2.5 px-3 font-semibold text-rose-600">{p.shortChurnCount}</td>
+                      <td className="py-2.5 px-3 font-bold">
+                        {p.avgConversion > 0 ? `${p.avgConversion}%` : "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {renderRiskCard("全线重点关注新师")}
+          </div>
+
+          <div className="space-y-4">
+            <div className="card-surface p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                  <Bookmark className="w-4 h-4 text-indigo-600" />
+                  我关注的重点追踪指标
+                </h2>
+                <Link href="/analytics" className="text-xs text-indigo-600 font-semibold hover:underline">
+                  管理指标
+                </Link>
+              </div>
+              {savedMetrics.length === 0 ? (
+                <div className="text-xs text-slate-400 py-3">
+                  暂未固定追踪指标，可在「人才分析」中一键固定关注的流失/留存规律。
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {savedMetrics.map((m) => (
+                    <Link
+                      key={m.id}
+                      href="/analytics"
+                      className="block p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs hover:border-indigo-300 transition-colors"
+                    >
+                      <div className="font-bold text-slate-900">{m.name}</div>
+                      <div className="text-slate-600 mt-1 flex items-center justify-between">
+                        <span>符合 {m.total} 人</span>
+                        <span
+                          className={`font-bold ${
+                            m.focusTarget === "retention" ? "text-emerald-700" : "text-rose-600"
+                          }`}
+                        >
+                          {m.focusTarget === "retention"
+                            ? `转正率 ${m.regRate}%`
+                            : `流失率 ${m.negativeRate}%（${m.lift}倍）`}
+                        </span>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {pendingApproval.length > 0 && (
+              <div className="card-surface p-5 space-y-3">
+                <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+                  <span>待终审转正（特批兜底）</span>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
+                    {pendingApproval.length}
+                  </span>
+                </h2>
+                {pendingApproval.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">{t.name}</div>
+                      <div className="text-[11px] text-slate-600">
+                        {t.project} · {t.probationReview?.mentorRecommend}
+                      </div>
+                    </div>
+                    <Link
+                      href={`/teachers/${t.id}?tab=probation`}
+                      className="btn-primary-glow text-xs px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap"
+                    >
+                      去审批
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {renderIncompleteCard(incompleteTeachers, "profile")}
+          </div>
+        </div>
+      </PageWrapper>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 2. 项目主管（project_supervisor）：本项目管理台
+  // ------------------------------------------------------------------
+  if (user.role === "project_supervisor") {
+    return (
+      <PageWrapper className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {user.name} · {user.project || "本项目"}主管工作台
+          </h1>
+          <Link
+            href="/final-exam"
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Award className="w-4 h-4" /> 终试打分与拍板
+          </Link>
+        </div>
+
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">本项目试用期人数</div>
+            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
+              <AnimatedNumber value={inProbation.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">待我终审转正</div>
+            <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
+              <AnimatedNumber value={pendingApproval.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">本项目平均体验课转化</div>
+            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+              {avgConversion > 0 ? `${avgConversion}%` : "-"}
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">本项目已转正</div>
+            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
+              <AnimatedNumber value={independent.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+        </StaggerGrid>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            <div className="card-surface p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-indigo-600" />
+                  待我终审转正清单
+                </h2>
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
+                  {pendingApproval.length} 人待批
+                </span>
+              </div>
+              {pendingApproval.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">暂无待审批转正单据</div>
+              ) : (
+                <div className="space-y-3">
+                  {pendingApproval.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200/80 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <ScoreRing
+                          value={t.probationReview?.weightedTotal ?? 0}
+                          max={100}
+                          size={48}
+                          strokeWidth={4}
+                          color="#4f46e5"
+                        />
+                        <div>
+                          <div className="text-sm font-bold text-slate-900">
+                            {t.name} · {t.classRole}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            导师：{t.mentorName || "-"} · {t.probationReview?.mentorRecommend}
+                          </div>
+                        </div>
+                      </div>
+                      <Link
+                        href={`/teachers/${t.id}?tab=probation`}
+                        className="btn-primary-glow text-xs px-4 py-2 rounded-xl font-semibold whitespace-nowrap"
+                      >
+                        去审批
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card-surface p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-600" />
+                  待终试综合拍板名单（积分≥{pointsThreshold}分）
+                </h2>
+                <Link href="/final-exam" className="text-xs font-semibold text-indigo-600 hover:underline">
+                  去终试工作台 →
+                </Link>
+              </div>
+              {pendingFinalDecision.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  当前本项目暂无待终试拍板的学员
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {pendingFinalDecision.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <strong className="text-slate-900">{t.name}</strong>
+                        <span className="text-slate-500 ml-2">
+                          {t.project} · 积分 {t.preService?.totalPoints ?? 0} 分 · 已收{" "}
+                          {t.finalExams?.length ?? 0} 份评委打分
+                        </span>
+                      </div>
+                      <Link
+                        href="/final-exam"
+                        className="px-3 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-indigo-700 font-semibold"
+                      >
+                        去拍板
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            {renderRiskCard(`${user.project || "本项目"}重点关注新师`)}
+            {renderIncompleteCard(projectIncomplete, "mentor")}
+          </div>
+        </div>
+      </PageWrapper>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 3. 导师主管（mentor_supervisor）：导师调度台
+  // ------------------------------------------------------------------
+  if (user.role === "mentor_supervisor") {
+    return (
+      <PageWrapper className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {user.name} · 导师调度工作台
+          </h1>
+          <Link
+            href="/mentors"
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+          >
+            <UserCog className="w-4 h-4" /> 进入导师分配台（{unassignedTeachers.length} 待分配）
+          </Link>
+        </div>
+
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">待分配导师新师</div>
+            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+              <AnimatedNumber value={unassignedTeachers.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">
+              超 {mentorOverdueDays} 天未交记录导师
+            </div>
+            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
+              <AnimatedNumber value={overdueMentors.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">导师池剩余空位</div>
+            <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
+              <AnimatedNumber value={availableMentorSlots} suffix=" 席" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">导师团队累计转正</div>
+            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
+              <AnimatedNumber value={mentorTotalReg} suffix=" 人" />
+            </div>
+          </StaggerItem>
+        </StaggerGrid>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            <div className="card-surface p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <UserCog className="w-4 h-4 text-indigo-600" />
+                  待分配导师新师池
+                </h2>
+                <Link href="/mentors" className="text-xs font-semibold text-indigo-600 hover:underline">
+                  去一键分配 →
+                </Link>
+              </div>
+              {unassignedTeachers.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">当前无待分配导师新师</div>
+              ) : (
+                <div className="space-y-2.5">
+                  {unassignedTeachers.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200/80 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <strong className="text-slate-900 text-sm">{t.name}</strong>
+                        <span className="text-slate-600 ml-2">
+                          {t.project} · {t.classRole} · {t.stage}
+                        </span>
+                      </div>
+                      <Link
+                        href="/mentors"
+                        className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold"
+                      >
+                        去分配
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card-surface p-6 space-y-3">
+              <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                超 {mentorOverdueDays} 天未提交磨课/督课催办名单
+              </h2>
+              {overdueMentors.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  所有带教导师近 {mentorOverdueDays} 天均有磨课或督课记录
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {overdueMentors.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900 text-sm">导师：{m.name}</div>
+                        <div className="text-amber-900 mt-0.5">
+                          超期未记录新师：
+                          {m.overdueMentees
+                            .map((t) => `${t.name}（上次：${t.lastLogDate}）`)
+                            .join("、")}
+                        </div>
+                      </div>
+                      <Link
+                        href="/mentors"
+                        className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold whitespace-nowrap"
+                      >
+                        去跟盯处理
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="card-surface p-6 space-y-3">
+            <h2 className="font-bold text-slate-900 text-sm">导师团队带教负载</h2>
+            <div className="space-y-3 text-xs">
+              {mentorsList.map((m) => (
+                <div key={m.id} className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="font-semibold text-slate-800">
+                      {m.name}（{m.project}）
+                    </span>
+                    <span className="text-slate-500">
+                      在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        m.activeCount >= m.maxCapacity ? "bg-rose-500" : "bg-indigo-500"
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </PageWrapper>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 4. 师训运营（training_ops）：训练营运营台
+  // ------------------------------------------------------------------
+  if (user.role === "training_ops") {
+    return (
+      <PageWrapper className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {user.name} · 师训运营工作台
+          </h1>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/preservice"
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <ClipboardCheck className="w-4 h-4" /> 全班按天打分
+            </Link>
+            <Link
+              href="/final-exam"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Award className="w-4 h-4 text-indigo-600" /> 终试抽签与排班
+            </Link>
+          </div>
+        </div>
+
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">进行中培训期次</div>
+            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
+              <AnimatedNumber value={activeCohorts.length} suffix=" 期" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">在营培训学员</div>
+            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+              <AnimatedNumber value={inPreService.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">
+              积分低于 {pointsThreshold} 分预警
+            </div>
+            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
+              <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">终试通过待移交</div>
+            <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
+              <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+        </StaggerGrid>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            <div className="card-surface p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+                  在营期次进度与未达标预警
+                </h2>
+                <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+                  管理期次与打分 →
+                </Link>
+              </div>
+              {activeCohorts.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {activeCohorts.map((c) => (
+                    <div
+                      key={c.id}
+                      className="px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs flex items-center gap-2"
+                    >
+                      <strong className="text-indigo-950">{c.name}</strong>
+                      <span className="text-indigo-700">{c.businessLine}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-white text-[10px] font-semibold">
+                        {c.drawLocked ? "已抽签锁定" : "待抽签"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {inPreService.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">当前无在营培训学员</div>
+              ) : (
+                <div className="space-y-2.5">
+                  {inPreService.map((t) => {
+                    const pts = t.preService?.totalPoints ?? 0;
+                    const below = pts < pointsThreshold;
+                    return (
+                      <div
+                        key={t.id}
+                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                          below
+                            ? "bg-rose-50/60 border-rose-200"
+                            : "bg-slate-50 border-slate-200/80"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <ScoreRing
+                            value={pts}
+                            max={55}
+                            size={42}
+                            strokeWidth={4}
+                            color={below ? "#f43f5e" : "#10b981"}
+                          />
+                          <div>
+                            <div className="font-bold text-slate-900 text-sm">{t.name}</div>
+                            <div className="text-slate-600 mt-0.5">
+                              {t.project} · 功底测 {t.preService?.subjectTestScore ?? "未录入"} 分
+                            </div>
+                          </div>
+                        </div>
+                        <Link
+                          href={`/teachers/${t.id}?tab=preservice`}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold"
+                        >
+                          查看明细
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="card-surface p-5 space-y-2.5">
+              <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+                <span>终试已通过待移交</span>
+                <span className="text-xs px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold">
+                  {pendingOnboard.length}
+                </span>
+              </h2>
+              {pendingOnboard.length === 0 ? (
+                <div className="text-xs text-slate-400 py-3">暂无待移交学员</div>
+              ) : (
+                pendingOnboard.map((t) => (
+                  <Link
+                    key={t.id}
+                    href={`/teachers/${t.id}?tab=preservice`}
+                    className="block p-3 rounded-xl bg-teal-50/60 border border-teal-200/70 text-xs"
+                  >
+                    <div className="font-bold text-slate-900">{t.name}</div>
+                    <div className="text-slate-600 mt-0.5">
+                      {t.project} · {t.classRole} · {t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}
+                    </div>
+                  </Link>
+                ))
+              )}
+            </div>
+            {renderIncompleteCard(incompleteTeachers, "preservice")}
+          </div>
+        </div>
+      </PageWrapper>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 5. 业务培训师（trainer）：授课打分台
+  // ------------------------------------------------------------------
+  if (user.role === "trainer") {
+    return (
+      <PageWrapper className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            {user.name} · 培训师授课打分台
+          </h1>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/preservice"
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <ClipboardCheck className="w-4 h-4" /> 全班按天打分
+            </Link>
+            <Link
+              href="/final-exam"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Award className="w-4 h-4 text-indigo-600" /> 终试评委打分
+            </Link>
+          </div>
+        </div>
+
+        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">在营培训学员</div>
+            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
+              <AnimatedNumber value={inPreService.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">待录学科功底测</div>
+            <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
+              <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">
+              积分临界预警 (≤{pointsThreshold}分)
+            </div>
+            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
+              <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+          <StaggerItem className="card-surface p-5">
+            <div className="text-xs font-semibold text-slate-500">终试待我打分人数</div>
+            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+              <AnimatedNumber value={pendingMyExamScore.length} suffix=" 人" />
+            </div>
+          </StaggerItem>
+        </StaggerGrid>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 card-surface p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+                在营学员积分与功底测速览
+              </h2>
+              <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+                进入全班打分表 →
+              </Link>
+            </div>
+            {inPreService.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">当前无在营培训学员</div>
+            ) : (
+              <div className="space-y-2.5">
+                {inPreService.map((t) => {
+                  const pts = t.preService?.totalPoints ?? 0;
+                  return (
+                    <div
+                      key={t.id}
+                      className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-3">
+                        <ScoreRing
+                          value={pts}
+                          max={55}
+                          size={44}
+                          strokeWidth={4}
+                          color={pts >= pointsThreshold ? "#10b981" : "#f43f5e"}
+                        />
+                        <div>
+                          <div className="font-bold text-slate-900 text-sm">{t.name}</div>
+                          <div className="text-slate-500 mt-0.5">
+                            {t.project} · 功底测：
+                            <strong>
+                              {t.preService?.subjectTestScore != null
+                                ? `${t.preService.subjectTestScore} 分`
+                                : "待录入"}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                      <Link
+                        href={`/teachers/${t.id}?tab=preservice`}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold"
+                      >
+                        职前与终试
+                      </Link>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="card-surface p-6 space-y-3">
+            <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Award className="w-4 h-4 text-indigo-600" />
+                终试待我打分队列
+              </span>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
+                {pendingMyExamScore.length}
+              </span>
+            </h2>
+            {pendingMyExamScore.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                当前达线学员你均已完成终试评分
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {pendingMyExamScore.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200/80 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">{t.name}</div>
+                      <div className="text-slate-600 mt-0.5">
+                        {t.project} · 积分 {t.preService?.totalPoints ?? 0} 分
+                      </div>
+                    </div>
+                    <Link
+                      href="/final-exam"
+                      className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold"
+                    >
+                      去打分
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </PageWrapper>
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 6. 人力 HRBP（hr）：招录与入离职台
+  // ------------------------------------------------------------------
+  return (
+    <PageWrapper className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          {user.name} · 人力 HRBP 工作台
+        </h1>
+        <div className="flex flex-wrap gap-2">
+          {can("manage_teachers") && (
+            <Link
+              href="/teachers?action=new"
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Plus className="w-4 h-4" /> 新建候选人档案
+            </Link>
+          )}
+          {can("view_analytics") && (
+            <Link
+              href="/analytics"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <BarChart3 className="w-4 h-4 text-indigo-600" /> 进入人才分析
+            </Link>
+          )}
+        </div>
+      </div>
+
+      <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StaggerItem className="card-surface p-5">
+          <div className="text-xs font-semibold text-slate-500">待办理入职</div>
+          <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
+            <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
+          </div>
+        </StaggerItem>
+        <StaggerItem className="card-surface p-5">
+          <div className="text-xs font-semibold text-slate-500">试用期在职人数</div>
+          <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
+            <AnimatedNumber value={inProbation.length} suffix=" 人" />
+          </div>
+        </StaggerItem>
+        <StaggerItem className="card-surface p-5">
+          <div className="text-xs font-semibold text-slate-500">档案待补全人数</div>
+          <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
+            <AnimatedNumber value={incompleteTeachers.length} suffix=" 人" />
+          </div>
+        </StaggerItem>
+        <StaggerItem className="card-surface p-5">
+          <div className="text-xs font-semibold text-slate-500">{shortChurnDays}天短期离职率</div>
+          <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
+            <AnimatedNumber value={analyticsSummary?.overallTrueShortRate ?? 0} suffix="%" />
+          </div>
+        </StaggerItem>
+      </StaggerGrid>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 space-y-6">
+          <div className="card-surface p-6 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-teal-600" />
+                待办理入职清单
+              </h2>
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold">
+                {pendingOnboard.length} 人待办
+              </span>
+            </div>
+            {pendingOnboard.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">暂无待入职人员</div>
+            ) : (
+              <div className="space-y-2.5">
+                {pendingOnboard.map((t) => (
+                  <div
+                    key={t.id}
+                    className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <div className="text-sm font-bold text-slate-900">{t.name}</div>
+                      <div className="text-slate-600 mt-0.5">
+                        {t.project} · {t.classRole} · 终试通过
+                      </div>
+                    </div>
+                    <Link
+                      href={`/teachers/${t.id}?tab=profile`}
+                      className="px-3.5 py-1.5 rounded-lg bg-teal-600 text-white font-semibold whitespace-nowrap"
+                    >
+                      办理入职
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="card-surface p-6 space-y-3">
+            <h2 className="font-bold text-slate-900 flex items-center gap-2">
+              <FileWarning className="w-4 h-4 text-amber-600" />
+              档案待补全清单（缺 GPI / 功底测 / 导师等）
+            </h2>
+            {incompleteTeachers.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                当前所有在途新师档案关键字段均已完整
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {incompleteTeachers.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <strong className="text-slate-900">{item.name}</strong>
+                      <span className="text-slate-500 ml-2">{item.project} · {item.stage}</span>
+                      <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+                    </div>
+                    <Link
+                      href={`/teachers/${item.id}?tab=profile`}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold whitespace-nowrap"
+                    >
+                      去补录
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          {renderRiskCard("重点关注新师（含追踪预警）")}
+          <div className="card-surface p-5 space-y-2.5">
+            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> 快捷入口
+            </h2>
+            <div className="space-y-1.5 text-xs font-semibold">
+              <Link
+                href="/teachers"
+                className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-700"
+              >
+                <span>新师档案库</span>
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+              </Link>
+              {can("view_analytics") && (
+                <Link
+                  href="/analytics"
+                  className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-700"
+                >
+                  <span>人才分析与 GPI 报告对比</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </PageWrapper>
+  );
+}
