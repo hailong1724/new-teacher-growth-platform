@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser } from "@/lib/auth";
+import { getSessionUser, userHasPermission } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!user || !["training_ops", "executive"].includes(user.role)) {
-      return NextResponse.json({ error: "仅师训运营或管理者可新建培训期次" }, { status: 403 });
+    if (!user || !userHasPermission(user, "manage_cohorts")) {
+      return NextResponse.json({ error: "无权新建培训期次" }, { status: 403 });
     }
     const body = await req.json();
     const name = String(body.name || "").trim();
@@ -32,8 +32,8 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!user || !["training_ops", "executive"].includes(user.role)) {
-      return NextResponse.json({ error: "仅师训运营或管理者可变更期次状态" }, { status: 403 });
+    if (!user || !userHasPermission(user, "manage_cohorts")) {
+      return NextResponse.json({ error: "无权变更期次状态" }, { status: 403 });
     }
     const { id, status } = await req.json();
     if (!id || !status) return NextResponse.json({ error: "参数不完整" }, { status: 400 });

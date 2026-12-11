@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser, userHasPermission } from "@/lib/auth";
+import { getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
 
 export async function GET() {
   try {
     const user = await getSessionUser();
+    if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
     if (!userHasPermission(user, "view_analytics")) {
       return NextResponse.json({ error: "无权查看追踪指标" }, { status: 403 });
     }
     const metrics = await prisma.savedAnalyticsMetric.findMany({
-      orderBy: { createdAt: "desc" },
+      where: {
+        OR: [{ scope: "official" }, { ownerId: user.id }],
+      },
+      orderBy: [{ scope: "asc" }, { createdAt: "desc" }],
     });
     return NextResponse.json({ metrics });
   } catch (err) {
@@ -21,7 +25,8 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!userHasPermission(user, "view_analytics") || !user) {
+    if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
+    if (!userHasPermission(user, "view_analytics")) {
       return NextResponse.json({ error: "无权创建追踪指标" }, { status: 403 });
     }
 
@@ -43,6 +48,14 @@ export async function POST(req: NextRequest) {
       ? body.cohortScope
       : "all_onboarded";
     const focusTarget = body.focusTarget === "retention" ? "retention" : "churn";
+    const canManageOfficial = userHasRole(user, "executive", "hr", "training_ops");
+    const requestedScope = body.scope === "personal" ? "personal" : "official";
+    if (requestedScope === "official" && !canManageOfficial) {
+      return NextResponse.json(
+        { error: "仅机构管理者、HRBP 或师训运营可创建官方全局追踪标签" },
+        { status: 403 }
+      );
+    }
 
     const metric = await prisma.savedAnalyticsMetric.create({
       data: {
@@ -53,6 +66,8 @@ export async function POST(req: NextRequest) {
         targetValue2: typeof body.targetValue2 === "string" ? body.targetValue2.trim() : "",
         cohortScope,
         focusTarget,
+        scope: requestedScope,
+        ownerId: user.id,
         note: typeof body.note === "string" ? body.note.trim() : "",
         createdBy: user.name,
       },
@@ -68,6 +83,7 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const user = await getSessionUser();
+    if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
     if (!userHasPermission(user, "view_analytics")) {
       return NextResponse.json({ error: "无权删除追踪指标" }, { status: 403 });
     }
@@ -75,6 +91,26 @@ export async function DELETE(req: NextRequest) {
     const id = req.nextUrl.searchParams.get("id");
     if (!id) {
       return NextResponse.json({ error: "缺少指标 ID" }, { status: 400 });
+    }
+
+    const existing = await prisma.savedAnalyticsMetric.findUnique({ where: { id } });
+    if (!existing) {
+      return NextResponse.json({ error: "追踪指标不存在" }, { status: 404 });
+    }
+
+    const canManageOfficial = userHasRole(user, "executive", "hr", "training_ops");
+    if (existing.scope === "official") {
+      if (!canManageOfficial) {
+        return NextResponse.json(
+          { error: "仅机构管理者、HRBP 或师训运营可删除官方全局追踪标签" },
+          { status: 403 }
+        );
+      }
+    } else if (existing.ownerId !== user.id && !userHasRole(user, "executive", "sys_admin")) {
+      return NextResponse.json(
+        { error: "无权删除他人创建的个人追踪视角" },
+        { status: 403 }
+      );
     }
 
     await prisma.savedAnalyticsMetric.delete({ where: { id } });

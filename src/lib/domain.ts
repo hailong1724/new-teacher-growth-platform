@@ -82,6 +82,114 @@ export const PROJECTS = [
   "双语一对一",
 ] as const;
 
+export const CAMPUSES = [
+  "海淀中关村校区",
+  "朝阳望京校区",
+  "西城金融街校区",
+  "东城崇文门校区",
+  "丰台科技园校区",
+  "通州运河校区",
+] as const;
+
+export const DRAW_GROUPS = [
+  "双语故事+宝贝素养",
+  "宝贝素质周中组",
+  "人文科学素质组",
+  "素养综合组",
+] as const;
+
+export const PRESERVICE_FOCUS_TAGS: string[] = [
+  "课堂指令/CCQ清晰度",
+  "低龄学员控场节奏",
+  "一对一互动与提问",
+  "教具/课件衔接熟练度",
+  "突发课堂情景应对",
+  "核心知识复盘总结",
+  "语音语调与台风自信",
+  "抗压情绪与主动沟通",
+];
+
+export const MENTOR_QUICK_STRENGTHS: string[] = [
+  "备课充分，课件与教具衔接流畅",
+  "语音清晰有感染力，亲和力强",
+  "课堂指令（ICQ/CCQ）明确，互动积极",
+  "奖励机制及时，能关注到每位学员状态",
+  "主动复盘并快速吸收上次改进建议",
+];
+
+export const MENTOR_QUICK_IMPROVEMENTS: string[] = [
+  "需加强低龄段走神控场与口令切换",
+  "重点知识需增加单独提问与复盘检查",
+  "体验课结尾转化/家长沟通逻辑需打磨",
+  "课堂时间分配前松后紧，需控好节奏",
+  "遇到突发提问易紧张，建议情景模拟演练",
+];
+
+export const LEAVE_REASON_TAXONOMY: Record<string, string[]> = {
+  工作负荷与适应: [
+    "首月接班压力大",
+    "代课压力太大",
+    "排课密集负荷重",
+    "备课与上课脱轨",
+    "家长沟通/续费焦虑",
+    "磨课考核要求不适应",
+  ],
+  通勤与地域因素: ["通勤距离较远", "校区调配不匹配", "租房/家庭居住变动"],
+  个人学业与职业规划: ["在校论文/毕业答辩", "考公/考研/编制备考", "跨行/有其他工作机会", "缺乏职业上升预期"],
+  薪酬与制度因素: ["薪酬与预期落差", "社保/劳务转正衔接问题"],
+  健康与家庭原因: ["个人身体/健康原因", "家庭突发事务"],
+  考核淘汰: ["职前积分/功底测未达标", "试用期磨课/转化未达标", "考勤/教学规范违纪"],
+};
+
+export const MENTOR_ASSIST_OPTIONS = [
+  "需协调排课/校区负荷",
+  "需协助处理教学/服务客诉",
+  "需主管/HR协助沟通稳留",
+  "需借资深老师/培训师旁听",
+] as const;
+
+export const SUPPORT_TICKET_CATEGORIES: string[] = [
+  "代课/排课压力",
+  "续班转化压力",
+  "备课与上课脱轨/缺听示范课",
+  "通勤压力",
+  "预期落差与试用期节奏",
+  "带教磨合",
+  "个人学业",
+  "其他困惑",
+];
+
+/**
+ * 两段式督办周期：入职前 4 周高频跟盯，第 5 周起转常规频率。
+ */
+export function getMentorOverdueThresholdDays(
+  onboardWeeks: number,
+  earlyDays = 7,
+  lateDays = 14
+): number {
+  return onboardWeeks <= 4 ? earlyDays : lateDays;
+}
+
+/**
+ * 根据最新月度业务数据计算 0-100 授课转化建议分，供项目主管审批微调参考。
+ */
+export function calcRecommendedBusinessScore(
+  metrics?: {
+    trialConversionRate: number;
+    renewalRate: number;
+    attendanceRate: number;
+    refundRate: number;
+  } | null
+): number | null {
+  if (!metrics) return null;
+  const convPart = Math.min(100, Math.max(0, (metrics.trialConversionRate / 55) * 100));
+  const renPart = Math.min(100, Math.max(0, metrics.renewalRate));
+  const attPart = Math.min(100, Math.max(0, metrics.attendanceRate));
+  const penalty = Math.max(0, metrics.refundRate * 1.5);
+  const raw = convPart * 0.45 + renPart * 0.35 + attPart * 0.2 - penalty;
+  return Math.round(Math.min(100, Math.max(40, raw)));
+}
+
 export const STAGES = [
   "待入营",
   "职前培训中",
@@ -90,23 +198,146 @@ export const STAGES = [
   "项目试用期",
   "独立阶段",
   "短期离职",
+  "常规离职",
+  "试用期淘汰",
+] as const;
+
+export const CHURN_STAGES = ["短期离职", "常规离职", "试用期淘汰"] as const;
+export const ONBOARDED_STAGES = [
+  "项目试用期",
+  "独立阶段",
+  "短期离职",
+  "常规离职",
+  "试用期淘汰",
+] as const;
+export const CLOSED_OUTCOME_STAGES = [
+  "独立阶段",
+  "短期离职",
+  "常规离职",
+  "试用期淘汰",
+] as const;
+export const LOSS_STAGES = [
+  "职前淘汰",
+  "短期离职",
+  "常规离职",
+  "试用期淘汰",
 ] as const;
 
 export type RubricLevel = "优秀" | "合格" | "不合格";
+
+/**
+ * 解析 JSON 字符串数组，支持回退单值（用于多角色与多项目兼容）。
+ */
+export function parseStringListJson(raw?: string | null, fallbackItem?: string | null): string[] {
+  const out: string[] = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const s = String(item || "").trim();
+          if (s && !out.includes(s)) out.push(s);
+        }
+      }
+    } catch {
+      // ignore malformed json
+    }
+  }
+  const fb = String(fallbackItem || "").trim();
+  if (out.length === 0 && fb) {
+    out.push(fb);
+  }
+  return out;
+}
+
+export function normalizeRoles(rolesJson?: string | null, primaryRole?: string | null): RoleKey[] {
+  const valid = new Set(Object.keys(ROLES));
+  const raw = parseStringListJson(rolesJson, primaryRole).filter((r): r is RoleKey =>
+    valid.has(r)
+  );
+  if (raw.length > 0) return raw;
+  return valid.has(String(primaryRole || "")) ? [primaryRole as RoleKey] : ["new_teacher"];
+}
+
+/**
+ * 根据入职日期实时计算在职天数（默认对比当前日期）。
+ */
+export function calcTenureDays(
+  onboardDate?: string | null,
+  endDate?: string | null
+): number {
+  if (!onboardDate) return 0;
+  const start = new Date(onboardDate);
+  if (Number.isNaN(start.getTime())) return 0;
+  const end = endDate ? new Date(endDate) : new Date();
+  const safeEnd = Number.isNaN(end.getTime()) ? new Date() : end;
+  const diffDays = Math.floor((safeEnd.getTime() - start.getTime()) / (1000 * 86400));
+  return Math.max(1, diffDays + 1);
+}
+
+/**
+ * 根据入职日期实时计算入职第几周（最小第 1 周）。
+ */
+export function calcOnboardWeeks(
+  onboardDate?: string | null,
+  endDate?: string | null
+): number {
+  if (!onboardDate) return 0;
+  const start = new Date(onboardDate);
+  if (Number.isNaN(start.getTime())) return 0;
+  const end = endDate ? new Date(endDate) : new Date();
+  const safeEnd = Number.isNaN(end.getTime()) ? new Date() : end;
+  const diffDays = Math.max(0, Math.floor((safeEnd.getTime() - start.getTime()) / (1000 * 86400)));
+  return Math.max(1, Math.floor(diffDays / 7) + 1);
+}
+
+export function resolveDynamicOnboardWeeks(teacher: {
+  stage: string;
+  onboardDate?: string | null;
+  onboardWeeks?: number;
+  churnRecord?: { leaveDate?: string | null } | null;
+}): number {
+  if (!teacher.onboardDate) return teacher.onboardWeeks ?? 0;
+  if ((CHURN_STAGES as readonly string[]).includes(teacher.stage)) {
+    return calcOnboardWeeks(teacher.onboardDate, teacher.churnRecord?.leaveDate);
+  }
+  if (["项目试用期", "独立阶段"].includes(teacher.stage)) {
+    return calcOnboardWeeks(teacher.onboardDate);
+  }
+  return teacher.onboardWeeks ?? 0;
+}
+
+/**
+ * 离职三分类口径：
+ * - 试用期内被动离职/终止试用 -> 试用期淘汰
+ * - 入职天数 <= shortChurnDays -> 短期离职
+ * - 入职天数 > shortChurnDays -> 常规离职
+ */
+export function classifyLeaveStage(params: {
+  currentStage: string;
+  tenureDays: number;
+  leaveCategory: string;
+  shortChurnDays: number;
+}): "短期离职" | "常规离职" | "试用期淘汰" {
+  if (params.currentStage === "项目试用期" && params.leaveCategory === "被动离职") {
+    return "试用期淘汰";
+  }
+  if (params.tenureDays <= params.shortChurnDays) {
+    return "短期离职";
+  }
+  return "常规离职";
+}
 
 /**
  * 敏感信息（GPI 心理风险、高危短离画像标签）权限：
  * 仅人力、师训、导师主管、项目主管、机构管理者可见；
  * 新师绝对不可见，带教导师仅看具体带教建议，不贴“短离高危”标签。
  */
-export function canViewSensitiveRisk(role: RoleKey): boolean {
-  return [
-    "hr",
-    "training_ops",
-    "mentor_supervisor",
-    "project_supervisor",
-    "executive",
-  ].includes(role);
+export function canViewSensitiveRisk(roleOrRoles: RoleKey | RoleKey[]): boolean {
+  const list = Array.isArray(roleOrRoles) ? roleOrRoles : [roleOrRoles];
+  return list.some((r) =>
+    ["hr", "training_ops", "mentor_supervisor", "project_supervisor", "executive"].includes(r)
+  );
 }
 
 export function evaluateFinalExamRule(
@@ -160,10 +391,20 @@ export function calcPreServiceTotal(p: {
   );
 }
 
-export function getDefaultHomePath(role: RoleKey): string {
-  if (role === "sys_admin") return "/settings/rbac";
-  if (role === "new_teacher") return "/my-growth";
-  if (role === "mentor") return "/mentor";
+export function getDefaultHomePath(roleOrRoles: RoleKey | RoleKey[]): string {
+  const list = Array.isArray(roleOrRoles) ? roleOrRoles : [roleOrRoles];
+  const unique = Array.from(new Set(list));
+  if (unique.length === 1) {
+    if (unique[0] === "sys_admin") return "/settings/rbac";
+    if (unique[0] === "new_teacher") return "/my-growth";
+    if (unique[0] === "mentor") return "/mentor";
+  }
+  // 多角色若含工作台角色，默认进综合工作台
+  const dashboardRoles = unique.filter((r) => !["sys_admin", "new_teacher", "mentor"].includes(r));
+  if (dashboardRoles.length > 0) return "/";
+  if (unique.includes("mentor")) return "/mentor";
+  if (unique.includes("sys_admin")) return "/settings/rbac";
+  if (unique.includes("new_teacher")) return "/my-growth";
   return "/";
 }
 
@@ -224,16 +465,32 @@ export function getTeacherRiskBadges(
     isUngraduated: boolean;
     majorCategory: string;
     stage: string;
+    onboardDate?: string | null;
     onboardWeeks: number;
     hasCivilServicePlan: boolean;
+    cohort?: { pointsThreshold?: number } | null;
     assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
     preService?: { totalPoints: number } | null;
     matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
   },
-  role?: RoleKey,
-  allowSensitive?: boolean
+  roleOrRoles?: RoleKey | RoleKey[],
+  allowSensitive?: boolean,
+  defaultThreshold = 50
 ): Array<{ label: string; severity: "high" | "medium" | "positive"; source?: "tracking" | "fact" }> {
-  const canSeeSensitive = allowSensitive !== undefined ? allowSensitive : role ? canViewSensitiveRisk(role) : true;
+  const rolesList = roleOrRoles
+    ? Array.isArray(roleOrRoles)
+      ? roleOrRoles
+      : [roleOrRoles]
+    : [];
+  const canSeeSensitive =
+    allowSensitive !== undefined
+      ? allowSensitive
+      : rolesList.length > 0
+        ? canViewSensitiveRisk(rolesList)
+        : true;
+  const effectiveWeeks = resolveDynamicOnboardWeeks(teacher);
+  const threshold = teacher.cohort?.pointsThreshold ?? defaultThreshold;
+
   // 无敏感权限角色（如新师、导师）不展示“高危 / 心理风险 / 分析追踪”敏感标签
   if (!canSeeSensitive) {
     const safeBadges: Array<{
@@ -242,13 +499,13 @@ export function getTeacherRiskBadges(
       source?: "tracking" | "fact";
     }> = [];
     if (
-      role === "mentor" &&
+      rolesList.includes("mentor") &&
       teacher.stage === "项目试用期" &&
-      teacher.onboardWeeks >= 1 &&
-      teacher.onboardWeeks <= 6
+      effectiveWeeks >= 1 &&
+      effectiveWeeks <= 6
     ) {
       safeBadges.push({
-        label: `接班适应期（第${teacher.onboardWeeks}周）`,
+        label: `接班适应期（第${effectiveWeeks}周）`,
         severity: "medium",
         source: "fact",
       });
@@ -281,9 +538,9 @@ export function getTeacherRiskBadges(
       source: "fact",
     });
   }
-  if (teacher.preService && teacher.preService.totalPoints < 50) {
+  if (teacher.preService && teacher.preService.totalPoints < threshold) {
     badges.push({
-      label: `积分不足50(${teacher.preService.totalPoints}分)`,
+      label: `积分不足${threshold}(${teacher.preService.totalPoints}分)`,
       severity: "high",
       source: "fact",
     });
@@ -291,13 +548,9 @@ export function getTeacherRiskBadges(
   if (teacher.isUngraduated) {
     badges.push({ label: "在校未毕业", severity: "medium", source: "fact" });
   }
-  if (
-    teacher.stage === "项目试用期" &&
-    teacher.onboardWeeks >= 1 &&
-    teacher.onboardWeeks <= 6
-  ) {
+  if (teacher.stage === "项目试用期" && effectiveWeeks >= 1 && effectiveWeeks <= 6) {
     badges.push({
-      label: `入职适应期(第${teacher.onboardWeeks}周)`,
+      label: `入职适应期(第${effectiveWeeks}周)`,
       severity: "medium",
       source: "fact",
     });
@@ -306,4 +559,31 @@ export function getTeacherRiskBadges(
     badges.push({ label: "有考公/考研意向", severity: "medium", source: "fact" });
   }
   return badges;
+}
+
+export const WEBHOOK_EVENT_LABELS: Record<string, string> = {
+  teaching_alert: "自动亮灯 / 跨权限协助",
+  support_ticket: "新师私密适应求助",
+  checkin_question: "新师自打卡提问提醒",
+  cross_transfer: "跨项目转岗待接收",
+  probation_pending: "转正评估待终审",
+  probation_returned: "转正评估退回重评",
+  mentor_overdue: "导师超期未交记录催办",
+};
+
+export function parseWebhookEvents(raw?: string | null): string[] {
+  const validKeys = new Set(Object.keys(WEBHOOK_EVENT_LABELS));
+  if (!raw) return Object.keys(WEBHOOK_EVENT_LABELS);
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      const cleaned = parsed
+        .map((x) => String(x || "").trim())
+        .filter((x) => validKeys.has(x));
+      return Array.from(new Set(cleaned));
+    }
+  } catch {
+    // ignore
+  }
+  return Object.keys(WEBHOOK_EVENT_LABELS);
 }

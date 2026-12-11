@@ -10,8 +10,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   Sparkles,
+  FileSearch,
 } from "lucide-react";
-import { PROJECTS, STAGES, getTeacherRiskBadges } from "@/lib/domain";
+import { CAMPUSES, PROJECTS, STAGES, getTeacherRiskBadges } from "@/lib/domain";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal, ScoreRing } from "@/components/ui/MotionPrimitives";
 
@@ -27,16 +28,24 @@ interface TeacherRow {
   graduationYear: number;
   isUngraduated: boolean;
   hasCivilServicePlan: boolean;
+  targetCampus?: string;
   stage: string;
   project: string;
   classRole: string;
   mentorName: string;
   onboardWeeks: number;
   isExcellent: boolean;
+  cohort?: { pointsThreshold?: number } | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number; gpiBaseScore: number } | null;
   preService?: { totalPoints: number; subjectTestScore: number | null } | null;
   probationReview?: { status: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
+}
+
+interface CohortOption {
+  id: string;
+  name: string;
+  status: string;
 }
 
 const STAGE_STYLES: Record<string, string> = {
@@ -47,33 +56,68 @@ const STAGE_STYLES: Record<string, string> = {
   项目试用期: "bg-indigo-50 text-indigo-800 border-indigo-200",
   独立阶段: "bg-emerald-50 text-emerald-800 border-emerald-200",
   短期离职: "bg-rose-50 text-rose-800 border-rose-200",
+  常规离职: "bg-slate-100 text-slate-700 border-slate-200",
+  试用期淘汰: "bg-rose-100 text-rose-900 border-rose-300",
+};
+
+const INITIAL_FORM = {
+  name: "",
+  gender: "女",
+  age: "23",
+  phone: "",
+  email: "",
+  hometown: "",
+  residenceArea: "",
+  targetCampus: "",
+  university: "",
+  schoolTag: "指定语言类",
+  education: "本科",
+  major: "",
+  majorCategory: "语言专业",
+  graduationYear: String(new Date().getFullYear()),
+  certStatus: "已持证",
+  channel: "BOSS直聘",
+  expectedSalary: "8K-10K",
+  hasCivilServicePlan: false,
+  priorBackground: "",
+  commStyleSummary: "",
+  stage: "待入营",
+  cohortId: "",
+  project: "双语故事",
+  classRole: "主班",
+  gpiPdfName: "",
+  gpiPdfKey: "",
+  interviewPdfName: "",
+  interviewPdfKey: "",
+  firstInterviewNotes: "",
+  gpiRecommendation: "比较推荐",
+  gpiRiskLevel: "低",
+  gpiBaseScore: "",
+  gpiStressScore: "",
+  gpiWillpowerScore: "",
+  gpiEmpathyScore: "",
+  gpiLearningScore: "",
+  gpiRiskDetails: {} as Record<string, number>,
+  gpiCompetency: {} as Record<string, number>,
+  gpiValues: {} as Record<string, number>,
 };
 
 export default function TeachersRosterPage() {
-  const { user, can } = useAuth();
+  const { user, can, hasRole } = useAuth();
   const [teachers, setTeachers] = useState<TeacherRow[]>([]);
   const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
+  const [cohorts, setCohorts] = useState<CohortOption[]>([]);
+  const [pointsThreshold, setPointsThreshold] = useState(50);
   const [stage, setStage] = useState("全部");
   const [project, setProject] = useState("全部");
   const [search, setSearch] = useState("");
   const [showAdd, setShowAdd] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    university: "",
-    schoolTag: "指定语言类",
-    major: "",
-    majorCategory: "语言专业",
-    graduationYear: String(new Date().getFullYear()),
-    project: "双语故事",
-    classRole: "主班",
-    channel: "BOSS直聘",
-    gpiPdfName: "",
-    interviewPdfName: "",
-    gpiRecommendation: "比较推荐",
-    gpiRiskLevel: "低",
-    gpiBaseScore: "",
-    gpiStressScore: "",
-  });
+  const [uploadingKind, setUploadingKind] = useState<"gpi" | "interview" | null>(null);
+  const [uploadErr, setUploadErr] = useState("");
+  const [parseTip, setParseTip] = useState("");
+  const [createdBanner, setCreatedBanner] = useState("");
+  const [form, setForm] = useState(INITIAL_FORM);
 
   const canCreate = can("manage_teachers");
   const showSensitive = can("view_sensitive_gpi");
@@ -96,6 +140,15 @@ export default function TeachersRosterPage() {
         if (Array.isArray(d.projects) && d.projects.length > 0) {
           setProjects(d.projects);
         }
+        if (Array.isArray(d.campuses) && d.campuses.length > 0) {
+          setCampuses(d.campuses);
+        }
+        if (Array.isArray(d.cohorts)) {
+          setCohorts(d.cohorts);
+        }
+        if (typeof d.config?.pointsThreshold === "number") {
+          setPointsThreshold(d.config.pointsThreshold);
+        }
       });
   }, []);
 
@@ -106,44 +159,119 @@ export default function TeachersRosterPage() {
     if (sp.get("action") === "new" && canCreate) {
       setShowAdd(true);
     }
-    if (["trainer", "training_ops"].includes(user.role)) {
+    if (
+      hasRole("trainer", "training_ops") &&
+      !hasRole("executive", "hr", "project_supervisor")
+    ) {
       setStage("职前培训中");
     }
-  }, [user, canCreate]);
+  }, [user, canCreate, hasRole]);
 
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, project]);
 
+  const handleUploadAndParseGpi = async (file?: File) => {
+    if (!file) return;
+    setUploadErr("");
+    setParseTip("");
+    setUploadingKind("gpi");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/files/parse-gpi", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadErr(data.error || "GPI PDF 上传与解析失败");
+        return;
+      }
+      const p = data.parsed || {};
+      setForm((prev) => ({
+        ...prev,
+        gpiPdfName: data.stored?.name || file.name,
+        gpiPdfKey: data.stored?.key || "",
+        gpiRecommendation: p.recommendation || prev.gpiRecommendation,
+        gpiRiskLevel: p.riskLevel || prev.gpiRiskLevel,
+        gpiBaseScore: p.baseScore !== undefined ? String(p.baseScore) : prev.gpiBaseScore,
+        gpiStressScore: p.stressScore !== undefined ? String(p.stressScore) : prev.gpiStressScore,
+        gpiWillpowerScore:
+          p.willpowerScore !== undefined ? String(p.willpowerScore) : prev.gpiWillpowerScore,
+        gpiEmpathyScore:
+          p.empathyScore !== undefined ? String(p.empathyScore) : prev.gpiEmpathyScore,
+        gpiLearningScore:
+          p.learningScore !== undefined ? String(p.learningScore) : prev.gpiLearningScore,
+        gpiRiskDetails: p.riskDetails || {},
+        gpiCompetency: p.competency || {},
+        gpiValues: p.values || {},
+      }));
+      if (data.matchedCount > 0) {
+        setParseTip(`已存储原件并自动解析回填 ${data.matchedCount} 项北森 GPI 指标`);
+      } else {
+        setParseTip(data.warnings?.[0] || "已存储原件，未识别到文本指标，请手动填写关键分");
+      }
+    } finally {
+      setUploadingKind(null);
+    }
+  };
+
+  const handleUploadInterviewPdf = async (file?: File) => {
+    if (!file) return;
+    setUploadErr("");
+    setUploadingKind("interview");
+    try {
+      const fd = new FormData();
+      fd.append("kind", "interview");
+      fd.append("file", file);
+      const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadErr(data.error || "PDF 上传失败");
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        interviewPdfName: data.name,
+        interviewPdfKey: data.key,
+      }));
+    } finally {
+      setUploadingKind(null);
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) return;
-    await fetch("/api/teachers", {
+    const res = await fetch("/api/teachers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(form),
     });
+    const data = await res.json();
+    if (!res.ok) {
+      setUploadErr(data.error || "新建候选人失败");
+      return;
+    }
     setShowAdd(false);
-    setForm({
-      name: "",
-      university: "",
-      schoolTag: "指定语言类",
-      major: "",
-      majorCategory: "语言专业",
-      graduationYear: String(new Date().getFullYear()),
-      project: "双语故事",
-      classRole: "主班",
-      channel: "BOSS直聘",
-      gpiPdfName: "",
-      interviewPdfName: "",
-      gpiRecommendation: "比较推荐",
-      gpiRiskLevel: "低",
-      gpiBaseScore: "",
-      gpiStressScore: "",
-    });
+    setUploadErr("");
+    setParseTip("");
+    if (data.autoAccount?.created) {
+      setCreatedBanner(
+        `已为 ${form.name} 建档并自动开通新师账号：${data.autoAccount.username}（初始密码：${data.autoAccount.initialPassword}）`
+      );
+    } else {
+      setCreatedBanner(`已新建候选人档案：${form.name}（${form.stage}）`);
+    }
+    setForm(INITIAL_FORM);
     load();
   };
+
+  const isScopedSupervisor =
+    hasRole("project_supervisor") &&
+    !hasRole("executive", "hr", "training_ops", "mentor_supervisor", "trainer", "sys_admin");
+  const scopedProjects =
+    user?.projects && user.projects.length > 0 ? user.projects : user?.project ? [user.project] : [];
+  const projectFilterOptions = isScopedSupervisor ? scopedProjects : projects;
 
   return (
     <PageWrapper className="space-y-6">
@@ -153,13 +281,30 @@ export default function TeachersRosterPage() {
         </h1>
         {canCreate && (
           <button
-            onClick={() => setShowAdd(true)}
+            onClick={() => {
+              setUploadErr("");
+              setParseTip("");
+              setShowAdd(true);
+            }}
             className="btn-primary-glow px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" /> 新建候选人档案
           </button>
         )}
       </div>
+
+      {createdBanner && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between">
+          <span>{createdBanner}</span>
+          <button
+            type="button"
+            onClick={() => setCreatedBanner("")}
+            className="text-emerald-700 hover:underline cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       <div className="card-surface p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
@@ -184,9 +329,9 @@ export default function TeachersRosterPage() {
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          {user?.role === "project_supervisor" && user.project ? (
+          {isScopedSupervisor && scopedProjects.length <= 1 ? (
             <span className="text-xs px-3 py-2 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold whitespace-nowrap">
-              已自动锁定本项目：{user.project}
+              已自动锁定本项目：{scopedProjects[0] || "未分配"}
             </span>
           ) : (
             <select
@@ -194,8 +339,8 @@ export default function TeachersRosterPage() {
               onChange={(e) => setProject(e.target.value)}
               className="input-refined text-sm px-3 py-2"
             >
-              <option value="全部">全部项目</option>
-              {projects.map((p) => (
+              <option value="全部">{isScopedSupervisor ? "全部管辖项目" : "全部项目"}</option>
+              {projectFilterOptions.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
@@ -208,10 +353,10 @@ export default function TeachersRosterPage() {
           </button>
         </div>
 
-        {user?.role === "hr" && (
+        {hasRole("hr") && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-slate-100 w-full">
             <span className="text-slate-500 font-semibold">HR 常用视角：</span>
-            {["全部", "待入职", "职前培训中", "项目试用期"].map((s) => (
+            {["全部", "待入营", "职前培训中", "待入职", "项目试用期"].map((s) => (
               <button
                 key={s}
                 type="button"
@@ -234,7 +379,7 @@ export default function TeachersRosterPage() {
           <thead>
             <tr className="border-b border-slate-200/80 bg-slate-50/75 text-[11px] font-bold text-slate-500">
               <th className="py-3.5 px-5">新师与学历</th>
-              <th className="py-3.5 px-4">项目与导师</th>
+              <th className="py-3.5 px-4">项目 / 校区 / 导师</th>
               <th className="py-3.5 px-4">当前阶段</th>
               <th className="py-3.5 px-4">职前积分 / 功底测</th>
               {showSensitive && <th className="py-3.5 px-4">GPI 与关注提示</th>}
@@ -243,8 +388,9 @@ export default function TeachersRosterPage() {
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
             {teachers.map((t) => {
-              const risks = getTeacherRiskBadges(t, user?.role, showSensitive);
+              const risks = getTeacherRiskBadges(t, user?.roles, showSensitive, pointsThreshold);
               const pts = t.preService?.totalPoints ?? 0;
+              const threshold = t.cohort?.pointsThreshold ?? pointsThreshold;
               return (
                 <tr key={t.id} className="hover:bg-indigo-50/35 transition-colors group">
                   <td className="py-4 px-5">
@@ -272,6 +418,7 @@ export default function TeachersRosterPage() {
                       {t.project} <span className="text-xs font-normal text-slate-500">({t.classRole})</span>
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
+                      {t.targetCampus ? `${t.targetCampus} · ` : ""}
                       导师：<strong className="text-slate-700">{t.mentorName || "待分配"}</strong>
                     </div>
                   </td>
@@ -304,7 +451,7 @@ export default function TeachersRosterPage() {
                         max={55}
                         size={42}
                         strokeWidth={4}
-                        color={pts >= 50 ? "#10b981" : "#f43f5e"}
+                        color={pts >= threshold ? "#10b981" : "#f43f5e"}
                       />
                       <div className="text-xs text-slate-500">
                         <div>功底测</div>
@@ -360,13 +507,13 @@ export default function TeachersRosterPage() {
         </table>
       </div>
 
-      {/* HR New Candidate Modal with PDF + Key GPI Scores */}
-      <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-2xl">
-        <form onSubmit={handleCreate} className="space-y-4">
+      {/* HR New Candidate Modal with Full Fields + Auto GPI PDF Parser */}
+      <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-3xl">
+        <form onSubmit={handleCreate} className="space-y-4 max-h-[82vh] overflow-y-auto pr-1">
           <h2 className="text-lg font-extrabold text-slate-900">新建新师候选人档案（初复试通过）</h2>
-          <div className="grid grid-cols-2 gap-3 text-sm">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">姓名 *</label>
+              <label className="block font-semibold text-slate-600 mb-1">姓名 *</label>
               <input
                 required
                 value={form.name}
@@ -375,7 +522,18 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">报考项目</label>
+              <label className="block font-semibold text-slate-600 mb-1">建档流转阶段</label>
+              <select
+                value={form.stage}
+                onChange={(e) => setForm({ ...form, stage: e.target.value })}
+                className="input-refined w-full px-3 py-2 font-semibold"
+              >
+                <option value="待入营">待入营（追踪到营率）</option>
+                <option value="职前培训中">直接进入职前培训中</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">报考项目</label>
               <select
                 value={form.project}
                 onChange={(e) => setForm({ ...form, project: e.target.value })}
@@ -387,7 +545,80 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">毕业院校</label>
+              <label className="block font-semibold text-slate-600 mb-1">性别 / 年龄</label>
+              <div className="flex gap-1.5">
+                <select
+                  value={form.gender}
+                  onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                  className="input-refined w-20 px-2 py-2"
+                >
+                  <option value="女">女</option>
+                  <option value="男">男</option>
+                </select>
+                <input
+                  type="number"
+                  min={18}
+                  max={60}
+                  value={form.age}
+                  onChange={(e) => setForm({ ...form, age: e.target.value })}
+                  className="input-refined flex-1 px-2 py-2"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">手机号</label>
+              <input
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                placeholder="138..."
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">户籍</label>
+              <input
+                value={form.hometown}
+                onChange={(e) => setForm({ ...form, hometown: e.target.value })}
+                placeholder="如：北京海淀"
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">现居住区域（通勤评估）</label>
+              <input
+                value={form.residenceArea}
+                onChange={(e) => setForm({ ...form, residenceArea: e.target.value })}
+                placeholder="如：通州梨园"
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">目标授课校区</label>
+              <select
+                value={form.targetCampus}
+                onChange={(e) => setForm({ ...form, targetCampus: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              >
+                <option value="">待定 / 统筹分配</option>
+                {campuses.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">最高学历</label>
+              <select
+                value={form.education}
+                onChange={(e) => setForm({ ...form, education: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              >
+                <option value="本科">本科</option>
+                <option value="硕士">硕士</option>
+                <option value="博士">博士</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">毕业院校</label>
               <input
                 value={form.university}
                 onChange={(e) => setForm({ ...form, university: e.target.value })}
@@ -395,7 +626,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">学校标签</label>
+              <label className="block font-semibold text-slate-600 mb-1">学校标签</label>
               <select
                 value={form.schoolTag}
                 onChange={(e) => setForm({ ...form, schoolTag: e.target.value })}
@@ -409,7 +640,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">专业</label>
+              <label className="block font-semibold text-slate-600 mb-1">专业</label>
               <input
                 value={form.major}
                 onChange={(e) => setForm({ ...form, major: e.target.value })}
@@ -417,7 +648,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">毕业年份</label>
+              <label className="block font-semibold text-slate-600 mb-1">毕业年份</label>
               <input
                 type="number"
                 value={form.graduationYear}
@@ -425,32 +656,137 @@ export default function TeachersRosterPage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">教资状态</label>
+              <select
+                value={form.certStatus}
+                onChange={(e) => setForm({ ...form, certStatus: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              >
+                <option value="已持证">已持证</option>
+                <option value="笔试已通过">笔试已通过</option>
+                <option value="无教资">无教资</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">期望薪资 / 渠道</label>
+              <div className="flex gap-1.5">
+                <input
+                  value={form.expectedSalary}
+                  onChange={(e) => setForm({ ...form, expectedSalary: e.target.value })}
+                  className="input-refined w-20 px-2 py-2"
+                />
+                <select
+                  value={form.channel}
+                  onChange={(e) => setForm({ ...form, channel: e.target.value })}
+                  className="input-refined flex-1 px-2 py-2"
+                >
+                  {["BOSS直聘", "智联", "校招", "内推", "公众号"].map((ch) => (
+                    <option key={ch} value={ch}>{ch}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {form.stage === "职前培训中" && (
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">归属期次</label>
+                <select
+                  value={form.cohortId}
+                  onChange={(e) => setForm({ ...form, cohortId: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  <option value="">默认最新期次</option>
+                  {cohorts.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="col-span-2 flex items-end pb-1">
+              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.hasCivilServicePlan}
+                  onChange={(e) => setForm({ ...form, hasCivilServicePlan: e.target.checked })}
+                />
+                <span>有考公 / 考研 / 编制备考计划</span>
+              </label>
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-slate-600 mb-1">
+                过往工作 / 实习背景简述（导师与主管可见，辅助接手交接）
+              </label>
+              <input
+                value={form.priorBackground}
+                onChange={(e) => setForm({ ...form, priorBackground: e.target.value })}
+                placeholder="如：曾任小学英语助教半年 / 有少儿研学带团经验"
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-slate-600 mb-1">
+                脱敏沟通风格与抗压适配建议（对导师/主管可见，不含心理敏感原分）
+              </label>
+              <input
+                value={form.commStyleSummary}
+                onChange={(e) => setForm({ ...form, commStyleSummary: e.target.value })}
+                placeholder="如：反馈建议时多给正面铺垫再拆实操动作；高节奏下注意排课循序渐进"
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-            <div className="text-xs font-bold text-slate-800">GPI 测评与初复试报告（上传原件 + 关键分值）</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <FileSearch className="w-3.5 h-3.5 text-indigo-600" />
+                北森 GPI 测评与初复试原件（上传 GPI PDF 自动解析回填）
+              </span>
+            </div>
+            {uploadErr && (
+              <div className="p-2 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">
+                {uploadErr}
+              </div>
+            )}
+            {parseTip && (
+              <div className="p-2 rounded-lg bg-indigo-50 text-indigo-800 text-xs font-semibold">
+                {parseTip}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block text-slate-600 mb-1">GPI 报告 PDF 原件</label>
+                <label className="block text-slate-600 mb-1">GPI 报告 PDF 原件（自动解析）</label>
                 <input
                   type="file"
                   accept=".pdf"
-                  onChange={(e) =>
-                    setForm({ ...form, gpiPdfName: e.target.files?.[0]?.name || "" })
-                  }
+                  onChange={(e) => handleUploadAndParseGpi(e.target.files?.[0])}
                   className="text-xs w-full"
                 />
+                {uploadingKind === "gpi" && (
+                  <div className="text-[11px] text-indigo-600 mt-0.5">正在上传并解析 GPI 指标...</div>
+                )}
+                {form.gpiPdfKey && (
+                  <div className="text-[11px] text-emerald-700 mt-0.5 truncate">
+                    ✓ 已存储：{form.gpiPdfName}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-slate-600 mb-1">初复试评价 PDF 原件</label>
                 <input
                   type="file"
                   accept=".pdf"
-                  onChange={(e) =>
-                    setForm({ ...form, interviewPdfName: e.target.files?.[0]?.name || "" })
-                  }
+                  onChange={(e) => handleUploadInterviewPdf(e.target.files?.[0])}
                   className="text-xs w-full"
                 />
+                {uploadingKind === "interview" && (
+                  <div className="text-[11px] text-indigo-600 mt-0.5">正在上传 PDF...</div>
+                )}
+                {form.interviewPdfKey && (
+                  <div className="text-[11px] text-emerald-700 mt-0.5 truncate">
+                    ✓ 已存储：{form.interviewPdfName}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-slate-600 mb-1">GPI 推荐等级</label>
@@ -462,6 +798,7 @@ export default function TeachersRosterPage() {
                   <option value="强烈推荐">强烈推荐</option>
                   <option value="比较推荐">比较推荐</option>
                   <option value="谨慎推荐">谨慎推荐</option>
+                  <option value="不推荐">不推荐</option>
                 </select>
               </div>
               <div>
@@ -485,7 +822,7 @@ export default function TeachersRosterPage() {
                   min={0}
                   value={form.gpiBaseScore}
                   onChange={(e) => setForm({ ...form, gpiBaseScore: e.target.value })}
-                  placeholder="留空则稍后补录"
+                  placeholder="可上传PDF自动解析"
                   className="input-refined w-full px-2.5 py-1.5"
                 />
               </div>
@@ -498,10 +835,19 @@ export default function TeachersRosterPage() {
                   min={0}
                   value={form.gpiStressScore}
                   onChange={(e) => setForm({ ...form, gpiStressScore: e.target.value })}
-                  placeholder="留空则稍后补录"
+                  placeholder="可上传PDF自动解析"
                   className="input-refined w-full px-2.5 py-1.5"
                 />
               </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">初复试关键摘要备注</label>
+              <input
+                value={form.firstInterviewNotes}
+                onChange={(e) => setForm({ ...form, firstInterviewNotes: e.target.value })}
+                placeholder="如：表达流畅、抗压需重点观察..."
+                className="input-refined w-full px-2.5 py-1.5 text-xs"
+              />
             </div>
           </div>
 

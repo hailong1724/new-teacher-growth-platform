@@ -52,25 +52,26 @@ export const COHORT_SCOPES: Record<CohortScopeKey, CohortScopeMeta> = {
     key: "all_onboarded",
     label: "全部已入职新师（含试用期）",
     shortLabel: "全部已入职",
-    description: "统计所有已办入职的新师（含试用期、已转正、已离职）",
-    stages: ["项目试用期", "独立阶段", "短期离职"],
-    isNegativeOutcome: (stage) => stage === "短期离职",
+    description: "统计所有已办入职的新师（含试用期、已转正、已离职及试用期淘汰）",
+    stages: ["项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
+    isNegativeOutcome: (stage) => ["短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },
   closed_only: {
     key: "closed_only",
     label: "只看已有结果的新师（不含试用期）",
     shortLabel: "只看已有结果",
-    description: "只算已转正和已离职的新师，不算还在试用期的人，转正率更准确",
-    stages: ["独立阶段", "短期离职"],
-    isNegativeOutcome: (stage) => stage === "短期离职",
+    description: "只算已转正和已离职/淘汰的新师，不算还在试用期的人，转正率更准确",
+    stages: ["独立阶段", "短期离职", "常规离职", "试用期淘汰"],
+    isNegativeOutcome: (stage) => ["短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },
   full_lifecycle: {
     key: "full_lifecycle",
     label: "算上职前淘汰的全部新师",
     shortLabel: "含职前淘汰",
-    description: "把职前培训淘汰和入职后短期离职合在一起看，方便对比招录筛选效果",
-    stages: ["职前淘汰", "项目试用期", "独立阶段", "短期离职"],
-    isNegativeOutcome: (stage) => ["短期离职", "职前淘汰"].includes(stage),
+    description: "把职前培训淘汰和入职后离职/淘汰合在一起看，方便对比招录筛选效果",
+    stages: ["职前淘汰", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
+    isNegativeOutcome: (stage) =>
+      ["职前淘汰", "短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },
 };
 
@@ -79,7 +80,7 @@ export interface AnalyticsDimensionDef {
   label: string;
   group: "background" | "gpi" | "preservice" | "mentorship";
   groupLabel: string;
-  extract: (t: TeacherAnalyticsInput) => string;
+  extract: (t: TeacherAnalyticsInput, pointsThreshold?: number) => string;
 }
 
 export function safeParseScoreMap(jsonStr?: string | null): Record<string, number> {
@@ -307,12 +308,12 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
     label: "职前 3 日积分",
     group: "preservice",
     groupLabel: "职前培训与终试",
-    extract: (t) => {
+    extract: (t, pointsThreshold = 50) => {
       const pts = t.preService?.totalPoints;
       if (typeof pts !== "number") return "未录入";
-      if (pts < 50) return "< 50 未达线";
-      if (pts <= 52) return "50–52 达线";
-      return "≥ 53 优秀";
+      if (pts < pointsThreshold) return `< ${pointsThreshold} 未达线`;
+      if (pts <= pointsThreshold + 2) return `${pointsThreshold}–${pointsThreshold + 2} 达线`;
+      return `≥ ${pointsThreshold + 3} 优秀`;
     },
   },
   {
@@ -337,7 +338,7 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
       const g = t.finalExams[0]?.grade?.trim();
       if (!g) return "未参评";
       if (g === "A" || g === "A-") return "A档(A/A-)";
-      if (g === "B+" || g === "B") return "B档(B+/B)";
+      if (g === "B+" || g === "B" || g === "B-") return "B档(B+/B/B-)";
       return "C档及以下";
     },
   },
@@ -424,7 +425,8 @@ export function computePivotTable(
   teachers: TeacherAnalyticsInput[],
   dim1Key: string,
   dim2Key: string,
-  cohortScope: string
+  cohortScope: string,
+  pointsThreshold = 50
 ): PivotResult {
   const scopeMeta = resolveCohortScope(cohortScope);
   const dim1 = resolveDimension(dim1Key);
@@ -440,8 +442,8 @@ export function computePivotTable(
 
   const bucketMap = new Map<string, { key1: string; key2: string; items: TeacherAnalyticsInput[] }>();
   for (const t of pool) {
-    const k1 = dim1.extract(t);
-    const k2 = effectiveDim2 ? effectiveDim2.extract(t) : "";
+    const k1 = dim1.extract(t, pointsThreshold);
+    const k2 = effectiveDim2 ? effectiveDim2.extract(t, pointsThreshold) : "";
     const mapKey = effectiveDim2 ? `${k1}__${k2}` : k1;
     const existing = bucketMap.get(mapKey);
     if (existing) {
@@ -457,7 +459,9 @@ export function computePivotTable(
       const inProbation = items.filter((t) => t.stage === "项目试用期").length;
       const regularized = items.filter((t) => t.stage === "独立阶段").length;
       const excellent = items.filter((t) => t.isExcellent).length;
-      const churned = items.filter((t) => t.stage === "短期离职").length;
+      const churned = items.filter((t) =>
+        ["短期离职", "常规离职", "试用期淘汰"].includes(t.stage)
+      ).length;
       const eliminated = items.filter((t) => t.stage === "职前淘汰").length;
       const negativeCount = items.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
       const negativeRate = total ? Math.round((negativeCount / total) * 100) : 0;
@@ -543,7 +547,8 @@ const KEY_PAIR_SCANS: Array<[string, string]> = [
 
 export function discoverSignificantFactors(
   teachers: TeacherAnalyticsInput[],
-  cohortScope: string
+  cohortScope: string,
+  pointsThreshold = 50
 ): {
   scope: CohortScopeKey;
   baselineNegativeRate: number;
@@ -564,7 +569,7 @@ export function discoverSignificantFactors(
   const seen = new Set<string>();
 
   const scanBucketList = (dim1Key: string, dim2Key: string) => {
-    const res = computePivotTable(teachers, dim1Key, dim2Key, scopeMeta.key);
+    const res = computePivotTable(teachers, dim1Key, dim2Key, scopeMeta.key, pointsThreshold);
     const dim1Def = resolveDimension(dim1Key);
     const dim2Def = dim2Key ? resolveDimension(dim2Key) : null;
     for (const row of res.rows) {
@@ -692,7 +697,9 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
   const assessed = teachers.filter((t) => t.assessment !== null);
   const retained = assessed.filter((t) => t.stage === "独立阶段" || t.isExcellent);
   const probation = assessed.filter((t) => t.stage === "项目试用期");
-  const lost = assessed.filter((t) => ["短期离职", "职前淘汰"].includes(t.stage));
+  const lost = assessed.filter((t) =>
+    ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage)
+  );
 
   const coreDefs: Array<{ label: string; pick: (a: NonNullable<TeacherAnalyticsInput["assessment"]>) => number }> = [
     { label: "教师基础分", pick: (a) => a.gpiBaseScore },
@@ -773,7 +780,9 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
       const sub = assessed.filter((t) => pick(t.assessment!) === label);
       const regCount = sub.filter((t) => t.stage === "独立阶段").length;
       const probCount = sub.filter((t) => t.stage === "项目试用期").length;
-      const lostCount = sub.filter((t) => ["短期离职", "职前淘汰"].includes(t.stage)).length;
+      const lostCount = sub.filter((t) =>
+        ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage)
+      ).length;
       const total = sub.length;
       return {
         label,
@@ -810,6 +819,8 @@ export interface SavedMetricRuleInput {
   targetValue2: string;
   cohortScope: string;
   focusTarget: string;
+  scope?: string;
+  ownerId?: string;
   note: string;
   createdBy: string;
   createdAt: Date | string;
@@ -827,6 +838,8 @@ export interface EvaluatedSavedMetric {
   cohortScope: CohortScopeKey;
   cohortScopeLabel: string;
   focusTarget: string;
+  scope: string;
+  ownerId: string;
   note: string;
   createdBy: string;
   total: number;
@@ -844,7 +857,8 @@ export interface EvaluatedSavedMetric {
 
 export function evaluateSavedMetrics(
   teachers: TeacherAnalyticsInput[],
-  savedRules: SavedMetricRuleInput[]
+  savedRules: SavedMetricRuleInput[],
+  pointsThreshold = 50
 ): EvaluatedSavedMetric[] {
   return savedRules.map((rule) => {
     const scopeMeta = resolveCohortScope(rule.cohortScope);
@@ -858,8 +872,8 @@ export function evaluateSavedMetrics(
     const baseRegRate = pool.length ? Math.round((baseRegCount / pool.length) * 100) : 0;
 
     const matched = pool.filter((t) => {
-      if (dim1.extract(t) !== rule.targetValue1) return false;
-      if (dim2 && rule.targetValue2 && dim2.extract(t) !== rule.targetValue2) return false;
+      if (dim1.extract(t, pointsThreshold) !== rule.targetValue1) return false;
+      if (dim2 && rule.targetValue2 && dim2.extract(t, pointsThreshold) !== rule.targetValue2) return false;
       return true;
     });
 
@@ -895,6 +909,8 @@ export function evaluateSavedMetrics(
       cohortScope: scopeMeta.key,
       cohortScopeLabel: scopeMeta.shortLabel,
       focusTarget: rule.focusTarget,
+      scope: rule.scope || "official",
+      ownerId: rule.ownerId || "",
       note: rule.note,
       createdBy: rule.createdBy,
       total,
@@ -926,16 +942,19 @@ export interface DynamicTrackingBadge {
 
 export function getTeacherMatchedTrackingBadges(
   teacher: TeacherAnalyticsInput,
-  savedRules: SavedMetricRuleInput[]
+  savedRules: SavedMetricRuleInput[],
+  pointsThreshold = 50
 ): DynamicTrackingBadge[] {
   const badges: DynamicTrackingBadge[] = [];
   for (const rule of savedRules) {
+    // 仅官方全局追踪指标可反写至新师档案标签；个人收藏指标绝不污染全局档案
+    if (rule.scope && rule.scope !== "official") continue;
     const dim1 = resolveDimension(rule.dimension1);
-    if (dim1.extract(teacher) !== rule.targetValue1) continue;
+    if (dim1.extract(teacher, pointsThreshold) !== rule.targetValue1) continue;
 
     if (rule.dimension2 && rule.targetValue2) {
       const dim2 = ANALYTICS_DIMENSIONS.find((d) => d.key === rule.dimension2);
-      if (!dim2 || dim2.extract(teacher) !== rule.targetValue2) continue;
+      if (!dim2 || dim2.extract(teacher, pointsThreshold) !== rule.targetValue2) continue;
     }
 
     if (rule.focusTarget === "retention") {

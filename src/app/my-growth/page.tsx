@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Shield, Sparkles, MessageCircleHeart } from "lucide-react";
 import {
   Radar,
   RadarChart,
@@ -12,6 +12,20 @@ import {
   Tooltip,
 } from "recharts";
 import { PageWrapper, ScoreRing } from "@/components/ui/MotionPrimitives";
+import { SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
+
+interface SupportTicket {
+  id: string;
+  category: string;
+  content: string;
+  hideFromMentor: boolean;
+  isAnonymous?: boolean;
+  status: string;
+  handlerName: string;
+  replyToTeacher: string;
+  resolvedAt: string | null;
+  createdAt: string;
+}
 
 interface MyProfile {
   id: string;
@@ -21,16 +35,33 @@ interface MyProfile {
   stage: string;
   mentorName: string;
   onboardWeeks: number;
+  radarMentorAvg?: number | null;
   preService?: {
+    day1Attendance: number;
+    day1Task: number;
+    day1Video: number;
+    day2Attendance: number;
+    day2Task: number;
+    day2Practice: number;
+    day2Video: number;
+    day3Attendance: number;
     totalPoints: number;
     subjectTestScore: number | null;
+    focusTagsJson?: string;
+    first4WeeksFocus?: string;
   } | null;
   finalExams?: Array<{
     teachingContent: string;
     teachingForm: string;
     teachingState: string;
     grade: string;
+    strengths?: string;
+    improvements?: string;
   }>;
+  probationReview?: {
+    status: string;
+    extendUntil?: string | null;
+  } | null;
   teachingMetrics?: Array<{
     period: string;
     attendanceRate: number;
@@ -44,6 +75,8 @@ interface MyProfile {
     score: number | null;
     strengths: string;
     improvements: string;
+    mentorReply?: string;
+    mentorReplyAt?: string | null;
     authorName: string;
     logDate: string;
   }>;
@@ -66,17 +99,31 @@ function getStageStepIndex(stage: string): number {
 
 export default function MyGrowthPage() {
   const [me, setMe] = useState<MyProfile | null>(null);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState("");
   const [checkingIn, setCheckingIn] = useState(false);
   const [doneMsg, setDoneMsg] = useState("");
+  const [ticketForm, setTicketForm] = useState({
+    category: SUPPORT_TICKET_CATEGORIES[0],
+    content: "",
+    hideFromMentor: true,
+    isAnonymous: false,
+  });
+  const [ticketSubmitting, setTicketSubmitting] = useState(false);
+  const [ticketMsg, setTicketMsg] = useState("");
 
   const load = () => {
-    fetch("/api/teachers")
-      .then((r) => r.json())
-      .then((d) => {
+    Promise.all([
+      fetch("/api/teachers").then((r) => r.json()),
+      fetch("/api/support-tickets").then((r) => (r.ok ? r.json() : { tickets: [] })),
+    ])
+      .then(([d, tk]) => {
         setMe((d.teachers || [])[0] || null);
-      });
+        setTickets(tk.tickets || []);
+      })
+      .finally(() => setLoaded(true));
   };
 
   useEffect(() => {
@@ -110,8 +157,41 @@ export default function MyGrowthPage() {
     }
   };
 
-  if (!me) {
+  const handleSubmitTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ticketForm.content.trim()) return;
+    setTicketSubmitting(true);
+    setTicketMsg("");
+    const res = await fetch("/api/support-tickets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ticketForm),
+    });
+    setTicketSubmitting(false);
+    if (res.ok) {
+      setTicketForm({ ...ticketForm, content: "", isAnonymous: false });
+      setTicketMsg(
+        ticketForm.isAnonymous
+          ? "已通过完全匿名通道发送给人力 HRBP 与导师主管，48 小时内必在此页面回复支持你"
+          : "已发送给人力 HRBP 与导师主管团队，48 小时内必会保密跟进支持你"
+      );
+      load();
+    }
+  };
+
+  if (!loaded) {
     return <div className="py-12 text-center text-sm text-slate-500">加载个人成长看板中...</div>;
+  }
+
+  if (!me) {
+    return (
+      <div className="card-surface p-10 text-center space-y-2 max-w-lg mx-auto mt-10">
+        <div className="text-base font-bold text-slate-900">尚未关联新教师成长档案</div>
+        <p className="text-xs text-slate-500">
+          当前账号暂未绑定具体新教师档案（teacherProfileId），请联系系统管理员或人力 HRBP 在「员工账号管理」中完成关联。
+        </p>
+      </div>
+    );
   }
 
   const latestExam = me.finalExams?.[0];
@@ -124,17 +204,34 @@ export default function MyGrowthPage() {
       )
     : null;
 
-  const logScores = me.mentorshipLogs
-    .map((l) => l.score)
-    .filter((s): s is number => typeof s === "number");
-  const avgMentorLogScore = logScores.length
-    ? Math.round(logScores.reduce((a, b) => a + b, 0) / logScores.length)
-    : null;
+  const avgMentorLogScore = typeof me.radarMentorAvg === "number" ? me.radarMentorAvg : null;
 
   const latestAttendance =
     me.teachingMetrics?.[0]?.attendanceRate && me.teachingMetrics[0].attendanceRate > 0
       ? Math.round(me.teachingMetrics[0].attendanceRate)
       : null;
+
+  const focusTags = parseStringListJson(me.preService?.focusTagsJson);
+  const preD1 = me.preService
+    ? Number(
+        (
+          (me.preService.day1Attendance || 0) +
+          (me.preService.day1Task || 0) +
+          (me.preService.day1Video || 0)
+        ).toFixed(1)
+      )
+    : 0;
+  const preD2 = me.preService
+    ? Number(
+        (
+          (me.preService.day2Attendance || 0) +
+          (me.preService.day2Task || 0) +
+          (me.preService.day2Practice || 0) +
+          (me.preService.day2Video || 0)
+        ).toFixed(1)
+      )
+    : 0;
+  const preD3 = me.preService ? Number((me.preService.day3Attendance || 0).toFixed(1)) : 0;
 
   const realDimensions = [
     typeof me.preService?.subjectTestScore === "number"
@@ -217,24 +314,55 @@ export default function MyGrowthPage() {
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setShowNote(!showNote)}
-              className="text-xs text-slate-500 hover:text-indigo-600 inline-flex items-center gap-1 px-2.5 py-2 cursor-pointer"
+              className="text-xs text-slate-500 hover:text-indigo-600 inline-flex items-center justify-center gap-1 px-2.5 py-2 cursor-pointer"
             >
-              附言(选填)
+              附言/状态标签
               {showNote ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
             </button>
             <button
               type="button"
               disabled={checkingIn}
               onClick={handleQuickCheckin}
-              className="btn-primary-glow px-5 py-2.5 rounded-xl text-sm font-bold cursor-pointer"
+              className="btn-primary-glow w-full sm:w-auto px-5 py-3 sm:py-2.5 rounded-xl text-base sm:text-sm font-bold cursor-pointer"
             >
               {checkingIn ? "提交中..." : checkedToday ? "再次打卡" : "一键今日打卡"}
             </button>
           </div>
+        </div>
+
+        {/* 手机端 H5 一键状态快捷点选 */}
+        <div className="flex flex-wrap gap-1.5">
+          {["今日状态很好", "首班有点紧张", "有课堂控场疑问", "通勤有些疲惫"].map((chip) => {
+            const active = note.includes(chip);
+            return (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => {
+                  setShowNote(true);
+                  setNote((prev) =>
+                    prev.includes(chip)
+                      ? prev
+                      : prev.trim()
+                        ? `${prev.trim()}；${chip}`
+                        : chip
+                  );
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer transition-colors ${
+                  active
+                    ? "bg-indigo-100 border-indigo-300 text-indigo-900"
+                    : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {active ? "✓ " : "+ "}
+                {chip}
+              </button>
+            );
+          })}
         </div>
 
         {showNote && (
@@ -303,8 +431,8 @@ export default function MyGrowthPage() {
               <div className="py-8 text-center text-xs text-slate-400">暂无导师反馈与打卡记录</div>
             ) : (
               me.mentorshipLogs.map((l) => (
-                <div key={l.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/75 text-xs">
-                  <div className="flex justify-between text-slate-400 mb-1">
+                <div key={l.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/75 text-xs space-y-1">
+                  <div className="flex justify-between text-slate-400">
                     <strong className="text-slate-800">
                       {l.logType} · {l.courseLevel}
                     </strong>
@@ -312,12 +440,288 @@ export default function MyGrowthPage() {
                   </div>
                   {l.strengths && <p className="text-slate-700">{l.strengths}</p>}
                   {l.improvements && (
-                    <p className="text-amber-800 mt-1">待改进：{l.improvements}</p>
+                    <p className="text-amber-800">
+                      {l.logType === "新师自打卡" ? `附言问题：${l.improvements}` : `待改进：${l.improvements}`}
+                    </p>
+                  )}
+                  {l.mentorReply && (
+                    <div className="p-2 rounded-lg bg-indigo-50 text-indigo-900 mt-1">
+                      <strong>导师回应（{l.mentorReplyAt || ""}）：</strong>
+                      {l.mentorReply}
+                    </div>
                   )}
                 </div>
               ))
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Pre-service & First 4 Weeks Focus + Probation Status */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="card-surface p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-slate-900 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-600" />
+              职前成绩与首月聚焦清单
+            </h2>
+            {me.probationReview && (
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 font-semibold border border-indigo-200">
+                转正进度：{me.probationReview.status}
+                {me.probationReview.extendUntil ? ` (观察至 ${me.probationReview.extendUntil})` : ""}
+              </span>
+            )}
+          </div>
+
+          {me.preService ? (
+            <div className="grid grid-cols-4 gap-2 text-center text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                <div className="text-slate-400">D1 (20)</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{preD1}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                <div className="text-slate-400">D2 (30)</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{preD2}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+                <div className="text-slate-400">D3 (5)</div>
+                <div className="font-extrabold text-slate-900 mt-0.5">{preD3}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-100">
+                <div className="text-indigo-600">功底测</div>
+                <div className="font-extrabold text-indigo-900 mt-0.5">
+                  {me.preService.subjectTestScore != null ? `${me.preService.subjectTestScore}分` : "待录"}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-400">职前训积分待录入</div>
+          )}
+
+          {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
+            <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2 text-xs">
+              <div className="font-bold text-amber-900">入项前 4 周成长重点清单</div>
+              {focusTags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {focusTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2 py-0.5 rounded-full bg-white text-amber-900 border border-amber-200 font-semibold"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {me.preService?.first4WeeksFocus && (
+                <p className="text-amber-950 leading-relaxed">{me.preService.first4WeeksFocus}</p>
+              )}
+            </div>
+          )}
+
+          {me.finalExams && me.finalExams.some((ex) => ex.strengths || ex.improvements) && (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5 text-xs">
+              <div className="font-bold text-slate-800">终试考核建设性反馈</div>
+              {me.finalExams.map((ex, idx) => (
+                <div key={idx} className="text-slate-600 space-y-0.5">
+                  {ex.strengths && <div>优点：{ex.strengths}</div>}
+                  {ex.improvements && <div className="text-amber-800">成长建议：{ex.improvements}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Zero-Burden Growth Milestone Timeline */}
+        <div className="card-surface p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-indigo-600" />
+              我的成长里程碑时间轴（系统自动点亮，无需额外填报）
+            </h2>
+            <span className="text-[11px] text-slate-400">见证每一步成长足迹</span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+            {[
+              {
+                title: "入营启航",
+                done: Boolean(me.preService),
+                desc: me.preService ? `职前积分 ${me.preService.totalPoints}` : "参加集中营与基础测试",
+              },
+              {
+                title: "终试通关",
+                done: (me.finalExams?.length ?? 0) > 0 || currentIdx >= 2,
+                desc:
+                  (me.finalExams?.length ?? 0) > 0
+                    ? `已完成模拟试讲定级`
+                    : "待进入终试评定",
+              },
+              {
+                title: "导师护航",
+                done: Boolean(me.mentorName),
+                desc: me.mentorName ? `导师：${me.mentorName}` : "待匹配直属带教导师",
+              },
+              {
+                title: "实战磨课与打卡",
+                done: me.mentorshipLogs.length > 0,
+                desc:
+                  me.mentorshipLogs.length > 0
+                    ? `已沉淀 ${me.mentorshipLogs.length} 条成长足迹`
+                    : "欢迎完成首次自打卡",
+              },
+              {
+                title: "独立带班转正",
+                done: me.stage === "独立阶段" || me.probationReview?.status === "已锁定",
+                desc:
+                  me.stage === "独立阶段"
+                    ? "已顺利完成试用期转正"
+                    : me.onboardWeeks > 0
+                      ? `试用期第 ${me.onboardWeeks} 周稳步推进中`
+                      : "蓄力迎接独立带班",
+              },
+            ].map((m, idx) => (
+              <div
+                key={m.title}
+                className={`p-3 rounded-xl border transition-colors ${
+                  m.done
+                    ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                    : "bg-slate-50 border-slate-200/80 text-slate-500"
+                }`}
+              >
+                <div className="flex items-center justify-between font-bold">
+                  <span>
+                    {idx + 1}. {m.title}
+                  </span>
+                  <span>{m.done ? "✓" : "○"}</span>
+                </div>
+                <div className="text-[11px] mt-1 leading-snug opacity-85">{m.desc}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Confidential Support Channel */}
+        <div className="card-surface p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="font-bold text-slate-900 flex items-center gap-2">
+              <MessageCircleHeart className="w-4 h-4 text-rose-500" />
+              私密适应求助通道
+            </h2>
+            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold">
+              <Shield className="w-3 h-3" /> 仅 HR 与导师主管可见
+            </span>
+          </div>
+
+          <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>48小时必回承诺：</strong>
+              无论是否匿名，人力 HRBP 与支持团队将在 48 小时内在本页直接给予明确回应与协调支持，绝不石沉大海。
+            </span>
+          </div>
+
+          <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">困惑类型</label>
+                <select
+                  value={ticketForm.category}
+                  onChange={(e) => setTicketForm({ ...ticketForm, category: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  {SUPPORT_TICKET_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-col justify-end gap-1.5 pb-1">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={ticketForm.hideFromMentor}
+                    onChange={(e) =>
+                      setTicketForm({ ...ticketForm, hideFromMentor: e.target.checked })
+                    }
+                  />
+                  <span>对直属带教导师/项目主管保密</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-indigo-900 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={ticketForm.isAnonymous}
+                    onChange={(e) =>
+                      setTicketForm({ ...ticketForm, isAnonymous: e.target.checked })
+                    }
+                  />
+                  <span>完全匿名提交（HR/高管亦无法反查姓名与校区，仅在此页接收回复）</span>
+                </label>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              required
+              value={ticketForm.content}
+              onChange={(e) => setTicketForm({ ...ticketForm, content: e.target.value })}
+              placeholder="通勤负荷、首班紧张、排课压力或带教磨合问题都可以坦诚告诉我们..."
+              className="input-refined w-full px-3 py-2"
+            />
+            {ticketMsg && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                {ticketMsg}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={ticketSubmitting}
+                className="btn-primary-glow px-4 py-2 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {ticketSubmitting ? "发送中..." : "发起保密求助"}
+              </button>
+            </div>
+          </form>
+
+          {tickets.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-100 max-h-56 overflow-y-auto">
+              <div className="text-xs font-bold text-slate-500">我的求助记录与支持回复</div>
+              {tickets.map((tk) => (
+                <div key={tk.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-800">
+                      {tk.category}
+                      {tk.isAnonymous && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px]">
+                          匿名提交
+                        </span>
+                      )}
+                      {tk.hideFromMentor && !tk.isAnonymous && (
+                        <span className="ml-1.5 text-[10px] text-rose-600">(对导师保密)</span>
+                      )}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        tk.status === "已解决"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : tk.status === "跟进中"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-rose-100 text-rose-700"
+                      }`}
+                    >
+                      {tk.status}
+                    </span>
+                  </div>
+                  <div className="text-slate-700">{tk.content}</div>
+                  {tk.replyToTeacher && (
+                    <div className="p-2 rounded-lg bg-emerald-50 text-emerald-900">
+                      <strong>{tk.handlerName || "支持团队"} 回复：</strong>
+                      {tk.replyToTeacher}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </PageWrapper>

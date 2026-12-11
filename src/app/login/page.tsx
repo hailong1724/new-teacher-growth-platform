@@ -10,6 +10,7 @@ interface DemoAccount {
   username: string;
   name: string;
   role: RoleKey;
+  roles?: RoleKey[];
   project: string;
   department: string;
 }
@@ -26,7 +27,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      router.replace(getDefaultHomePath(user.role));
+      router.replace(getDefaultHomePath(user.roles && user.roles.length > 0 ? user.roles : user.role));
     }
   }, [user, router]);
 
@@ -53,7 +54,11 @@ export default function LoginPage() {
         return;
       }
       await refresh();
-      router.replace(getDefaultHomePath(data.user.role as RoleKey));
+      const roles =
+        Array.isArray(data.user.roles) && data.user.roles.length > 0
+          ? (data.user.roles as RoleKey[])
+          : ([data.user.role] as RoleKey[]);
+      router.replace(getDefaultHomePath(roles));
     } catch {
       setError("网络异常，请重试");
       setSubmitting(false);
@@ -70,7 +75,7 @@ export default function LoginPage() {
             </div>
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">新教师成长管理平台</h1>
-              <p className="text-xs text-slate-500 mt-0.5">素质素养事业线 · 员工账号登录</p>
+              <p className="text-xs text-slate-500 mt-0.5">素质素养事业线 · 账号安全登录</p>
             </div>
           </div>
 
@@ -81,13 +86,13 @@ export default function LoginPage() {
               </div>
             )}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">员工账号</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">登录账号</label>
               <input
                 required
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="请输入账号（如 wangxue）"
+                placeholder="请输入登录账号"
                 className="input-refined w-full px-3.5 py-2.5 text-sm"
               />
             </div>
@@ -113,53 +118,55 @@ export default function LoginPage() {
             </button>
           </form>
 
-          {/* 底部默认折叠的演示测试账号 */}
-          <div className="pt-4 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={() => setShowDemo(!showDemo)}
-              className="w-full flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer"
-            >
-              <span>演示测试账号快捷填入（初始密码均为 123456）</span>
-              {showDemo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
+          {/* 仅在 ENABLE_DEMO_ACCOUNTS=true 环境显示测试账号快捷填入 */}
+          {demoAccounts.length > 0 && (
+            <div className="pt-4 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowDemo(!showDemo)}
+                className="w-full flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer"
+              >
+                <span>演示测试账号快捷填入（初始密码均为 123456）</span>
+                {showDemo ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
 
-            {showDemo && (
-              <div className="mt-3 grid grid-cols-1 gap-1.5 max-h-64 overflow-y-auto pr-1">
-                {demoAccounts.map((acc) => {
-                  const r = ROLES[acc.role];
-                  return (
-                    <button
-                      key={acc.username}
-                      type="button"
-                      onClick={() => {
-                        setUsername(acc.username);
-                        setPassword("123456");
-                      }}
-                      className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/80 hover:border-indigo-300 hover:bg-indigo-50/50 text-left transition-colors cursor-pointer"
-                    >
-                      <div>
-                        <div className="text-xs font-bold text-slate-900">
-                          {acc.name}{" "}
-                          <span className="font-mono font-normal text-slate-400">
-                            ({acc.username})
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500">{acc.department}</div>
-                      </div>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border whitespace-nowrap ${
-                          r?.badgeColor || "bg-slate-100 text-slate-700"
-                        }`}
+              {showDemo && (
+                <div className="mt-3 grid grid-cols-1 gap-1.5 max-h-64 overflow-y-auto pr-1">
+                  {demoAccounts.map((acc) => {
+                    const r = ROLES[acc.role];
+                    return (
+                      <button
+                        key={acc.username}
+                        type="button"
+                        onClick={() => {
+                          setUsername(acc.username);
+                          setPassword("123456");
+                        }}
+                        className="flex items-center justify-between p-2.5 rounded-xl border border-slate-200/80 hover:border-indigo-300 hover:bg-indigo-50/50 text-left transition-colors cursor-pointer"
                       >
-                        {r?.label || acc.role}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                        <div>
+                          <div className="text-xs font-bold text-slate-900">
+                            {acc.name}{" "}
+                            <span className="font-mono font-normal text-slate-400">
+                              ({acc.username})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">{acc.department}</div>
+                        </div>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border whitespace-nowrap ${
+                            r?.badgeColor || "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {r?.label || acc.role}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

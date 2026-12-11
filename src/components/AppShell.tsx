@@ -2,9 +2,11 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Bell,
+  CheckCheck,
   LayoutDashboard,
   Users,
   ClipboardCheck,
@@ -24,16 +26,24 @@ import {
   KeyRound,
   Sliders,
   Database,
+  FileSearch,
+  Lock,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { PermissionKey } from "@/lib/rbac";
+import { ROLES, RoleKey } from "@/lib/domain";
+import { ModalPortal } from "./ui/MotionPrimitives";
 
 interface NavItem {
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  isVisible: (user: AuthUser, can: (perm: PermissionKey) => boolean) => boolean;
+  isVisible: (
+    user: AuthUser,
+    can: (perm: PermissionKey) => boolean,
+    hasRole: (...roles: RoleKey[]) => boolean
+  ) => boolean;
 }
 
 interface SettingsSubItem {
@@ -68,6 +78,12 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     icon: Database,
     permission: "import_data",
   },
+  {
+    href: "/settings/audit",
+    label: "敏感数据审计",
+    icon: FileSearch,
+    permission: "view_audit_logs",
+  },
 ];
 
 const NAV_ITEMS: NavItem[] = [
@@ -75,55 +91,67 @@ const NAV_ITEMS: NavItem[] = [
     href: "/",
     label: "工作台",
     icon: LayoutDashboard,
-    isVisible: (u) => !["new_teacher", "sys_admin", "mentor"].includes(u.role),
-  },
-  {
-    href: "/teachers",
-    label: "新师档案",
-    icon: Users,
-    isVisible: (u, can) =>
-      [
+    isVisible: (_u, _can, hasRole) =>
+      hasRole(
         "executive",
         "project_supervisor",
         "mentor_supervisor",
         "training_ops",
         "trainer",
-        "hr",
-      ].includes(u.role) || can("manage_teachers"),
+        "hr"
+      ),
+  },
+  {
+    href: "/teachers",
+    label: "新师档案",
+    icon: Users,
+    isVisible: (_u, can, hasRole) =>
+      hasRole(
+        "executive",
+        "project_supervisor",
+        "mentor_supervisor",
+        "training_ops",
+        "trainer",
+        "hr"
+      ) || can("manage_teachers"),
   },
   {
     href: "/preservice",
     label: "职前训练营",
     icon: ClipboardCheck,
-    isVisible: (u) => ["executive", "training_ops", "trainer", "hr"].includes(u.role),
+    isVisible: (_u, can, hasRole) =>
+      can("score_preservice") ||
+      can("manage_cohorts") ||
+      hasRole("executive", "training_ops", "trainer", "hr"),
   },
   {
     href: "/final-exam",
     label: "终试考核",
     icon: Award,
-    isVisible: (u) =>
-      ["executive", "project_supervisor", "mentor_supervisor", "training_ops", "trainer"].includes(
-        u.role
-      ),
+    isVisible: (_u, can, hasRole) =>
+      can("judge_final_exam") ||
+      can("draw_final_exam") ||
+      can("approve_probation") ||
+      hasRole("executive", "project_supervisor", "mentor_supervisor", "training_ops", "trainer"),
   },
   {
     href: "/mentors",
     label: "导师管理与分配",
     icon: UserCog,
-    isVisible: (u, can) =>
-      can("manage_mentors") || ["project_supervisor", "training_ops"].includes(u.role),
+    isVisible: (_u, can, hasRole) =>
+      can("manage_mentors") || hasRole("project_supervisor", "training_ops", "executive"),
   },
   {
     href: "/mentor",
     label: "导师带教",
     icon: HeartHandshake,
-    isVisible: (u) => u.role === "mentor",
+    isVisible: (_u, can, hasRole) => hasRole("mentor") || can("record_mentorship"),
   },
   {
     href: "/my-growth",
     label: "我的成长",
     icon: Sparkles,
-    isVisible: (u) => u.role === "new_teacher",
+    isVisible: (_u, _can, hasRole) => hasRole("new_teacher"),
   },
   {
     href: "/analytics",
@@ -135,15 +163,95 @@ const NAV_ITEMS: NavItem[] = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { user, roleInfo, loading, can, logout } = useAuth();
+  const router = useRouter();
+  const { user, roleInfo, loading, can, hasRole, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(true);
+
+  const [showNotifModal, setShowNotifModal] = useState(false);
+  const [notifData, setNotifData] = useState<{
+    todos: Array<{
+      id: string;
+      category: string;
+      title: string;
+      count: number;
+      linkUrl: string;
+      severity: "info" | "warning" | "urgent";
+    }>;
+    notifications: Array<{
+      id: string;
+      eventType: string;
+      title: string;
+      body: string;
+      linkUrl: string;
+      severity: string;
+      isRead: boolean;
+      createdAt: string;
+    }>;
+    unreadNotificationsCount: number;
+    todoTotalCount: number;
+    badgeCount: number;
+  }>({
+    todos: [],
+    notifications: [],
+    unreadNotificationsCount: 0,
+    todoTotalCount: 0,
+    badgeCount: 0,
+  });
+
+  const [showPwdModal, setShowPwdModal] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ oldPassword: "", newPassword: "", confirmPassword: "" });
+  const [pwdMsg, setPwdMsg] = useState("");
+  const [pwdErr, setPwdErr] = useState("");
+  const [pwdSaving, setPwdSaving] = useState(false);
+
+  const fetchNotifications = React.useCallback(() => {
+    fetch("/api/notifications")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && !d.error) {
+          setNotifData({
+            todos: d.todos || [],
+            notifications: d.notifications || [],
+            unreadNotificationsCount: d.unreadNotificationsCount || 0,
+            todoTotalCount: d.todoTotalCount || 0,
+            badgeCount: d.badgeCount || 0,
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (pathname.startsWith("/settings")) {
       setSettingsOpen(true);
     }
   }, [pathname]);
+
+  useEffect(() => {
+    if (!user || pathname === "/login") return;
+    fetchNotifications();
+  }, [user, pathname, fetchNotifications]);
+
+  const handleMarkNotificationRead = async (id: string, linkUrl: string) => {
+    await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }).catch(() => {});
+    setShowNotifModal(false);
+    fetchNotifications();
+    if (linkUrl) router.push(linkUrl);
+  };
+
+  const handleMarkAllRead = async () => {
+    await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markAll: true }),
+    });
+    fetchNotifications();
+  };
 
   if (pathname === "/login") {
     return <>{children}</>;
@@ -157,9 +265,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const visibleNav = NAV_ITEMS.filter((item) => item.isVisible(user, can));
+  const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+  const userProjects =
+    user.projects && user.projects.length > 0
+      ? user.projects
+      : user.project
+        ? [user.project]
+        : [];
+  const visibleNav = NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole));
   const visibleSettingsItems = SETTINGS_SUB_ITEMS.filter((item) => can(item.permission));
   const isSettingsActive = pathname.startsWith("/settings");
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdMsg("");
+    setPwdErr("");
+    if (pwdForm.newPassword.length < 6) {
+      setPwdErr("新密码长度不能少于 6 位");
+      return;
+    }
+    if (pwdForm.newPassword !== pwdForm.confirmPassword) {
+      setPwdErr("两次输入的新密码不一致");
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          oldPassword: pwdForm.oldPassword,
+          newPassword: pwdForm.newPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPwdErr(data.error || "修改密码失败");
+        return;
+      }
+      setPwdMsg("密码已更新");
+      setPwdForm({ oldPassword: "", newPassword: "", confirmPassword: "" });
+    } finally {
+      setPwdSaving(false);
+    }
+  };
 
   const sidebarBody = (
     <>
@@ -365,7 +514,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="text-xs font-semibold truncate"
               style={{ color: "var(--sidebar-title)" }}
             >
-              {user.name} · {roleInfo.shortLabel}
+              {user.name} · {userRoles.map((r) => ROLES[r]?.shortLabel || r).join("/")}
             </div>
             <div
               className="text-[11px] truncate"
@@ -404,7 +553,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-4 lg:px-6 py-3 flex items-center justify-between gap-3 transition-colors duration-200">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -413,23 +562,60 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span
-              className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${roleInfo.badgeColor}`}
-            >
-              {roleInfo.label}
-            </span>
-            {user.project && (
+            {userRoles.map((rk) => {
+              const r = ROLES[rk];
+              return (
+                <span
+                  key={rk}
+                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${
+                    r?.badgeColor || roleInfo.badgeColor
+                  }`}
+                >
+                  {r?.label || rk}
+                </span>
+              );
+            })}
+            {userProjects.length > 0 && (
               <span className="text-xs text-slate-500 font-medium">
-                归属项目：{user.project}
+                管辖项目：{userProjects.join("、")}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                fetchNotifications();
+                setShowNotifModal(true);
+              }}
+              aria-label="待办与通知中心"
+              className="relative inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 bg-white/80 text-slate-600 hover:text-indigo-700 hover:border-indigo-200 transition-colors cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {notifData.badgeCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs">
+                  {notifData.badgeCount > 99 ? "99+" : notifData.badgeCount}
+                </span>
+              )}
+            </button>
             <ThemeSwitcher />
             <span className="text-xs font-semibold text-slate-700 hidden sm:inline">
               {user.name}
             </span>
+            {user.authSource !== "sso" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPwdMsg("");
+                  setPwdErr("");
+                  setShowPwdModal(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white/80 text-xs font-semibold text-slate-600 hover:text-indigo-700 hover:border-indigo-200 transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" /> 改密
+              </button>
+            )}
             <button
               type="button"
               onClick={logout}
@@ -444,6 +630,174 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      {/* 自助修改密码弹窗 */}
+      <ModalPortal open={showPwdModal} onClose={() => setShowPwdModal(false)} maxWidth="max-w-sm">
+        <form onSubmit={handleChangePassword} className="space-y-4">
+          <h2 className="text-base font-extrabold text-slate-900">修改登录密码</h2>
+          {pwdErr && (
+            <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+              {pwdErr}
+            </div>
+          )}
+          {pwdMsg && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold">
+              {pwdMsg}
+            </div>
+          )}
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">原密码</label>
+              <input
+                required
+                type="password"
+                value={pwdForm.oldPassword}
+                onChange={(e) => setPwdForm({ ...pwdForm, oldPassword: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">新密码（至少 6 位）</label>
+              <input
+                required
+                type="password"
+                minLength={6}
+                value={pwdForm.newPassword}
+                onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">确认新密码</label>
+              <input
+                required
+                type="password"
+                minLength={6}
+                value={pwdForm.confirmPassword}
+                onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowPwdModal(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              关闭
+            </button>
+            <button
+              type="submit"
+              disabled={pwdSaving}
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              {pwdSaving ? "提交中..." : "确认修改"}
+            </button>
+          </div>
+        </form>
+      </ModalPortal>
+
+      {/* 站内待办与消息通知中心 */}
+      <ModalPortal open={showNotifModal} onClose={() => setShowNotifModal(false)} maxWidth="max-w-lg">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-indigo-600" />
+              <h2 className="text-base font-extrabold text-slate-900">站内待办与消息中心</h2>
+              {notifData.badgeCount > 0 && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
+                  {notifData.badgeCount} 项提醒
+                </span>
+              )}
+            </div>
+            {notifData.unreadNotificationsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                className="text-xs text-indigo-600 hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" /> 全部标为已读
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-bold text-slate-500">
+              实时待办提醒 ({notifData.todos.length})
+            </div>
+            {notifData.todos.length === 0 ? (
+              <div className="p-3 rounded-xl bg-slate-50 text-xs text-slate-400 text-center">
+                当前管辖范围内暂无紧急待办事项
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {notifData.todos.map((td) => (
+                  <Link
+                    key={td.id}
+                    href={td.linkUrl}
+                    onClick={() => setShowNotifModal(false)}
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs transition-colors ${
+                      td.severity === "urgent"
+                        ? "bg-rose-50/70 border-rose-200 hover:bg-rose-100/60 text-rose-900"
+                        : td.severity === "warning"
+                          ? "bg-amber-50/70 border-amber-200 hover:bg-amber-100/60 text-amber-900"
+                          : "bg-indigo-50/70 border-indigo-200 hover:bg-indigo-100/60 text-indigo-900"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2 py-0.5 rounded bg-white/80 font-bold shrink-0">
+                        {td.category}
+                      </span>
+                      <span className="font-semibold truncate">{td.title}</span>
+                    </div>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="text-xs font-bold text-slate-500">
+              站内消息通知 ({notifData.notifications.length})
+            </div>
+            {notifData.notifications.length === 0 ? (
+              <div className="p-4 rounded-xl bg-slate-50 text-xs text-slate-400 text-center">
+                暂无站内推送消息
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {notifData.notifications.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => handleMarkNotificationRead(n.id, n.linkUrl)}
+                    className={`w-full text-left p-3 rounded-xl border text-xs transition-colors cursor-pointer space-y-1 ${
+                      n.isRead
+                        ? "bg-white border-slate-200/80 text-slate-600"
+                        : "bg-indigo-50/50 border-indigo-200 text-slate-900"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold flex items-center gap-1.5 min-w-0 truncate">
+                        {!n.isRead && (
+                          <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                        )}
+                        <span className="truncate">{n.title}</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        {String(n.createdAt).slice(0, 16).replace("T", " ")}
+                      </span>
+                    </div>
+                    {n.body && <div className="text-[11px] text-slate-600 line-clamp-2">{n.body}</div>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </ModalPortal>
     </div>
   );
 }

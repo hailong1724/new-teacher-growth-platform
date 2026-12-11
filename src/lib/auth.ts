@@ -1,7 +1,17 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
-import { RoleKey, canViewSensitiveRisk } from "@/lib/domain";
-import { PermissionKey, parseRolePermissions } from "@/lib/rbac";
+import {
+  RoleKey,
+  canViewSensitiveRisk,
+  normalizeRoles,
+  parseStringListJson,
+} from "@/lib/domain";
+import {
+  PermissionKey,
+  computeEffectivePermissions,
+  parseRolePermissions,
+} from "@/lib/rbac";
+import { verifySessionToken } from "@/lib/security";
 
 export const SESSION_COOKIE = "kt_session";
 
@@ -9,37 +19,113 @@ export interface SessionUser {
   id: string;
   username: string;
   name: string;
-  role: RoleKey;
-  project: string;
+  role: RoleKey; // 主角色（向后兼容）
+  roles: RoleKey[]; // 多角色集合
+  project: string; // 主项目（向后兼容）
+  projects: string[]; // 多项目管辖集合
+  employeeCode: string;
+  email: string;
+  isActive: boolean;
   department: string;
   teacherProfileId: string | null;
   mentorProfileId: string | null;
   permissions: PermissionKey[];
+  authSource: "sso" | "password";
+}
+
+function hydrateSessionUser(
+  user: {
+    id: string;
+    username: string;
+    name: string;
+    role: string;
+    rolesJson: string;
+    project: string;
+    projectsJson: string;
+    employeeCode: string;
+    email: string;
+    isActive: boolean;
+    department: string;
+    teacherProfileId: string | null;
+    mentorProfileId: string | null;
+  },
+  rolePermissionsJson: string | null | undefined,
+  authSource: "sso" | "password"
+): SessionUser {
+  const roles = normalizeRoles(user.rolesJson, user.role);
+  const projects = parseStringListJson(user.projectsJson, user.project);
+  const matrix = parseRolePermissions(rolePermissionsJson);
+  const permissions = computeEffectivePermissions(roles, matrix);
+  return {
+    id: user.id,
+    username: user.username,
+    name: user.name,
+    role: roles[0],
+    roles,
+    project: projects[0] || "",
+    projects,
+    employeeCode: user.employeeCode || "",
+    email: user.email || "",
+    isActive: user.isActive,
+    department: user.department,
+    teacherProfileId: user.teacherProfileId,
+    mentorProfileId: user.mentorProfileId,
+    permissions,
+    authSource,
+  };
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {
   try {
-    const cookieStore = await cookies();
-    const raw = cookieStore.get(SESSION_COOKIE)?.value;
-    if (!raw) return null;
-    const [user, config] = await Promise.all([
-      prisma.user.findUnique({ where: { id: raw } }),
+    const [cookieStore, reqHeaders, config] = await Promise.all([
+      cookies(),
+      headers(),
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
     ]);
-    if (!user) return null;
-    const role = user.role as RoleKey;
-    const matrix = parseRolePermissions(config?.rolePermissionsJson);
-    return {
-      id: user.id,
-      username: user.username,
-      name: user.name,
-      role,
-      project: user.project,
-      department: user.department,
-      teacherProfileId: user.teacherProfileId,
-      mentorProfileId: user.mentorProfileId,
-      permissions: matrix[role] || [],
-    };
+
+    // 1. 优先校验本地签名 Session Cookie
+    const rawCookie = cookieStore.get(SESSION_COOKIE)?.value;
+    if (rawCookie) {
+      const parsed = verifySessionToken(rawCookie);
+      if (parsed?.uid) {
+        const user = await prisma.user.findUnique({ where: { id: parsed.uid } });
+        if (user && user.isActive) {
+          return hydrateSessionUser(user, config?.rolePermissionsJson, "password");
+        }
+      }
+    }
+
+    // 2. 双轨兼容：读取网关 E2 OAuth SSO 透传身份头自动免密认领
+    if (process.env.SSO_ENABLED !== "false") {
+      const userHeaderName = (process.env.SSO_USER_HEADER || "x-sso-user").toLowerCase();
+      const emailHeaderName = (process.env.SSO_EMAIL_HEADER || "x-sso-email").toLowerCase();
+      const ssoIdentity =
+        reqHeaders.get(userHeaderName) ||
+        reqHeaders.get("x-auth-user") ||
+        reqHeaders.get("x-forwarded-user") ||
+        "";
+      const ssoEmail = reqHeaders.get(emailHeaderName) || "";
+      const cleanId = ssoIdentity.trim();
+      const cleanEmail = ssoEmail.trim().toLowerCase();
+
+      if (cleanId || cleanEmail) {
+        const candidates = await prisma.user.findMany({
+          where: {
+            isActive: true,
+            OR: [
+              ...(cleanId ? [{ username: cleanId }, { employeeCode: cleanId }] : []),
+              ...(cleanEmail ? [{ email: cleanEmail }] : []),
+            ],
+          },
+          take: 1,
+        });
+        if (candidates[0]) {
+          return hydrateSessionUser(candidates[0], config?.rolePermissionsJson, "sso");
+        }
+      }
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -52,17 +138,177 @@ export function userHasPermission(
   return Boolean(user?.permissions?.includes(perm));
 }
 
+export function userHasRole(
+  user: { role?: RoleKey; roles?: RoleKey[] } | null | undefined,
+  ...targetRoles: RoleKey[]
+): boolean {
+  if (!user) return false;
+  const list = user.roles && user.roles.length > 0 ? user.roles : user.role ? [user.role] : [];
+  return targetRoles.some((r) => list.includes(r));
+}
+
+const GLOBAL_SCOPE_ROLES: RoleKey[] = [
+  "sys_admin",
+  "executive",
+  "hr",
+  "training_ops",
+  "mentor_supervisor",
+  "trainer",
+];
+
+/**
+ * 判断用户是否拥有跨项目全机构档案视角。
+ */
+export function hasGlobalTeacherScope(
+  user: { role?: RoleKey; roles?: RoleKey[] } | null | undefined
+): boolean {
+  return userHasRole(user, ...GLOBAL_SCOPE_ROLES);
+}
+
+/**
+ * 若用户仅具有项目主管范围（非全局角色），返回其管辖的项目列表；否则返回 null（表示全项目）。
+ */
+export function getScopedProjects(
+  user: { role?: RoleKey; roles?: RoleKey[]; project?: string; projects?: string[] } | null | undefined
+): string[] | null {
+  if (!user || hasGlobalTeacherScope(user)) return null;
+  if (userHasRole(user, "project_supervisor")) {
+    const projs =
+      user.projects && user.projects.length > 0
+        ? user.projects
+        : user.project
+          ? [user.project]
+          : [];
+    return projs;
+  }
+  return null;
+}
+
+/**
+ * 为 /api/teachers 列表构建严格的多角色并集行级 Prisma Where 条件。
+ */
+export function buildTeacherWhereForUser(user: SessionUser): Record<string, unknown> {
+  if (hasGlobalTeacherScope(user)) {
+    return {};
+  }
+
+  const orClauses: Array<Record<string, unknown>> = [];
+
+  if (userHasRole(user, "project_supervisor")) {
+    const scoped = getScopedProjects(user);
+    if (scoped && scoped.length > 0) {
+      orClauses.push({ project: { in: scoped } });
+      orClauses.push({ pendingTransferProject: { in: scoped } });
+    } else {
+      // 未配置任何管辖项目的项目主管不可越权查看全线
+      orClauses.push({ id: "__no_project_assigned__" });
+    }
+  }
+
+  if (userHasRole(user, "mentor")) {
+    if (user.mentorProfileId) {
+      orClauses.push({ mentorId: user.mentorProfileId });
+    }
+    orClauses.push({ mentorName: user.name });
+  }
+
+  if (userHasRole(user, "new_teacher") && user.teacherProfileId) {
+    orClauses.push({ id: user.teacherProfileId });
+  }
+
+  if (orClauses.length === 0) {
+    return { id: "__no_access__" };
+  }
+  if (orClauses.length === 1) {
+    return orClauses[0];
+  }
+  return { OR: orClauses };
+}
+
+/**
+ * 校验用户是否有权查看/操作指定新师档案。
+ */
+export function canAccessTeacher(
+  user: SessionUser | null | undefined,
+  teacher: {
+    id: string;
+    project: string;
+    pendingTransferProject?: string | null;
+    mentorId?: string | null;
+    mentorName?: string;
+  }
+): boolean {
+  if (!user) return false;
+  if (hasGlobalTeacherScope(user)) return true;
+
+  if (userHasRole(user, "project_supervisor")) {
+    const scoped = getScopedProjects(user);
+    if (
+      scoped &&
+      (scoped.includes(teacher.project) ||
+        (teacher.pendingTransferProject && scoped.includes(teacher.pendingTransferProject)))
+    ) {
+      return true;
+    }
+  }
+
+  if (userHasRole(user, "mentor")) {
+    if (
+      (user.mentorProfileId && teacher.mentorId === user.mentorProfileId) ||
+      (teacher.mentorName && teacher.mentorName === user.name)
+    ) {
+      return true;
+    }
+  }
+
+  if (userHasRole(user, "new_teacher") && user.teacherProfileId === teacher.id) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 校验导师写操作归属：全局角色或该新师本人带教导师。
+ */
+export function canMentorTeacher(
+  user: SessionUser | null | undefined,
+  teacher: { mentorId?: string | null; mentorName?: string }
+): boolean {
+  if (!user) return false;
+  if (hasGlobalTeacherScope(user)) return true;
+  if (!userHasRole(user, "mentor")) return false;
+  return Boolean(
+    (user.mentorProfileId && teacher.mentorId === user.mentorProfileId) ||
+      (teacher.mentorName && teacher.mentorName === user.name)
+  );
+}
+
+/**
+ * 校验项目主管拍板/审批写操作归属：全局角色或覆盖该项目管辖范围。
+ */
+export function canSuperviseTeacherProject(
+  user: SessionUser | null | undefined,
+  teacher: { project: string }
+): boolean {
+  if (!user) return false;
+  if (hasGlobalTeacherScope(user)) return true;
+  if (!userHasRole(user, "project_supervisor")) return false;
+  const scoped = getScopedProjects(user);
+  return Boolean(scoped && scoped.includes(teacher.project));
+}
+
 /**
  * 服务端敏感字段脱敏：确保无权限角色无法通过 API 拿到不该看的 GPI 心理风险原稿。
  */
 export function sanitizeTeacherForRole<T extends Record<string, unknown>>(
   teacher: T,
-  role: RoleKey,
+  roleOrRoles: RoleKey | RoleKey[],
   permissions?: PermissionKey[]
 ): T {
   const allowed = permissions
     ? permissions.includes("view_sensitive_gpi")
-    : canViewSensitiveRisk(role);
+    : canViewSensitiveRisk(roleOrRoles);
   if (allowed) return teacher;
   return {
     ...teacher,

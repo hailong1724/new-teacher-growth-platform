@@ -1,0 +1,41 @@
+import { prisma } from "@/lib/prisma";
+import { ROLES, RoleKey } from "@/lib/domain";
+
+export type SensitiveAuditAction =
+  | "view_gpi"
+  | "preview_pdf"
+  | "export_analytics"
+  | "export_final_exam";
+
+export async function recordSensitiveAudit(params: {
+  user: { id: string; name: string; role: RoleKey; roles?: RoleKey[] };
+  action: SensitiveAuditAction;
+  targetType: "teacher" | "analytics" | "final_exam";
+  targetId?: string;
+  targetName?: string;
+  detail?: string;
+}): Promise<void> {
+  try {
+    const roleLabels = (params.user.roles && params.user.roles.length > 0
+      ? params.user.roles
+      : [params.user.role]
+    )
+      .map((r) => ROLES[r]?.shortLabel || r)
+      .join(" / ");
+
+    await prisma.sensitiveAuditLog.create({
+      data: {
+        operatorId: params.user.id,
+        operatorName: params.user.name,
+        operatorRole: roleLabels,
+        action: params.action,
+        targetType: params.targetType,
+        targetId: params.targetId || "",
+        targetName: params.targetName || "",
+        detail: params.detail || "",
+      },
+    });
+  } catch (err) {
+    console.error("recordSensitiveAudit failed:", err);
+  }
+}

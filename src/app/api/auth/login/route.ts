@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { SESSION_COOKIE } from "@/lib/auth";
-import { RoleKey } from "@/lib/domain";
-import { parseRolePermissions } from "@/lib/rbac";
+import { normalizeRoles, parseStringListJson } from "@/lib/domain";
+import { computeEffectivePermissions, parseRolePermissions } from "@/lib/rbac";
+import { signSessionToken, verifyPassword } from "@/lib/security";
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,29 +15,48 @@ export async function POST(req: NextRequest) {
       prisma.user.findUnique({ where: { username: String(username).trim() } }),
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
     ]);
-    if (!user || user.password !== String(password)) {
+    if (!user || !verifyPassword(String(password), user.password)) {
       return NextResponse.json({ error: "账号或密码错误" }, { status: 401 });
     }
+    if (!user.isActive) {
+      return NextResponse.json(
+        { error: "该账号已停用，请联系系统管理员处理" },
+        { status: 403 }
+      );
+    }
 
-    const role = user.role as RoleKey;
+    const roles = normalizeRoles(user.rolesJson, user.role);
+    const projects = parseStringListJson(user.projectsJson, user.project);
     const matrix = parseRolePermissions(config?.rolePermissionsJson);
+    const permissions = computeEffectivePermissions(roles, matrix);
+    const token = signSessionToken(user.id);
 
     const res = NextResponse.json({
       user: {
         id: user.id,
         username: user.username,
         name: user.name,
-        role,
-        project: user.project,
+        role: roles[0],
+        roles,
+        project: projects[0] || "",
+        projects,
+        employeeCode: user.employeeCode || "",
+        email: user.email || "",
+        isActive: user.isActive,
         department: user.department,
         teacherProfileId: user.teacherProfileId,
         mentorProfileId: user.mentorProfileId,
-        permissions: matrix[role] || [],
+        permissions,
+        authSource: "password",
       },
     });
-    res.cookies.set(SESSION_COOKIE, user.id, {
+    const isHttps =
+      req.headers.get("x-forwarded-proto") === "https" ||
+      req.nextUrl.protocol === "https:";
+    res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: "lax",
+      secure: isHttps,
       path: "/",
       maxAge: 60 * 60 * 24 * 7,
     });

@@ -1,4 +1,6 @@
 import { PrismaClient } from "@prisma/client";
+import { hashPassword } from "../src/lib/security";
+import { CAMPUSES } from "../src/lib/domain";
 
 const prisma = new PrismaClient();
 
@@ -48,7 +50,12 @@ function makeGpiJson(stress: number, willpower: number, empathy: number, learnin
 }
 
 async function main() {
+  await prisma.sensitiveAuditLog.deleteMany();
   await prisma.configAuditLog.deleteMany();
+  await prisma.webhookDeliveryLog.deleteMany();
+  await prisma.notification.deleteMany();
+  await prisma.savedAnalyticsMetric.deleteMany();
+  await prisma.teacherSupportTicket.deleteMany();
   await prisma.mentorAssignmentLog.deleteMany();
   await prisma.user.deleteMany();
   await prisma.probationReview.deleteMany();
@@ -71,6 +78,9 @@ async function main() {
       dailyWeight: 20,
       pointsThreshold: 50,
       shortChurnDays: 90,
+      mentorOverdueDays: 7,
+      mentorOverdueDaysLate: 14,
+      campusesJson: JSON.stringify(CAMPUSES),
     },
   });
 
@@ -110,11 +120,11 @@ async function main() {
 
   // 2. 导师资源库 (MentorProfile)
   const mentorList = [
-    { name: "陈美珊", project: "双语故事", level: "精英导师", specialty: "双语绘本 / S1-S2 课控", maxCapacity: 3, status: "可带教" },
-    { name: "李雨萌", project: "宝贝素养", level: "精英导师", specialty: "宝贝素养 / 体验课转化", maxCapacity: 3, status: "可带教" },
-    { name: "甘文慧", project: "宝贝素养", level: "资深导师", specialty: "低幼段磨课 / 课堂指令", maxCapacity: 3, status: "可带教" },
-    { name: "张梦露", project: "人文素质全能", level: "资深导师", specialty: "人文素养 / L1 大班", maxCapacity: 2, status: "可带教" },
-    { name: "梁子琦", project: "科学素质全能", level: "认证导师", specialty: "科学实验 / 启发引导", maxCapacity: 2, status: "可带教" },
+    { name: "陈美珊", project: "双语故事", campus: "海淀中关村校区", level: "精英导师", specialty: "双语绘本 / S1-S2 课控", maxCapacity: 3, status: "可带教" },
+    { name: "李雨萌", project: "宝贝素养", campus: "朝阳望京校区", level: "精英导师", specialty: "宝贝素养 / 体验课转化", maxCapacity: 3, status: "可带教" },
+    { name: "甘文慧", project: "宝贝素养", campus: "海淀中关村校区", level: "资深导师", specialty: "低幼段磨课 / 课堂指令", maxCapacity: 3, status: "可带教" },
+    { name: "张梦露", project: "人文素质全能", campus: "西城金融街校区", level: "资深导师", specialty: "人文素养 / L1 大班", maxCapacity: 2, status: "可带教" },
+    { name: "梁子琦", project: "科学素质全能", campus: "东城崇文门校区", level: "认证导师", specialty: "科学实验 / 启发引导", maxCapacity: 2, status: "可带教" },
   ];
   const mentorMap: Record<string, string> = {};
   for (const m of mentorList) {
@@ -156,6 +166,8 @@ async function main() {
       finalDecisionStatus: "通过",
       finalDecisionBy: "王雪",
       cohortId: cohort5.id,
+      priorBackground: "英语笔译硕士，曾有2年少儿绘本伴读与口语助教实践",
+      commStyleSummary: "同理心与语言感染力强，初期控场易受低龄学员打断，建议先肯定优点再拆解指令口令",
       gpi: { rec: "比较推荐", risk: "低", base: 6.8, stress: 3.6, will: 4.1, emp: 9.0, learn: 6.6, anx: 2.0 },
       pre: { d1a: 5, d1t: 5, d1v: 9, d2a: 5, d2t: 5, d2p: 9, d2v: 9, d3a: 5, total: 52, test: 82, p1: 8, p2: 32, p3: 42, stage: "学习能力强，整体内容流畅；有第一视角模仿代入感强", att: "学习态度积极，抗压能力需实战观察", soc: "沟通顺畅，反馈及时", focus: "前4周重点：1.一对一互动意识与单独提问引导；2.接班初期做好突发课控情景模拟。" },
       exams: [
@@ -164,10 +176,13 @@ async function main() {
       ],
       logs: [
         { type: "磨课记录", level: "体验课", score: 86, str: "绘本情景导入自然，语音标准有感染力", imp: "课堂指令 check 需更明确，增加小组积分激励", sim: true, alert: false, author: "陈美珊", date: "2026-11-22" },
-        { type: "线下督课", level: "S1", score: 78, str: "准备充分，板书清晰", imp: "班里2名低龄学员走神时控场略紧张，建议提前备好互动口令", sim: false, alert: true, author: "陈美珊", date: "2026-11-25" },
+        { type: "线下督课", level: "S1", score: 78, str: "准备充分，板书清晰", imp: "班里2名低龄学员走神时控场略紧张，建议提前备好互动口令", sim: false, alert: true, assistType: "教研联合听课诊断", author: "陈美珊", date: "2026-11-25" },
+        { type: "新师自打卡", level: "S1", score: null, str: "已完成今日出勤与磨课打卡", imp: "体验课末尾家长咨询时间不足，如何衔接比较好？", sim: false, alert: false, author: "林晓晴", date: "2026-11-26" },
       ],
       metrics: [
-        { period: "2026-11", s1: 18, s2: 12, l1: 6, att: 96.5, conv: 42.0, ren: 78.0, ref: 2.5, fb: "家长普遍认可亲和力，个别反映互动提问不够均衡" },
+        { period: "2026-09", s1: 10, s2: 8, l1: 2, att: 94.0, conv: 35.0, ren: 70.0, ref: 4.0, tc: 1, sc: 0, cs: "9月首班节奏偏快引发1次家长教学反馈，已联合磨课调整", fb: "首月接班适应平稳" },
+        { period: "2026-10", s1: 14, s2: 10, l1: 4, att: 95.5, conv: 39.0, ren: 75.0, ref: 3.0, tc: 0, sc: 0, cs: "", fb: "互动引导明显提升" },
+        { period: "2026-11", s1: 18, s2: 12, l1: 6, att: 96.5, conv: 42.0, ren: 78.0, ref: 2.5, tc: 0, sc: 0, cs: "", fb: "家长普遍认可亲和力，个别反映互动提问不够均衡" },
       ],
       probation: { status: "待主管审批", mentorScore: 84, businessScore: 80, dailyScore: 90, rec: "建议转正", mComment: "教学基本功扎实，按前4周重点跟进后课控明显改善，建议如期转正。", supDec: "待审批", supComment: "", exc: false, submittedAt: "2026-11-25" },
     },
@@ -204,6 +219,8 @@ async function main() {
       finalDecisionStatus: "通过",
       finalDecisionBy: "王雪",
       cohortId: cohort5.id,
+      priorBackground: "英语教育专业在校实习生，担任过校内儿童戏剧社团助教",
+      commStyleSummary: "性格温和偏内向，需先建立安全感后再强化课堂音量与节奏控制",
       gpi: { rec: "比较推荐", risk: "中", base: 5.9, stress: 3.4, will: 3.8, emp: 7.8, learn: 6.2, anx: 4.8 },
       pre: { d1a: 5, d1t: 5, d1v: 8, d2a: 5, d2t: 5, d2p: 9, d2v: 9, d3a: 5, total: 51, test: 79, p1: 7, p2: 31, p3: 41, stage: "整体展课较熟练，沟通顺畅，课件操作偶发紧张", att: "态度认真，抗压偏弱", soc: "偏内向，需主动引导", focus: "前4周重点：1.教师语言流畅度与 class rules 课件衔接；2.排课节奏循序渐进。" },
       exams: [
@@ -211,10 +228,10 @@ async function main() {
         { drawGroup: "宝贝素质周中组", drawOrder: 6, judgeName: "周瑞颖", examRole: "配班", c: "合格", f: "合格", s: "合格", grade: "B", result: "通过", str: "亲和力较好，配合度高", imp: "1.教师语言不够流畅；2.class rules 环节课件操作失误" },
       ],
       logs: [
-        { type: "磨课记录", level: "体验课", score: 75, str: "教具准备充分，语气温柔", imp: "节奏偏慢，指令重复较多；已安排情景模拟演练", sim: true, alert: true, author: "陈美珊", date: "2026-11-12" },
+        { type: "磨课记录", level: "体验课", score: 74, str: "教具准备充分，语气温柔", imp: "节奏偏慢，指令重复较多；已安排情景模拟演练", sim: true, alert: true, assistType: "主管协同排课/代课减负", autoReason: "督课/磨课评分低于75分", author: "陈美珊", date: "2026-11-12" },
       ],
       metrics: [
-        { period: "2026-11", s1: 14, s2: 6, l1: 0, att: 93.0, conv: 28.5, ren: 65.0, ref: 5.0, fb: "配班协助认真，独立控场时声音偏小" },
+        { period: "2026-11", s1: 14, s2: 6, l1: 0, att: 93.0, conv: 28.5, ren: 65.0, ref: 5.0, tc: 1, sc: 1, cs: "家长反馈体验课衔接略生硬，课后家长群沟通延迟1天", fb: "配班协助认真，独立控场时声音偏小" },
       ],
       probation: null,
     },
@@ -578,6 +595,11 @@ async function main() {
         expectedSalary: t.expectedSalary,
         hasCivilServicePlan: t.hasCivilServicePlan,
         stage: t.stage,
+        residenceArea: t.isLocal ? "海淀五道口" : "朝阳望京",
+        targetCampus: t.project === "宝贝素养" ? "朝阳望京校区" : "海淀中关村校区",
+        drawGroup:
+          t.exams[0]?.drawGroup ??
+          (t.project.includes("双语") ? "双语故事+宝贝素养" : "素养综合组"),
         project: t.project,
         classRole: t.classRole,
         contractType: (t as { contractType?: string }).contractType ?? "正式",
@@ -593,6 +615,14 @@ async function main() {
         finalDecisionStatus: (t as { finalDecisionStatus?: string }).finalDecisionStatus ?? "待定",
         finalDecisionBy: (t as { finalDecisionBy?: string }).finalDecisionBy ?? "",
         finalDecisionNote: (t as { finalDecisionNote?: string }).finalDecisionNote ?? "",
+        priorBackground:
+          (t as { priorBackground?: string }).priorBackground ??
+          `${t.major}背景，具备 ${t.project} 教研基础培训记录`,
+        commStyleSummary:
+          (t as { commStyleSummary?: string }).commStyleSummary ??
+          (t.gpi.stress >= 6
+            ? "抗压适应较快，适合给明确挑战目标"
+            : "细腻敏感型，前4周建议先鼓励建立信心再拆解课堂动作"),
         cohortId: t.cohortId,
         assessment: {
           create: {
@@ -631,6 +661,11 @@ async function main() {
             totalPoints: t.pre.total,
             subjectTestName: `${t.project}功底测`,
             subjectTestScore: t.pre.test,
+            focusTagsJson: JSON.stringify(
+              t.pre.focus
+                ? ["一对一互动与提问", "低龄学员控场节奏"]
+                : ["课堂指令/CCQ清晰度"]
+            ),
             subjectPart1: t.pre.p1,
             subjectPart2: t.pre.p2,
             subjectPart3: t.pre.p3,
@@ -658,18 +693,24 @@ async function main() {
           })),
         },
         mentorshipLogs: {
-          create: t.logs.map((l) => ({
-            logType: l.type,
-            courseLevel: l.level,
-            score: l.score,
-            strengths: l.str,
-            improvements: l.imp,
-            scenarioSimulated: l.sim,
-            isAlert: l.alert,
-            authorName: l.author,
-            authorRole: l.type === "新师自打卡" ? "新教师" : "导师",
-            logDate: l.date,
-          })),
+          create: t.logs.map((l) => {
+            const extra = l as { assistType?: string; autoReason?: string };
+            return {
+              logType: l.type,
+              courseLevel: l.level,
+              score: l.score,
+              strengths: l.str,
+              improvements: l.imp,
+              scenarioSimulated: l.sim,
+              assistType: extra.assistType ?? "",
+              autoAlertReason: extra.autoReason ?? "",
+              isAlert: l.alert,
+              alertStatus: l.alert ? "待处理" : "",
+              authorName: l.author,
+              authorRole: l.type === "新师自打卡" ? "新教师" : "导师",
+              logDate: l.date,
+            };
+          }),
         },
         ...(t.probation
           ? {
@@ -704,6 +745,7 @@ async function main() {
     if (t.name === "林晓晴") linId = created.id;
 
     for (const m of t.metrics) {
+      const mExtra = m as { tc?: number; sc?: number; cs?: string };
       await prisma.teachingMetrics.create({
         data: {
           uniqueKey: `${created.id}_${m.period}`,
@@ -716,6 +758,9 @@ async function main() {
           trialConversionRate: m.conv,
           renewalRate: m.ren,
           refundRate: m.ref,
+          teachingComplaints: mExtra.tc ?? 0,
+          serviceComplaints: mExtra.sc ?? 0,
+          complaintSummary: mExtra.cs ?? "",
           parentFeedback: m.fb,
         },
       });
@@ -761,33 +806,42 @@ async function main() {
     }
   }
 
-  // 4. 真实员工演示账号（覆盖全部 9 个角色）
+  // 4. 真实员工演示账号（覆盖全部 9 个角色，支持多角色/多项目/SSO 工号映射）
   const users = [
-    { username: "admin", name: "系统管理员", role: "sys_admin", project: "", department: "数字化与IT运维" },
-    { username: "peiweisen", name: "裴维森", role: "executive", project: "", department: "素养智学部总监" },
-    { username: "wangxue", name: "王雪", role: "project_supervisor", project: "宝贝素养", department: "宝贝素养项目" },
-    { username: "yundan", name: "贠丹", role: "mentor_supervisor", project: "", department: "师训中心 · 导师管理" },
-    { username: "chenmeishan", name: "陈美珊", role: "mentor", project: "双语故事", department: "精英导师团队", mentorProfileId: mentorMap["陈美珊"] },
-    { username: "liyumeng", name: "李雨萌", role: "mentor", project: "宝贝素养", department: "精英导师团队", mentorProfileId: mentorMap["李雨萌"] },
-    { username: "fuxin", name: "付鑫", role: "training_ops", project: "", department: "教学管理 · 师训中心" },
-    { username: "zhouruiying", name: "周瑞颖", role: "trainer", project: "", department: "素养/素质培训团队" },
-    { username: "wangxinrui", name: "王欣蕊", role: "hr", project: "", department: "素养智学部人力" },
-    { username: "linxiaoqing", name: "林晓晴", role: "new_teacher", project: "双语故事", department: "双语故事 · 试用期", teacherProfileId: linId },
+    { username: "admin", name: "系统管理员", role: "sys_admin", roles: ["sys_admin"], project: "", projects: [] as string[], employeeCode: "E0001", email: "admin@company.local", department: "数字化与IT运维" },
+    { username: "peiweisen", name: "裴维森", role: "executive", roles: ["executive"], project: "", projects: [] as string[], employeeCode: "E0002", email: "peiweisen@company.local", department: "素养智学部总监" },
+    { username: "wangxue", name: "王雪", role: "project_supervisor", roles: ["project_supervisor"], project: "宝贝素养", projects: ["宝贝素养", "双语故事"], employeeCode: "E0101", email: "wangxue@company.local", department: "素养业务线项目部" },
+    { username: "yundan", name: "贠丹", role: "mentor_supervisor", roles: ["mentor_supervisor"], project: "", projects: [] as string[], employeeCode: "E0102", email: "yundan@company.local", department: "师训中心 · 导师管理" },
+    { username: "chenmeishan", name: "陈美珊", role: "mentor", roles: ["mentor"], project: "双语故事", projects: ["双语故事"], employeeCode: "E0201", email: "chenmeishan@company.local", department: "精英导师团队", mentorProfileId: mentorMap["陈美珊"] },
+    { username: "liyumeng", name: "李雨萌", role: "mentor", roles: ["mentor"], project: "宝贝素养", projects: ["宝贝素养"], employeeCode: "E0202", email: "liyumeng@company.local", department: "精英导师团队", mentorProfileId: mentorMap["李雨萌"] },
+    { username: "fuxin", name: "付鑫", role: "training_ops", roles: ["training_ops"], project: "", projects: [] as string[], employeeCode: "E0301", email: "fuxin@company.local", department: "教学管理 · 师训中心" },
+    { username: "zhouruiying", name: "周瑞颖", role: "trainer", roles: ["trainer"], project: "", projects: [] as string[], employeeCode: "E0302", email: "zhouruiying@company.local", department: "素养/素质培训团队" },
+    { username: "wangxinrui", name: "王欣蕊", role: "hr", roles: ["hr"], project: "", projects: [] as string[], employeeCode: "E0401", email: "wangxinrui@company.local", department: "素养智学部人力" },
+    { username: "linxiaoqing", name: "林晓晴", role: "new_teacher", roles: ["new_teacher"], project: "双语故事", projects: ["双语故事"], employeeCode: "T0001", email: "linxiaoqing@company.local", department: "双语故事 · 试用期", teacherProfileId: linId },
   ];
 
+  const defaultPasswordHash = hashPassword("123456");
+  const userMap: Record<string, string> = {};
+
   for (const u of users) {
-    await prisma.user.create({
+    const createdUser = await prisma.user.create({
       data: {
         username: u.username,
-        password: "123456",
+        password: defaultPasswordHash,
         name: u.name,
         role: u.role,
+        rolesJson: JSON.stringify(u.roles),
         project: u.project,
+        projectsJson: JSON.stringify(u.projects),
+        employeeCode: u.employeeCode,
+        email: u.email,
+        isActive: true,
         department: u.department,
         teacherProfileId: (u as { teacherProfileId?: string }).teacherProfileId ?? null,
         mentorProfileId: (u as { mentorProfileId?: string }).mentorProfileId ?? null,
       },
     });
+    userMap[u.username] = createdUser.id;
   }
 
   // 5. 历史离职样本（带 uniqueKey 防重）
@@ -845,6 +899,157 @@ async function main() {
       },
     });
   }
+
+  // 6. Phase 1: 待入营候选人与私密适应求助工单样例
+  const pendingJson = makeGpiJson(6.2, 6.4, 7.6, 7.1, 2.2);
+  await prisma.teacherProfile.create({
+    data: {
+      candidateCode: "C04523901",
+      name: "高诗雨",
+      gender: "女",
+      age: 23,
+      phone: "13800138901",
+      email: "gaoshiyu@example.com",
+      hometown: "河北保定",
+      residenceArea: "海淀清河",
+      targetCampus: "海淀中关村校区",
+      isLocal: false,
+      university: "首都师范大学",
+      schoolTag: "双一流",
+      education: "本科",
+      isHighQualityEdu: true,
+      major: "小学教育",
+      majorCategory: "教育师范",
+      graduationYear: 2026,
+      isUngraduated: false,
+      certStatus: "已持证",
+      channel: "BOSS直聘",
+      expectedSalary: "8-10K",
+      hasCivilServicePlan: false,
+      stage: "待入营",
+      campStatus: "待入营",
+      project: "宝贝素养",
+      classRole: "主班",
+      contractType: "正式",
+      drawGroup: "双语故事+宝贝素养",
+      trainerName: "周瑞颖",
+      supervisorName: "王雪",
+      assessment: {
+        create: {
+          firstInterviewer: "王欣蕊",
+          firstInterviewDate: "2026-08-12",
+          firstInterviewNotes: "沟通亲和力强，待排入下期训练营",
+          secondInterviewer: "马钰薇",
+          secondInterviewDate: "2026-08-14",
+          secondContent: "合格",
+          secondForm: "合格",
+          secondState: "合格",
+          gpiPdfName: "高诗雨-GPI报告.pdf",
+          gpiRecommendation: "强烈推荐",
+          gpiRiskLevel: "低",
+          gpiBaseScore: 7.4,
+          gpiStressScore: 6.2,
+          gpiWillpowerScore: 6.4,
+          gpiEmpathyScore: 7.6,
+          gpiLearningScore: 7.1,
+          gpiRiskDetailsJson: pendingJson.risk,
+          gpiCompetencyJson: pendingJson.competency,
+          gpiValuesJson: pendingJson.values,
+        },
+      },
+    },
+  });
+
+  if (linId) {
+    await prisma.teacherSupportTicket.create({
+      data: {
+        teacherId: linId,
+        category: "首班紧张",
+        content: "这周开始接 S1 正式班，课后和家长沟通续费与课堂反馈时有点紧张，希望 HR 或导师主管老师给一些话术与节奏建议。",
+        hideFromMentor: true,
+        isAnonymous: false,
+        status: "待跟进",
+      },
+    });
+    await prisma.teacherSupportTicket.create({
+      data: {
+        teacherId: linId,
+        category: "代课/排课压力",
+        content: "【匿名反馈示例】本周连续两天跨校区临时顶班，晚上备课时间被挤压，希望能适当控制前两周跨校区代课频次。",
+        hideFromMentor: true,
+        isAnonymous: true,
+        status: "待跟进",
+      },
+    });
+  }
+
+  // 7. Phase 2: 分层追踪指标（2 官方全局 + 1 个人收藏）与站内初始消息通知
+  await prisma.savedAnalyticsMetric.createMany({
+    data: [
+      {
+        name: "抗压低且未毕业",
+        dimension1: "gpi_stress_band",
+        dimension2: "ungraduated",
+        targetValue1: "低(<4分)",
+        targetValue2: "在校未毕业",
+        cohortScope: "all_onboarded",
+        focusTarget: "churn",
+        scope: "official",
+        ownerId: userMap["peiweisen"] || "",
+        note: "官方重点风控标签：低抗压且仍在校未毕业者需前4周高频稳心支持",
+        createdBy: "裴维森",
+      },
+      {
+        name: "教资持证且高抗压",
+        dimension1: "cert_status",
+        dimension2: "gpi_stress_band",
+        targetValue1: "已持证",
+        targetValue2: "高(≥7分)",
+        cohortScope: "all_onboarded",
+        focusTarget: "retention",
+        scope: "official",
+        ownerId: userMap["peiweisen"] || "",
+        note: "官方高留存标杆画像：教资稳定且抗压达标，转正率显著高于平均水平",
+        createdBy: "裴维森",
+      },
+      {
+        name: "英语专业语言类观察（个人收藏）",
+        dimension1: "major_category",
+        dimension2: "",
+        targetValue1: "语言专业",
+        targetValue2: "",
+        cohortScope: "all_onboarded",
+        focusTarget: "churn",
+        scope: "personal",
+        ownerId: userMap["wangxue"] || "",
+        note: "王雪个人对比观察视角，不外写全站新师风险标签",
+        createdBy: "王雪",
+      },
+    ],
+  });
+
+  await prisma.notification.createMany({
+    data: [
+      {
+        eventType: "probation_pending",
+        title: "转正评估待终审：林晓晴（双语故事）",
+        body: "导师 陈美珊 已提交转正评估（建议：建议转正，得分 84），请项目主管及时终审。",
+        linkUrl: linId ? `/teachers/${linId}?tab=probation` : "/",
+        severity: "info",
+        targetRole: "project_supervisor",
+        targetProject: "双语故事",
+      },
+      {
+        eventType: "teaching_alert",
+        title: "动态上课预警：林晓晴（双语故事）",
+        body: "陈美珊在「线下督课·S1」触发预警：班里低龄学员走神控场偏紧张，建议安排教研协助。",
+        linkUrl: "/mentors",
+        severity: "urgent",
+        targetRole: "mentor_supervisor",
+        targetProject: "",
+      },
+    ],
+  });
 
   console.log("V2 Seed completed successfully!");
 }

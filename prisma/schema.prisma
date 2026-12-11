@@ -12,8 +12,13 @@ model User {
   username         String          @unique
   password         String
   name             String
-  role             String // hr | training_ops | trainer | mentor_supervisor | mentor | project_supervisor | new_teacher | executive
-  project          String          @default("") // 项目主管/培训师归属项目；跨项目角色为空
+  role             String // 主角色（向后兼容）: sys_admin | hr | training_ops | trainer | mentor_supervisor | mentor | project_supervisor | new_teacher | executive
+  rolesJson        String          @default("[]") // 多角色数组 JSON
+  project          String          @default("") // 主项目（向后兼容）
+  projectsJson     String          @default("[]") // 多项目管辖数组 JSON
+  employeeCode     String          @default("") // 员工工号（SSO 映射）
+  email            String          @default("") // 企业邮箱（SSO 映射）
+  isActive         Boolean         @default(true) // 账号启停用状态
   department       String          @default("")
   teacherProfileId String?         @unique
   teacherProfile   TeacherProfile? @relation(fields: [teacherProfileId], references: [id], onDelete: SetNull)
@@ -26,6 +31,7 @@ model MentorProfile {
   id             String                @id @default(cuid())
   name           String                @unique
   project        String
+  campus         String                @default("")
   level          String                @default("认证导师") // 精英导师 | 资深导师 | 认证导师
   specialty      String                @default("")
   maxCapacity    Int                   @default(3)
@@ -73,9 +79,11 @@ model TeacherProfile {
   age                 Int
   phone               String   @default("")
   email               String   @default("")
-  hometown            String
-  isLocal             Boolean  @default(true)
-  university          String
+  hometown                  String
+  isLocal                   Boolean  @default(true)
+  residenceArea             String   @default("")
+  targetCampus              String   @default("")
+  university                String
   schoolTag           String // 指定语言类 | 指定师范类 | 211 | 双一流 | 普通本科
   education           String // 本科 | 硕士
   isHighQualityEdu    Boolean  @default(false)
@@ -87,10 +95,18 @@ model TeacherProfile {
   channel             String // BOSS直聘 | 智联 | 校招 | 内推 | 公众号
   expectedSalary      String   @default("8K-10K")
   hasCivilServicePlan Boolean  @default(false)
+  priorBackground     String   @default("")
+  commStyleSummary    String   @default("")
 
   // 业务流转与组织归属
-  stage               String // 待入营 | 职前培训中 | 职前淘汰 | 待入职 | 项目试用期 | 独立阶段 | 短期离职
-  project             String // 双语故事 | 宝贝素养 | 宝贝素质全能 | 人文素质全能 | 科学素质全能 | 双语一对一
+  stage                     String // 待入营 | 职前培训中 | 职前淘汰 | 待入职 | 项目试用期 | 独立阶段 | 短期离职 | 常规离职 | 试用期淘汰
+  campStatus                String   @default("已报到") // 待确认 | 已确认 | 已报到 | 爽约未到
+  specialExamOverride       Boolean  @default(false)
+  specialExamOverrideReason String   @default("")
+  pendingTransferProject    String   @default("")
+  transferRequestedBy       String   @default("")
+  transferRequestNote       String   @default("")
+  project                   String // 双语故事 | 宝贝素养 | 宝贝素质全能 | 人文素质全能 | 科学素质全能 | 双语一对一
   classRole           String   @default("主班") // 主班 | 配班 | 全能
   contractType        String   @default("正式") // 正式 | 劳务
   mentorId            String?
@@ -123,6 +139,7 @@ model TeacherProfile {
   probationReview     ProbationReview?
   churnRecord         ChurnRecord?
   assignmentLogs      MentorAssignmentLog[]
+  supportTickets      TeacherSupportTicket[]
 
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -143,6 +160,7 @@ model AssessmentRecord {
   firstServicePass      Boolean        @default(true)
   firstInterviewNotes   String         @default("")
   interviewPdfName      String         @default("")
+  interviewPdfKey       String         @default("")
 
   secondInterviewer     String
   secondInterviewDate   String
@@ -151,6 +169,7 @@ model AssessmentRecord {
   secondState           String         @default("合格")
 
   gpiPdfName            String         @default("")
+  gpiPdfKey             String         @default("")
   gpiRecommendation     String
   gpiRiskLevel          String
   gpiBaseScore          Float
@@ -192,6 +211,7 @@ model PreServiceScore {
   trainerAttitudeEval String         @default("")
   trainerSocialEval   String         @default("")
   first4WeeksFocus    String         @default("")
+  focusTagsJson       String         @default("[]")
 }
 
 model FinalExamRecord {
@@ -227,7 +247,16 @@ model MentorshipLog {
   strengths           String         @default("")
   improvements        String         @default("")
   scenarioSimulated   Boolean        @default(false)
+  prevIssueImproved   String         @default("")
+  assistType          String         @default("")
+  autoAlertReason     String         @default("")
   isAlert             Boolean        @default(false)
+  alertStatus         String         @default("") // "" | 待处理 | 已解除
+  alertActionNote     String         @default("")
+  alertResolvedBy     String         @default("")
+  alertResolvedAt     String?
+  mentorReply         String         @default("")
+  mentorReplyAt       String?
   authorName          String
   authorRole          String         @default("导师")
   logDate             String
@@ -248,6 +277,9 @@ model TeachingMetrics {
   trialConversionRate Float          @default(0)
   renewalRate         Float          @default(0)
   refundRate          Float          @default(0)
+  teachingComplaints  Int            @default(0)
+  serviceComplaints   Int            @default(0)
+  complaintSummary    String         @default("")
   parentFeedback      String         @default("")
   createdAt           DateTime       @default(now())
 }
@@ -257,7 +289,7 @@ model ProbationReview {
   teacherId           String         @unique
   teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
 
-  status              String         @default("草稿") // 草稿 | 待主管审批 | 已锁定
+  status              String         @default("草稿") // 草稿 | 待主管审批 | 已退回重评 | 延期观察中 | 已锁定
   mentorScore         Float
   businessScore       Float          @default(80)
   dailyScore          Float          @default(85)
@@ -271,6 +303,10 @@ model ProbationReview {
   approvedAt          String?
   isExcellent         Boolean        @default(false)
   reviewedAt          String?
+  extendDays          Int            @default(0)
+  extendUntil         String?
+  round               Int            @default(1)
+  reviewHistoryJson   String         @default("[]")
 }
 
 model ChurnRecord {
@@ -293,23 +329,48 @@ model ChurnRecord {
   onboardDate         String
   leaveDate           String
   tenureDays          Int
-  churnWindow         String
-  rawReason           String
-  leaveCategory       String
+  churnWindow          String
+  rawReason            String
+  leaveReasonPrimary   String          @default("")
+  leaveReasonSecondary String          @default("")
+  leaveCategory        String
   notes               String          @default("")
   createdAt           DateTime        @default(now())
 }
 
 model SystemConfig {
-  id                  String @id @default("default")
-  mentorWeight        Int    @default(60)
-  businessWeight      Int    @default(20)
-  dailyWeight         Int    @default(20)
-  pointsThreshold     Int    @default(50)
-  shortChurnDays      Int    @default(90)
-  mentorOverdueDays   Int    @default(7)
-  projectsJson        String @default("[\"双语故事\",\"宝贝素养\",\"宝贝素质全能\",\"人文素质全能\",\"科学素质全能\",\"双语一对一\"]")
-  rolePermissionsJson String @default("{}")
+  id                    String  @id @default("default")
+  mentorWeight          Int     @default(60)
+  businessWeight        Int     @default(20)
+  dailyWeight           Int     @default(20)
+  pointsThreshold       Int     @default(50)
+  shortChurnDays        Int     @default(90)
+  mentorOverdueDays     Int     @default(7)
+  mentorOverdueDaysLate Int     @default(14)
+  projectsJson          String  @default("[\"双语故事\",\"宝贝素养\",\"宝贝素质全能\",\"人文素质全能\",\"科学素质全能\",\"双语一对一\"]")
+  campusesJson          String  @default("[\"海淀中关村校区\",\"朝阳望京校区\",\"西城金融街校区\",\"东城崇文门校区\",\"丰台科技园校区\",\"通州运河校区\"]")
+  rolePermissionsJson   String  @default("{}")
+  webhookEnabled        Boolean @default(false)
+  webhookPlatform       String  @default("wecom")
+  webhookUrl            String  @default("")
+  webhookEventsJson     String  @default("[\"teaching_alert\",\"support_ticket\",\"cross_transfer\",\"probation_pending\",\"probation_returned\",\"mentor_overdue\"]")
+}
+
+model TeacherSupportTicket {
+  id             String         @id @default(cuid())
+  teacherId      String
+  teacher        TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  category       String // 通勤压力 | 首班紧张 | 排课负荷 | 带教磨合 | 个人学业 | 其他困惑
+  content        String
+  hideFromMentor Boolean        @default(true)
+  isAnonymous    Boolean        @default(false)
+  status         String         @default("待跟进") // 待跟进 | 跟进中 | 已解决
+  handlerName    String         @default("")
+  handlerNote    String         @default("")
+  replyToTeacher String         @default("")
+  resolvedAt     String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
 }
 
 model ConfigAuditLog {
@@ -318,6 +379,19 @@ model ConfigAuditLog {
   operatorRole  String
   summary       String
   createdAt     DateTime @default(now())
+}
+
+model SensitiveAuditLog {
+  id           String   @id @default(cuid())
+  operatorId   String
+  operatorName String
+  operatorRole String
+  action       String // view_gpi | preview_pdf | export_analytics | export_final_exam
+  targetType   String // teacher | analytics | final_exam
+  targetId     String   @default("")
+  targetName   String   @default("")
+  detail       String   @default("")
+  createdAt    DateTime @default(now())
 }
 
 model SavedAnalyticsMetric {
@@ -329,7 +403,36 @@ model SavedAnalyticsMetric {
   targetValue2  String   @default("")
   cohortScope   String   @default("all_onboarded") // all_onboarded | closed_only | full_lifecycle
   focusTarget   String   @default("churn") // churn | retention
+  scope         String   @default("official") // official | personal
+  ownerId       String   @default("")
   note          String   @default("")
   createdBy     String   @default("")
   createdAt     DateTime @default(now())
+}
+
+model Notification {
+  id            String   @id @default(cuid())
+  eventType     String
+  title         String
+  body          String   @default("")
+  linkUrl       String   @default("/")
+  severity      String   @default("info") // info | warning | urgent
+  targetUserId  String?
+  targetRole    String   @default("")
+  targetProject String   @default("")
+  isRead        Boolean  @default(false)
+  readByIdsJson String   @default("[]")
+  createdAt     DateTime @default(now())
+}
+
+model WebhookDeliveryLog {
+  id             String   @id @default(cuid())
+  eventType      String
+  platform       String
+  title          String
+  payloadSummary String   @default("")
+  status         String   // sent | skipped | failed
+  responseCode   Int?
+  errorMessage   String   @default("")
+  createdAt      DateTime @default(now())
 }

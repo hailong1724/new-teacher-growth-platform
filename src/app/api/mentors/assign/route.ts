@@ -41,9 +41,22 @@ export async function POST(req: NextRequest) {
     }
 
     const isReassign = Boolean(teacher.mentorName && teacher.mentorId !== mentor.id);
-    if (isReassign && !String(reason || "").trim()) {
+    const isCrossProjectBorrow = mentor.project !== teacher.project;
+    const trimmedReason = String(reason || "").trim();
+
+    if (isReassign && !trimmedReason) {
       return NextResponse.json({ error: "中途更换导师必须填写改派原因" }, { status: 400 });
     }
+    if (isCrossProjectBorrow && !trimmedReason) {
+      return NextResponse.json(
+        { error: `跨项目借调导师（${mentor.project} → ${teacher.project}）必须填写借调说明` },
+        { status: 400 }
+      );
+    }
+
+    const finalReason = isCrossProjectBorrow
+      ? `[跨项目借调] ${trimmedReason}`
+      : trimmedReason || "新师初始分配";
 
     await prisma.teacherProfile.update({
       where: { id: teacherId },
@@ -60,7 +73,7 @@ export async function POST(req: NextRequest) {
         toMentorId: mentor.id,
         toMentorName: mentor.name,
         assignedBy: user.name,
-        reason: String(reason || "").trim() || "新师初始分配",
+        reason: finalReason,
       },
     });
 

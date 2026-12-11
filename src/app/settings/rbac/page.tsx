@@ -10,7 +10,7 @@ import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
 import { PermissionKey, PermissionMeta, isPermissionLocked } from "@/lib/rbac";
 
 export default function SettingsRbacPage() {
-  const { user, can, refresh } = useAuth();
+  const { user, can, hasRole, refresh } = useAuth();
   const [permissionsCatalog, setPermissionsCatalog] = useState<PermissionMeta[]>([]);
   const [rolePermissions, setRolePermissions] = useState<
     Partial<Record<RoleKey, PermissionKey[]>>
@@ -40,7 +40,7 @@ export default function SettingsRbacPage() {
   }, [canManageRbac]);
 
   const loadGovernanceSummary = useCallback(() => {
-    if (user?.role !== "sys_admin") return;
+    if (!hasRole("sys_admin")) return;
     fetch("/api/users")
       .then((r) => r.json())
       .then((d) => {
@@ -56,7 +56,7 @@ export default function SettingsRbacPage() {
           setAuditCount(d.auditLogs.length);
         }
       });
-  }, [user?.role]);
+  }, [hasRole]);
 
   useEffect(() => {
     loadRbac();
@@ -146,7 +146,7 @@ export default function SettingsRbacPage() {
       </div>
 
       {/* 系统管理员治理概览 KPI */}
-      {user?.role === "sys_admin" && (
+      {hasRole("sys_admin") && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <Link
             href="/settings/users"

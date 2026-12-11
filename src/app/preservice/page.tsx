@@ -2,22 +2,41 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, AlertCircle, Save, Plus, Archive } from "lucide-react";
+import {
+  CheckCircle2,
+  AlertCircle,
+  Save,
+  Plus,
+  Archive,
+  Users,
+  ArrowRightLeft,
+  UserX,
+  ShieldCheck,
+  Ban,
+} from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
-import { calcPreServiceTotal } from "@/lib/domain";
+import {
+  PRESERVICE_FOCUS_TAGS,
+  calcPreServiceTotal,
+  parseStringListJson,
+} from "@/lib/domain";
 
 interface CohortItem {
   id: string;
   name: string;
   status: string;
+  pointsThreshold?: number;
 }
 
 interface PreRow {
   teacherId: string;
+  candidateCode: string;
   name: string;
   project: string;
+  stage: string;
   cohortId: string | null;
+  specialExamOverride: boolean;
   day1Attendance: number;
   day1Task: number;
   day1Video: number;
@@ -31,14 +50,40 @@ interface PreRow {
   trainerAttitudeEval: string;
   trainerSocialEval: string;
   first4WeeksFocus: string;
+  focusTags: string[];
+}
+
+interface PendingCandidate {
+  id: string;
+  candidateCode: string;
+  name: string;
+  project: string;
+  university: string;
+  schoolTag: string;
+  targetCampus?: string;
 }
 
 export default function PreServicePage() {
-  const { user } = useAuth();
+  const { can } = useAuth();
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
+  const [globalThreshold, setGlobalThreshold] = useState(50);
   const [cohortId, setCohortId] = useState("全部");
   const [dayTab, setDayTab] = useState<"day1" | "day2" | "day3" | "handoff">("day1");
   const [rows, setRows] = useState<PreRow[]>([]);
+  const [pendingPool, setPendingPool] = useState<PendingCandidate[]>([]);
+  const [showEnrollModal, setShowEnrollModal] = useState(false);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [enrollCohortId, setEnrollCohortId] = useState("");
+  const [createdAccounts, setCreatedAccounts] = useState<
+    Array<{ name: string; username: string; initialPassword?: string }>
+  >([]);
+  const [actionModal, setActionModal] = useState<{
+    type: "transfer_cohort" | "drop_out" | "override_exam_entry" | "mark_noshow";
+    teacherId: string;
+    name: string;
+  } | null>(null);
+  const [actionReason, setActionReason] = useState("");
+  const [transferTargetCohortId, setTransferTargetCohortId] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
   const [showNewCohort, setShowNewCohort] = useState(false);
@@ -50,29 +95,51 @@ export default function PreServicePage() {
     pointsThreshold: 50,
   });
 
-  const canManageCohort = user && ["training_ops", "executive"].includes(user.role);
+  const canManageCohort = can("manage_cohorts");
+  const canScore = can("score_preservice");
   const selectedCohortObj = cohorts.find((c) => c.id === cohortId);
+  const activeThreshold = selectedCohortObj?.pointsThreshold ?? globalThreshold;
 
   const load = (selectedCohort = cohortId) => {
     const q = selectedCohort !== "全部" ? `?cohortId=${selectedCohort}` : "";
     Promise.all([
       fetch("/api/config").then((r) => r.json()),
       fetch(`/api/teachers${q}`).then((r) => r.json()),
-    ]).then(([cRes, tRes]) => {
-      setCohorts(cRes.cohorts || []);
+      fetch("/api/teachers?stage=待入营").then((r) => r.json()),
+    ]).then(([cRes, tRes, pRes]) => {
+      const cohortList = (cRes.cohorts || []) as CohortItem[];
+      setCohorts(cohortList);
+      if (!enrollCohortId) {
+        const activeCohort = cohortList.find((c) => c.status === "进行中") || cohortList[0];
+        if (activeCohort) setEnrollCohortId(activeCohort.id);
+      }
+      if (typeof cRes.config?.pointsThreshold === "number") {
+        setGlobalThreshold(cRes.config.pointsThreshold);
+      }
+      setPendingPool((pRes.teachers || []) as PendingCandidate[]);
       const list = (tRes.teachers || []) as Array<{
         id: string;
+        candidateCode: string;
         name: string;
         project: string;
+        stage: string;
         cohortId: string | null;
+        specialExamOverride?: boolean;
         preService?: Record<string, unknown> | null;
       }>;
+      const filteredList =
+        selectedCohort === "全部"
+          ? list.filter((t) => t.stage === "职前培训中")
+          : list.filter((t) => t.stage !== "待入营");
       setRows(
-        list.map((t) => ({
+        filteredList.map((t) => ({
           teacherId: t.id,
+          candidateCode: t.candidateCode,
           name: t.name,
           project: t.project,
+          stage: t.stage,
           cohortId: t.cohortId,
+          specialExamOverride: Boolean(t.specialExamOverride),
           day1Attendance: Number(t.preService?.day1Attendance ?? 0),
           day1Task: Number(t.preService?.day1Task ?? 0),
           day1Video: Number(t.preService?.day1Video ?? 0),
@@ -89,6 +156,11 @@ export default function PreServicePage() {
           trainerAttitudeEval: String(t.preService?.trainerAttitudeEval ?? ""),
           trainerSocialEval: String(t.preService?.trainerSocialEval ?? ""),
           first4WeeksFocus: String(t.preService?.first4WeeksFocus ?? ""),
+          focusTags: parseStringListJson(
+            typeof t.preService?.focusTagsJson === "string"
+              ? t.preService.focusTagsJson
+              : undefined
+          ),
         }))
       );
     });
@@ -159,6 +231,116 @@ export default function PreServicePage() {
     }
   };
 
+  const toggleFocusTag = (idx: number, tag: string) => {
+    setRows((prev) => {
+      const next = [...prev];
+      const cur = next[idx].focusTags || [];
+      next[idx] = {
+        ...next[idx],
+        focusTags: cur.includes(tag) ? cur.filter((t) => t !== tag) : [...cur, tag],
+      };
+      return next;
+    });
+  };
+
+  const handleBatchEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedPendingIds.length === 0 || !enrollCohortId) return;
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "batch_enroll",
+        teacherIds: selectedPendingIds,
+        cohortId: enrollCohortId,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setShowEnrollModal(false);
+      setSelectedPendingIds([]);
+      setCreatedAccounts(data.createdAccounts || []);
+      setMsg(`已将 ${data.enrolled} 名候选人编入期次「${data.cohortName}」并转为职前培训中`);
+      setCohortId(enrollCohortId);
+      load(enrollCohortId);
+    } else {
+      setMsg(data.error || "入营分班失败");
+    }
+  };
+
+  const handleBatchEliminateBelow = async () => {
+    const belowIds = rows
+      .filter((r) => calcPreServiceTotal(r) < activeThreshold && !r.specialExamOverride && r.stage === "职前培训中")
+      .map((r) => r.teacherId);
+    if (belowIds.length === 0) {
+      setMsg("当前页没有未破格且低于门槛的在训学员");
+      return;
+    }
+    if (!confirm(`确定将当前 ${belowIds.length} 名积分低于 ${activeThreshold} 分（且未破格）的学员标记为「职前淘汰」吗？`)) {
+      return;
+    }
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "eliminate_below_threshold",
+        teacherIds: belowIds,
+        reason: `职前积分未达到 ${activeThreshold} 分准入门槛`,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setMsg(`已批量标记 ${data.eliminated ?? belowIds.length} 名学员为「职前淘汰」`);
+      load(cohortId);
+    } else {
+      setMsg(data.error || "操作失败");
+    }
+  };
+
+  const handleSingleEliminate = async (r: PreRow) => {
+    if (!confirm(`确定淘汰「${r.name}」吗？其账号将被停用。`)) return;
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "eliminate_below_threshold",
+        teacherId: r.teacherId,
+        reason: `职前积分（${calcPreServiceTotal(r)}）低于 ${activeThreshold} 分准入门槛`,
+      }),
+    });
+    if (res.ok) {
+      setMsg(`已将「${r.name}」标记为职前淘汰`);
+      load(cohortId);
+    }
+  };
+
+  const submitActionModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actionModal) return;
+    const payload: Record<string, unknown> = {
+      action: actionModal.type,
+      teacherId: actionModal.teacherId,
+      reason: actionReason,
+    };
+    if (actionModal.type === "transfer_cohort") {
+      payload.cohortId = transferTargetCohortId;
+    }
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setActionModal(null);
+      setActionReason("");
+      setMsg(`已完成对「${actionModal.name}」的操作`);
+      load(cohortId);
+    } else {
+      setMsg(data.error || "操作失败");
+    }
+  };
+
   const handleToggleCohortStatus = async () => {
     if (!selectedCohortObj) return;
     const nextStatus = selectedCohortObj.status === "进行中" ? "已结营" : "进行中";
@@ -196,6 +378,16 @@ export default function PreServicePage() {
             <>
               <button
                 type="button"
+                onClick={() => {
+                  setSelectedPendingIds(pendingPool.map((p) => p.id));
+                  setShowEnrollModal(true);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-xs font-semibold text-amber-900 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" /> 待入营分班池 ({pendingPool.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowNewCohort(true)}
                 className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
               >
@@ -211,23 +403,56 @@ export default function PreServicePage() {
                   {selectedCohortObj.status === "进行中" ? "结营归档" : "重新开启"}
                 </button>
               )}
+              {rows.some((r) => calcPreServiceTotal(r) < activeThreshold && !r.specialExamOverride && r.stage === "职前培训中") && (
+                <button
+                  type="button"
+                  onClick={handleBatchEliminateBelow}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-xs font-semibold text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Ban className="w-3.5 h-3.5" /> 一键淘汰未达标
+                </button>
+              )}
             </>
           )}
         </div>
 
-        <button
-          onClick={handleSaveAll}
-          disabled={saving}
-          className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-        >
-          <Save className="w-4 h-4" />
-          {saving ? "保存中..." : "保存全班本页打分"}
-        </button>
+        {canScore && (
+          <button
+            onClick={handleSaveAll}
+            disabled={saving}
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? "保存中..." : "保存全班本页打分"}
+          </button>
+        )}
       </div>
 
       {msg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
           {msg}
+        </div>
+      )}
+
+      {createdAccounts.length > 0 && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs space-y-1.5">
+          <div className="flex items-center justify-between font-bold">
+            <span>入营自动开通的新教师账号（首次登录请提醒修改初始密码）：</span>
+            <button
+              type="button"
+              onClick={() => setCreatedAccounts([])}
+              className="text-indigo-600 hover:underline cursor-pointer"
+            >
+              关闭
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {createdAccounts.map((acc) => (
+              <span key={acc.username} className="px-2.5 py-1 rounded-lg bg-white border border-indigo-100 font-mono">
+                {acc.name}: {acc.username} / {acc.initialPassword || "NewTeacher@2026"}
+              </span>
+            ))}
+          </div>
         </div>
       )}
 
@@ -287,13 +512,14 @@ export default function PreServicePage() {
                   <th className="py-3 px-3">前 4 周带教重点</th>
                 </>
               )}
-              <th className="py-3 px-4">实时总分 (门槛50)</th>
+              <th className="py-3 px-4">实时总分 (门槛{activeThreshold})</th>
+              {canManageCohort && <th className="py-3 px-4">异常与状态操作</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs">
             {rows.map((r, idx) => {
               const total = calcPreServiceTotal(r);
-              const pass = total >= 50;
+              const pass = total >= activeThreshold;
               return (
                 <tr key={r.teacherId} className="hover:bg-slate-50/70">
                   <td className="py-3 px-4 whitespace-nowrap">
@@ -443,10 +669,31 @@ export default function PreServicePage() {
                           className="input-refined w-full px-2.5 py-1.5 text-xs"
                         />
                       </td>
-                      <td className="py-2.5 px-3 min-w-[240px]">
+                      <td className="py-2.5 px-3 min-w-[260px] space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {PRESERVICE_FOCUS_TAGS.map((tag) => {
+                            const selected = (r.focusTags || []).includes(tag);
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => toggleFocusTag(idx, tag)}
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer transition-colors ${
+                                  selected
+                                    ? "bg-amber-100 text-amber-900 border-amber-300 font-semibold"
+                                    : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                                }`}
+                              >
+                                {selected ? "✓ " : "+ "}
+                                {tag}
+                              </button>
+                            );
+                          })}
+                        </div>
                         <input
                           value={r.first4WeeksFocus}
                           onChange={(e) => updateCell(idx, "first4WeeksFocus", e.target.value)}
+                          placeholder="补充具体交接建议..."
                           className="input-refined w-full px-2.5 py-1.5 text-xs"
                         />
                       </td>
@@ -454,21 +701,94 @@ export default function PreServicePage() {
                   )}
 
                   <td className="py-3 px-4 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold ${
-                        pass
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-rose-100 text-rose-800"
-                      }`}
-                    >
-                      {pass ? (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      ) : (
-                        <AlertCircle className="w-3.5 h-3.5" />
+                    <div className="flex flex-col items-start gap-1">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold ${
+                          pass
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-rose-100 text-rose-800"
+                        }`}
+                      >
+                        {pass ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5" />
+                        )}
+                        {total} / 55
+                      </span>
+                      {r.specialExamOverride && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-semibold">
+                          ★ 已破格放行终试
+                        </span>
                       )}
-                      {total} / 55
-                    </span>
+                      {r.stage !== "职前培训中" && (
+                        <span className="text-[10px] text-slate-500">{r.stage}</span>
+                      )}
+                    </div>
                   </td>
+                  {canManageCohort && (
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {r.stage === "职前培训中" && (
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target = cohorts.find((c) => c.id !== r.cohortId)?.id || "";
+                              setTransferTargetCohortId(target);
+                              setActionReason("");
+                              setActionModal({
+                                type: "transfer_cohort",
+                                teacherId: r.teacherId,
+                                name: r.name,
+                              });
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3 h-3" /> 转期
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionReason("");
+                              setActionModal({
+                                type: "drop_out",
+                                teacherId: r.teacherId,
+                                name: r.name,
+                              });
+                            }}
+                            className="px-2 py-1 rounded-lg border border-slate-200 hover:border-rose-300 text-[11px] font-semibold text-slate-600 hover:text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <UserX className="w-3 h-3" /> 退营
+                          </button>
+                          {!pass && !r.specialExamOverride && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionReason("");
+                                  setActionModal({
+                                    type: "override_exam_entry",
+                                    teacherId: r.teacherId,
+                                    name: r.name,
+                                  });
+                                }}
+                                className="px-2 py-1 rounded-lg bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-[11px] font-semibold text-indigo-800 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3 h-3" /> 破格进终试
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSingleEliminate(r)}
+                                className="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                淘汰
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -544,6 +864,164 @@ export default function PreServicePage() {
             </button>
           </div>
         </form>
+      </ModalPortal>
+
+      {/* Pending Pool Batch Enroll Modal */}
+      <ModalPortal open={showEnrollModal} onClose={() => setShowEnrollModal(false)} maxWidth="max-w-xl">
+        <form onSubmit={handleBatchEnroll} className="space-y-4">
+          <h2 className="text-lg font-extrabold text-slate-900">
+            待入营待分班池（{pendingPool.length} 人）
+          </h2>
+          {pendingPool.length === 0 ? (
+            <div className="py-8 text-center text-sm text-slate-400">
+              当前没有「待入营」候选人，可在人才总库建档导入新候选人
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  编入目标培训期次（入营后自动创建新教师登录账号）
+                </label>
+                <select
+                  required
+                  value={enrollCohortId}
+                  onChange={(e) => setEnrollCohortId(e.target.value)}
+                  className="input-refined w-full px-3 py-2 text-sm"
+                >
+                  {cohorts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}（{c.status}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                {pendingPool.map((p) => {
+                  const checked = selectedPendingIds.includes(p.id);
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between px-3 py-2 text-xs hover:bg-slate-50"
+                    >
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedPendingIds((prev) =>
+                              e.target.checked
+                                ? [...prev, p.id]
+                                : prev.filter((id) => id !== p.id)
+                            )
+                          }
+                        />
+                        <div>
+                          <strong className="text-slate-900">{p.name}</strong>{" "}
+                          <span className="font-mono text-slate-400">{p.candidateCode}</span>
+                          <div className="text-[11px] text-slate-500">
+                            {p.project} · {p.university}（{p.schoolTag}）
+                            {p.targetCampus ? ` · 意向${p.targetCampus}` : ""}
+                          </div>
+                        </div>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionReason("报到爽约未参营");
+                          setActionModal({
+                            type: "mark_noshow",
+                            teacherId: p.id,
+                            name: p.name,
+                          });
+                        }}
+                        className="px-2 py-1 rounded-lg border border-slate-200 text-[11px] text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        标记爽约
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowEnrollModal(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+            >
+              关闭
+            </button>
+            {pendingPool.length > 0 && (
+              <button
+                type="submit"
+                disabled={selectedPendingIds.length === 0}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                确认分班入营 ({selectedPendingIds.length})
+              </button>
+            )}
+          </div>
+        </form>
+      </ModalPortal>
+
+      {/* Row Action Modal */}
+      <ModalPortal open={Boolean(actionModal)} onClose={() => setActionModal(null)}>
+        {actionModal && (
+          <form onSubmit={submitActionModal} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              {actionModal.type === "transfer_cohort" && `办理转期：${actionModal.name}`}
+              {actionModal.type === "drop_out" && `办理中途退营：${actionModal.name}`}
+              {actionModal.type === "override_exam_entry" && `破格放行终试：${actionModal.name}`}
+              {actionModal.type === "mark_noshow" && `标记入营爽约：${actionModal.name}`}
+            </h2>
+            {actionModal.type === "transfer_cohort" && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">目标期次 *</label>
+                <select
+                  required
+                  value={transferTargetCohortId}
+                  onChange={(e) => setTransferTargetCohortId(e.target.value)}
+                  className="input-refined w-full px-3 py-2 text-sm"
+                >
+                  {cohorts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}（{c.status}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                {actionModal.type === "override_exam_entry" ? "破格放行理由 *" : "原因说明 *"}
+              </label>
+              <textarea
+                required
+                rows={2}
+                value={actionReason}
+                onChange={(e) => setActionReason(e.target.value)}
+                placeholder="填写具体事由以便留痕追溯..."
+                className="input-refined w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setActionModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                确认提交
+              </button>
+            </div>
+          </form>
+        )}
       </ModalPortal>
     </PageWrapper>
   );

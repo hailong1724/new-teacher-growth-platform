@@ -2,17 +2,145 @@
 
 import React, { useState } from "react";
 import * as XLSX from "xlsx";
-import { CheckCircle2, FileSpreadsheet, Link2, Upload } from "lucide-react";
+import { CheckCircle2, Download, FileSpreadsheet, Link2, Upload } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
 import { ROLES } from "@/lib/domain";
 
+type ImportKind = "candidates" | "churn" | "metrics" | "draw" | "judge";
+
+const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; rows: Array<Record<string, unknown>> }> = {
+  candidates: {
+    filename: "候选人与GPI导入模板.xlsx",
+    sheet: "候选人建档",
+    rows: [
+      {
+        候选人编号: "C20261201",
+        姓名: "王小雨",
+        性别: "女",
+        年龄: 24,
+        电话: "13800138000",
+        户籍: "北京海淀",
+        居住区域: "海淀中关村",
+        目标校区: "海淀中关村校区",
+        毕业院校: "北京师范大学",
+        学校标签: "指定师范类",
+        学历: "本科",
+        专业: "小学教育",
+        专业类别: "教育师范",
+        毕业年份: 2026,
+        教资状态: "已持证",
+        招聘渠道: "BOSS直聘",
+        期望薪资: "10K-12K",
+        考公考研意向: "否",
+        报考项目: "宝贝素养",
+        定岗: "主班",
+        当前阶段: "待入营",
+        GPI推荐等级: "强烈推荐",
+        心理风险等级: "低",
+        GPI基础分: 7.6,
+        GPI抗压性: 7.2,
+        GPI意志力: 7.5,
+        GPI同理心: 8.6,
+        GPI敏锐学习: 8.0,
+        过往背景: "小学教育实习1年，擅长课堂游戏互动",
+        沟通风格摘要: "积极热情，需注意前两周节奏把控（新师不可见）",
+        初复试备注: "表达自然，亲和力强",
+      },
+    ],
+  },
+  churn: {
+    filename: "历史离职名单导入模板.xlsx",
+    sheet: "离职记录",
+    rows: [
+      {
+        姓名: "张示例",
+        岗位: "宝贝素养",
+        性别: "女",
+        毕业院校: "北京语言大学",
+        学校标签: "指定语言类",
+        最高学历: "本科",
+        是否优质学历: "是",
+        毕业年份: 2026,
+        持证情况: "无教资",
+        入职日期: "2026-07-01",
+        离职日期: "2026-07-25",
+        在职天数: "24天",
+        离职类别: "主动离职",
+        一级离职原因: "通勤与地域因素",
+        二级离职原因: "通勤距离较远",
+        备注: "租房变动导致单程通勤超90分钟",
+      },
+    ],
+  },
+  metrics: {
+    filename: "带班与转化月报导入模板.xlsx",
+    sheet: "月度转化",
+    rows: [
+      {
+        候选人编号: "C04523092",
+        姓名: "林晓晴",
+        月份: "2026-12",
+        S1学员: 20,
+        S2学员: 14,
+        L1学员: 8,
+        出勤率: 97.5,
+        体验课转化率: 48.5,
+        续班率: 82.0,
+        退班率: 1.5,
+        教学客诉: 0,
+        服务客诉: 0,
+        客诉摘要: "",
+        家长反馈: "课堂节奏稳健，续班意愿提升",
+      },
+    ],
+  },
+  draw: {
+    filename: "终试抽签名单导入模板.xlsx",
+    sheet: "终试抽签",
+    rows: [
+      {
+        候选人编号: "C20261201",
+        姓名: "王小雨",
+        性别: "女",
+        年龄: 24,
+        岗位: "宝贝素养",
+        毕业院校: "北京师范大学",
+        学校标签: "指定师范类",
+        最高学历: "本科",
+        专业: "小学教育",
+        毕业年份: 2026,
+      },
+    ],
+  },
+  judge: {
+    filename: "终试评委打分导入模板.xlsx",
+    sheet: "评委打分",
+    rows: [
+      {
+        候选人编号: "C04523092",
+        姓名: "林晓晴",
+        分组: "双语故事+宝贝素养",
+        序号: 1,
+        评委: "杜伊婷",
+        岗位: "主班",
+        教学内容: "优秀",
+        教学形式: "合格",
+        教学状态: "合格",
+        等级: "B+",
+        结果: "通过",
+        综合评价: "互动自然，注意结尾总结",
+      },
+    ],
+  },
+};
+
 export default function SettingsImportPage() {
   const { user, can } = useAuth();
   const canImportData = can("import_data");
 
-  const [importType, setImportType] = useState<"churn" | "metrics" | "draw" | "judge">("churn");
+  const [importType, setImportType] = useState<ImportKind>("candidates");
   const [previewRows, setPreviewRows] = useState<Array<Record<string, unknown>>>([]);
   const [fileName, setFileName] = useState("");
   const [importMsg, setImportMsg] = useState("");
@@ -23,6 +151,14 @@ export default function SettingsImportPage() {
       <SettingsNoAccess title="当前角色无权访问数据接入与导入（请联系系统管理员处理或授权）" />
     );
   }
+
+  const handleDownloadTemplate = () => {
+    const meta = TEMPLATE_EXAMPLES[importType];
+    const ws = XLSX.utils.json_to_sheet(meta.rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, meta.sheet);
+    XLSX.writeFile(wb, meta.filename);
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -59,7 +195,7 @@ export default function SettingsImportPage() {
             数据接入与导入
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            查看外部企业系统自动同步对接状态，或使用过渡期 Excel 去重工具导入历史业务明细。
+            查看外部企业系统自动同步对接状态，或下载标准模板批量导入候选人/GPI/月报与历史离职记录。
           </p>
         </div>
         {user && (
@@ -83,17 +219,17 @@ export default function SettingsImportPage() {
             {
               name: "eHR 人事系统同步",
               fields: "入职日期 · 合同类型 · 正式离职日期与原因",
-              status: "待对接 API（当前由人力在线登记）",
+              status: "待对接 API（当前由人力在线登记/导表）",
             },
             {
               name: "北森招聘 & GPI 测评同步",
-              fields: "候选人建档 · 初复试评价 · GPI 关键分值与 PDF",
-              status: "待对接 API（当前由人力建档/补录）",
+              fields: "候选人建档 · 初复试评价 · GPI 39项与 PDF 解析",
+              status: "支持 PDF 自动解析与 Excel 批量导入",
             },
             {
               name: "教务排课与企微质检同步",
-              fields: "S1/S2/L1 学员量 · 体验课转化率 · 续班/退班率",
-              status: "待对接 API（当前支持月度录入/导入）",
+              fields: "S1/S2/L1 学员量 · 体验课转化率 · 续班/退班率 · 教学/服务客诉",
+              status: "待对接 API（当前支持标准月报批量导入）",
             },
           ].map((conn) => (
             <div
@@ -110,29 +246,37 @@ export default function SettingsImportPage() {
         </div>
       </div>
 
-      {/* 历史冷启动 / 过渡期去重导入 */}
+      {/* 标准模板下载与去重导入 */}
       <div className="card-surface p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-            历史冷启动 / 过渡期去重导入
+            标准模板批量导入（按候选人编号/唯一键自动防重）
           </h2>
-          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-            接口未通前过渡使用
-          </span>
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="px-3.5 py-1.5 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" /> 下载当前类型标准模板 (.xlsx)
+          </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
           {[
-            { k: "churn", label: "离职名单" },
+            { k: "candidates", label: "候选人 + GPI" },
             { k: "metrics", label: "带班转化月报" },
+            { k: "churn", label: "离职名单" },
             { k: "draw", label: "终试抽签表" },
             { k: "judge", label: "评委打分表" },
           ].map((item) => (
             <button
               key={item.k}
               type="button"
-              onClick={() => setImportType(item.k as typeof importType)}
+              onClick={() => {
+                setImportType(item.k as ImportKind);
+                setImportMsg("");
+              }}
               className={`p-3 rounded-xl border font-bold cursor-pointer transition-colors ${
                 importType === item.k
                   ? "bg-indigo-50 border-indigo-400 text-indigo-950"
@@ -150,7 +294,7 @@ export default function SettingsImportPage() {
             {fileName ? `已选择：${fileName}（${previewRows.length} 行）` : "点击选择本地 Excel 文件"}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            支持 .xlsx / .xls / .csv 格式 · 自动去重防重复入库
+            支持 .xlsx / .xls / .csv 格式 · 优先按「候选人编号」精确匹配防重名误覆盖
           </div>
           <input
             type="file"

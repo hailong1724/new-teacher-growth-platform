@@ -122,6 +122,8 @@ interface EvaluatedSavedMetric {
   cohortScope: "all_onboarded" | "closed_only" | "full_lifecycle";
   cohortScopeLabel: string;
   focusTarget: string;
+  scope: string;
+  ownerId: string;
   note: string;
   createdBy: string;
   total: number;
@@ -208,9 +210,47 @@ interface AnalyticsData {
     total: number;
     passRate: number;
     regularized: number;
+    regRate?: number;
     shortChurnCount: number;
     avgConversion: number;
+    avgDaysToRegularize?: number | null;
   }>;
+  filters?: {
+    cohorts: Array<{ id: string; name: string; status: string }>;
+    availableProjects: string[];
+    isProjectScoped: boolean;
+    scopedProjects: string[];
+  };
+  orgBenchmarks?: {
+    orgTotal: number;
+    orgOnboarded: number;
+    orgPassRate: number;
+    orgRegRate: number;
+    orgShortChurnRate: number;
+    orgAvgConversion: number;
+    orgAvgDaysToRegularize: number | null;
+  };
+  channelPerformance?: Array<{
+    channel: string;
+    total: number;
+    enrolled: number;
+    onboarded: number;
+    regularized: number;
+    shortChurn: number;
+    effectiveRegRate: number;
+    avgConversion: number;
+  }>;
+  avgDaysToRegularize?: number | null;
+  interventionClosure?: {
+    alertTotal: number;
+    alertResolved: number;
+    alertClosureRate: number;
+    ticketTotal: number | null;
+    ticketHandled: number | null;
+    ticketResolved: number | null;
+    ticketClosureRate: number | null;
+  };
+  canManageOfficialMetrics?: boolean;
   quarterTrend: Array<{
     quarter: string;
     totalChurn: number;
@@ -235,6 +275,26 @@ interface AnalyticsData {
     maxCapacity: number;
     regularized: number;
   }>;
+  complaintHighlights?: Array<{
+    id: string;
+    name: string;
+    project: string;
+    targetCampus: string;
+    stage: string;
+    period: string;
+    teachingComplaints: number;
+    serviceComplaints: number;
+    recent3mTotal: number;
+    complaintSummary: string;
+  }>;
+  campusSummary?: Array<{
+    campus: string;
+    total: number;
+    onboarded: number;
+    regularized: number;
+    shortChurn: number;
+    shortChurnRate: number;
+  }>;
   dynamicInsights: string[];
 }
 
@@ -246,6 +306,7 @@ interface SaveMetricModalPayload {
   targetValue2: string;
   cohortScope: "all_onboarded" | "closed_only" | "full_lifecycle";
   focusTarget: "churn" | "retention";
+  scope: "official" | "personal";
   note: string;
   previewSummary: string;
 }
@@ -265,7 +326,7 @@ const GROUP_ORDER: Array<{ key: DimensionCatalogItem["group"]; label: string }> 
 ];
 
 export default function AnalyticsPage() {
-  const { user, can } = useAuth();
+  const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [dim1, setDim1] = useState("gpi_stress_band");
@@ -273,19 +334,35 @@ export default function AnalyticsPage() {
   const [scope, setScope] = useState<"all_onboarded" | "closed_only" | "full_lifecycle">(
     "all_onboarded"
   );
+  const [cohortFilter, setCohortFilter] = useState("全部");
+  const [projectFilter, setProjectFilter] = useState("全部");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [gpiTab, setGpiTab] = useState<"overview" | "risk" | "competency" | "values">("overview");
   const [saveModal, setSaveModal] = useState<SaveMetricModalPayload | null>(null);
   const [savingMetric, setSavingMetric] = useState(false);
   const [saveError, setSaveError] = useState("");
 
   const loadAnalytics = useCallback(
-    async (nextDim1: string, nextDim2: string, nextScope: string) => {
+    async (
+      nextDim1: string,
+      nextDim2: string,
+      nextScope: string,
+      nextCohort: string,
+      nextProject: string,
+      nextStart: string,
+      nextEnd: string
+    ) => {
       setRefreshing(true);
       try {
         const params = new URLSearchParams({
           dim1: nextDim1,
           dim2: nextDim2,
           scope: nextScope,
+          cohortId: nextCohort,
+          project: nextProject,
+          startDate: nextStart,
+          endDate: nextEnd,
         });
         const res = await fetch(`/api/analytics?${params.toString()}`);
         const json = await res.json();
@@ -300,16 +377,19 @@ export default function AnalyticsPage() {
   );
 
   useEffect(() => {
-    loadAnalytics(dim1, dim2, scope);
-  }, [dim1, dim2, scope, loadAnalytics]);
+    loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+  }, [dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, loadAnalytics]);
 
   if (!data) {
     return <div className="py-12 text-center text-sm text-slate-500">加载经营分析数据中...</div>;
   }
 
-  const handleOpenSaveModal = (payload: SaveMetricModalPayload) => {
+  const handleOpenSaveModal = (payload: Omit<SaveMetricModalPayload, "scope">) => {
     setSaveError("");
-    setSaveModal(payload);
+    setSaveModal({
+      ...payload,
+      scope: data.canManageOfficialMetrics ? "official" : "personal",
+    });
   };
 
   const handleConfirmSaveMetric = async (e: React.FormEvent) => {
@@ -329,6 +409,7 @@ export default function AnalyticsPage() {
           targetValue2: saveModal.targetValue2,
           cohortScope: saveModal.cohortScope,
           focusTarget: saveModal.focusTarget,
+          scope: saveModal.scope,
           note: saveModal.note,
         }),
       });
@@ -338,7 +419,7 @@ export default function AnalyticsPage() {
         return;
       }
       setSaveModal(null);
-      await loadAnalytics(dim1, dim2, scope);
+      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
     } finally {
       setSavingMetric(false);
     }
@@ -349,7 +430,7 @@ export default function AnalyticsPage() {
       method: "DELETE",
     });
     if (res.ok) {
-      await loadAnalytics(dim1, dim2, scope);
+      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
     }
   };
 
@@ -466,12 +547,33 @@ export default function AnalyticsPage() {
           建档人数: p.total,
           "终试通过率(%)": p.passRate,
           已转正: p.regularized,
+          "转正率(%)": p.regRate ?? 0,
+          "平均上岗周期(天)": p.avgDaysToRegularize ?? "-",
           历史短离数: p.shortChurnCount,
           "平均体验课转化(%)": p.avgConversion,
         }))
       ),
       "各项目横向对比"
     );
+
+    if (data.channelPerformance && data.channelPerformance.length > 0) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          data.channelPerformance.map((c) => ({
+            招聘渠道: c.channel,
+            建档人数: c.total,
+            实际入营: c.enrolled,
+            已入职: c.onboarded,
+            已转正: c.regularized,
+            "有效转正率(%)": c.effectiveRegRate,
+            短期离职数: c.shortChurn,
+            "平均体验课转化(%)": c.avgConversion,
+          }))
+        ),
+        "招聘渠道有效转正率"
+      );
+    }
 
     XLSX.utils.book_append_sheet(
       wb,
@@ -488,6 +590,15 @@ export default function AnalyticsPage() {
       "历史离职人员分布"
     );
     XLSX.writeFile(wb, `新师人才洞察与经营分析_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "export_analytics",
+        targetName: "新师人才洞察与经营分析工作簿",
+        detail: `导出 6 Sheet 经营分析报表（范围：${data.pivotResult.scopeLabel}）`,
+      }),
+    }).catch(() => {});
   };
 
   const formattedWindows = data.windowCounts.map((w) => ({
@@ -548,6 +659,114 @@ export default function AnalyticsPage() {
           </button>
         )}
       </div>
+
+      {/* 全局筛选器（时间 / 期次 / 项目） */}
+      <div className="card-surface p-4 flex flex-wrap items-end gap-3 text-xs">
+        <div>
+          <label className="block font-semibold text-slate-500 mb-1">培训期次</label>
+          <select
+            value={cohortFilter}
+            onChange={(e) => setCohortFilter(e.target.value)}
+            className="input-refined px-3 py-1.5 font-semibold"
+          >
+            <option value="全部">全部期次</option>
+            {(data.filters?.cohorts || []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-500 mb-1">业务项目</label>
+          <select
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="input-refined px-3 py-1.5 font-semibold"
+          >
+            <option value="全部">
+              {data.filters?.isProjectScoped ? "所辖全部项目" : "全部业务项目"}
+            </option>
+            {(data.filters?.availableProjects || []).map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-500 mb-1">起始日期</label>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            className="input-refined px-2.5 py-1.5"
+          />
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-500 mb-1">截止日期</label>
+          <input
+            type="date"
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            className="input-refined px-2.5 py-1.5"
+          />
+        </div>
+        {(cohortFilter !== "全部" || projectFilter !== "全部" || startDate || endDate) && (
+          <button
+            type="button"
+            onClick={() => {
+              setCohortFilter("全部");
+              setProjectFilter("全部");
+              setStartDate("");
+              setEndDate("");
+            }}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-indigo-300 text-slate-600 font-semibold cursor-pointer"
+          >
+            重置筛选
+          </button>
+        )}
+      </div>
+
+      {/* 项目主管分级隔离：所辖项目 vs 全事业线均值基准 */}
+      {data.filters?.isProjectScoped && data.orgBenchmarks && (
+        <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <div className="font-extrabold text-indigo-950">
+              项目主管分级视角 · 对比全事业线均值基准
+            </div>
+            <div className="text-indigo-800/80 mt-0.5">
+              您当前仅查看所辖项目（{data.filters.scopedProjects.join("、")}）数据明细，右侧为同期全事业线脱敏基准值：
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
+              <span className="text-slate-400">全线终试通过率</span>{" "}
+              <strong className="text-indigo-900">{data.orgBenchmarks.orgPassRate}%</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
+              <span className="text-slate-400">全线已入职转正率</span>{" "}
+              <strong className="text-emerald-700">{data.orgBenchmarks.orgRegRate}%</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
+              <span className="text-slate-400">全线短离率</span>{" "}
+              <strong className="text-rose-600">{data.orgBenchmarks.orgShortChurnRate}%</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
+              <span className="text-slate-400">全线平均体验转化</span>{" "}
+              <strong className="text-indigo-900">{data.orgBenchmarks.orgAvgConversion}%</strong>
+            </div>
+            {data.orgBenchmarks.orgAvgDaysToRegularize !== null && (
+              <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
+                <span className="text-slate-400">全线平均上岗周期</span>{" "}
+                <strong className="text-slate-900">
+                  {data.orgBenchmarks.orgAvgDaysToRegularize}天
+                </strong>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 数据积累进度 + 待补齐档案提示 */}
       <div className="card-surface p-5 space-y-3">
@@ -637,6 +856,116 @@ export default function AnalyticsPage() {
           </div>
         </StaggerItem>
       </StaggerGrid>
+
+      {/* 一线高频关注问题卡（直接响应教培主管与导师最常问的 3 件事） */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="card-surface p-5 space-y-2.5 border-rose-200/70">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">近期教学 / 服务客诉追踪</h3>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
+              {(data.complaintHighlights || []).length} 人有客诉记录
+            </span>
+          </div>
+          {(data.complaintHighlights || []).length === 0 ? (
+            <div className="py-4 text-xs text-slate-400">当前在册新师近 3 个月暂无教学/服务客诉</div>
+          ) : (
+            <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
+              {(data.complaintHighlights || []).slice(0, 4).map((c) => (
+                <Link
+                  key={c.id}
+                  href={`/teachers/${c.id}?tab=probation`}
+                  className="block p-2.5 rounded-xl bg-rose-50/50 border border-rose-200/80 hover:bg-rose-100/50 transition-colors"
+                >
+                  <div className="flex justify-between font-bold text-slate-900">
+                    <span>
+                      {c.name} · {c.project}
+                    </span>
+                    <span className="text-rose-700">近3月 {c.recent3mTotal} 次</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {c.period}（教学{c.teachingComplaints}/服务{c.serviceComplaints}）
+                    {c.complaintSummary ? ` · ${c.complaintSummary}` : ""}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card-surface p-5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">多校区留存与短期流失概览</h3>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
+              {(data.campusSummary || []).length} 个活跃校区
+            </span>
+          </div>
+          {(data.campusSummary || []).length === 0 ? (
+            <div className="py-4 text-xs text-slate-400">暂无分校区统计数据</div>
+          ) : (
+            <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+              {(data.campusSummary || []).slice(0, 6).map((cs) => (
+                <div
+                  key={cs.campus}
+                  className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200/60"
+                >
+                  <span className="font-semibold text-slate-800 truncate max-w-[110px]" title={cs.campus}>
+                    {cs.campus}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    在册 {cs.onboarded} · 转正 {cs.regularized}
+                  </span>
+                  <span
+                    className={`font-bold text-[11px] ${
+                      cs.shortChurnRate >= 25 ? "text-rose-600" : "text-emerald-700"
+                    }`}
+                  >
+                    短离 {cs.shortChurnRate}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card-surface p-5 space-y-2.5 border-amber-200/70">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">需重点稳留与跨角色协助闭环</h3>
+            <Link href="/mentors" className="text-[11px] text-indigo-600 font-bold hover:underline">
+              去协同工作台 →
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
+              <div className="text-[11px] text-amber-800">协助/自动亮灯闭环</div>
+              <div className="text-lg font-extrabold text-amber-950 mt-0.5">
+                {data.interventionClosure?.alertClosureRate ?? 100}%
+              </div>
+              <div className="text-[10px] text-amber-800/80">
+                {data.interventionClosure?.alertResolved ?? 0} / {data.interventionClosure?.alertTotal ?? 0} 条已跟进
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-600">保密适应求助闭环</div>
+              <div className="text-lg font-extrabold text-slate-900 mt-0.5">
+                {data.interventionClosure?.ticketClosureRate != null
+                  ? `${data.interventionClosure.ticketClosureRate}%`
+                  : "已保护"}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {data.interventionClosure?.ticketTotal != null
+                  ? `累计 ${data.interventionClosure.ticketTotal} 条求助`
+                  : "仅 HR 与导师主管可见"}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-[11px] pt-1 text-slate-500">
+            <span>试用期待补全/重点人群可在档案库按风险筛查</span>
+            <Link href="/teachers" className="text-indigo-600 font-semibold hover:underline">
+              档案库 →
+            </Link>
+          </div>
+        </div>
+      </div>
 
       {/* 按角色重排核心分析区块 */}
       <div className="flex flex-col gap-6">
@@ -922,16 +1251,29 @@ export default function AnalyticsPage() {
                         <div className="font-bold text-slate-900 text-sm leading-snug">
                           {m.name}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMetric(m.id)}
-                          title="移除该追踪指标"
-                          className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {((m.scope === "official" && data.canManageOfficialMetrics) ||
+                          (m.scope !== "official" &&
+                            (m.ownerId === user?.id || hasRole("executive", "sys_admin")))) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMetric(m.id)}
+                            title="移除该追踪指标"
+                            className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-semibold ${
+                            m.scope === "official"
+                              ? "bg-indigo-50 text-indigo-800 border border-indigo-200"
+                              : "bg-slate-100 text-slate-700 border border-slate-200"
+                          }`}
+                        >
+                          {m.scope === "official" ? "官方全局标签（反写档案）" : "个人收藏视角"}
+                        </span>
                         <span
                           className={`px-2 py-0.5 rounded-full font-semibold ${
                             isChurnFocus
@@ -1530,6 +1872,7 @@ export default function AnalyticsPage() {
                 <th className="py-2.5 px-3">建档人数</th>
                 <th className="py-2.5 px-3">终试通过率</th>
                 <th className="py-2.5 px-3">已转正</th>
+                <th className="py-2.5 px-3">上岗周期</th>
                 <th className="py-2.5 px-3">历史短离数</th>
                 <th className="py-2.5 px-3">平均体验课转化</th>
               </tr>
@@ -1540,7 +1883,17 @@ export default function AnalyticsPage() {
                   <td className="py-2.5 px-3 font-bold text-slate-900">{p.project}</td>
                   <td className="py-2.5 px-3">{p.total}</td>
                   <td className="py-2.5 px-3 font-semibold text-indigo-700">{p.passRate}%</td>
-                  <td className="py-2.5 px-3 font-semibold text-emerald-700">{p.regularized}</td>
+                  <td className="py-2.5 px-3 font-semibold text-emerald-700">
+                    {p.regularized}
+                    {p.regRate !== undefined && (
+                      <span className="text-[10px] text-slate-400 ml-1">({p.regRate}%)</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 font-semibold text-slate-700">
+                    {p.avgDaysToRegularize !== null && p.avgDaysToRegularize !== undefined
+                      ? `${p.avgDaysToRegularize}天`
+                      : "-"}
+                  </td>
                   <td className="py-2.5 px-3 font-semibold text-rose-600">{p.shortChurnCount}</td>
                   <td className="py-2.5 px-3 font-bold">
                     {p.avgConversion > 0 ? `${p.avgConversion}%` : "-"}
@@ -1577,6 +1930,102 @@ export default function AnalyticsPage() {
               </div>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Executive Row 3: 招聘渠道有效转正率、独立上岗平均周期与干预闭环率 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 card-surface p-6 overflow-x-auto space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-900">
+              高层经营效能 · 招聘渠道有效转正率与产能对比
+            </h2>
+            <span className="text-[11px] text-slate-500">
+              衡量各来源渠道「建档 → 实际入营 → 入职 → 最终转正」的真实转化产出
+            </span>
+          </div>
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+                <th className="py-2.5 px-3">招聘渠道</th>
+                <th className="py-2.5 px-3">建档</th>
+                <th className="py-2.5 px-3">入营</th>
+                <th className="py-2.5 px-3">已入职</th>
+                <th className="py-2.5 px-3">已转正</th>
+                <th className="py-2.5 px-3">有效转正率</th>
+                <th className="py-2.5 px-3">短期离职</th>
+                <th className="py-2.5 px-3">均转化率</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(data.channelPerformance || []).map((c) => (
+                <tr key={c.channel}>
+                  <td className="py-2.5 px-3 font-bold text-slate-900">{c.channel}</td>
+                  <td className="py-2.5 px-3">{c.total}</td>
+                  <td className="py-2.5 px-3">{c.enrolled}</td>
+                  <td className="py-2.5 px-3">{c.onboarded}</td>
+                  <td className="py-2.5 px-3 font-semibold text-emerald-700">{c.regularized}</td>
+                  <td className="py-2.5 px-3 font-extrabold text-indigo-700">
+                    {c.effectiveRegRate}%
+                  </td>
+                  <td className="py-2.5 px-3 font-semibold text-rose-600">{c.shortChurn}</td>
+                  <td className="py-2.5 px-3">
+                    {c.avgConversion > 0 ? `${c.avgConversion}%` : "-"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="card-surface p-6 space-y-4">
+          <h2 className="font-bold text-slate-900">上岗周期与风险干预闭环</h2>
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between">
+            <div>
+              <div className="text-xs text-indigo-700 font-semibold">独立上岗平均周期</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                入职日期至审批转正天数
+                {data.orgBenchmarks?.orgAvgDaysToRegularize !== null &&
+                  data.orgBenchmarks?.orgAvgDaysToRegularize !== undefined &&
+                  `（全线均值 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）`}
+              </div>
+            </div>
+            <div className="text-2xl font-extrabold text-indigo-900">
+              {data.avgDaysToRegularize !== null && data.avgDaysToRegularize !== undefined
+                ? `${data.avgDaysToRegularize}天`
+                : "暂无"}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs">
+            <div className="flex justify-between items-center">
+              <span className="font-semibold text-slate-700">需协助 / 自动亮灯闭环率</span>
+              <strong className="text-emerald-700 text-sm">
+                {data.interventionClosure?.alertClosureRate ?? 100}%
+              </strong>
+            </div>
+            <div className="text-[11px] text-slate-500">
+              累计预警 {data.interventionClosure?.alertTotal ?? 0} 条 · 已干预解除{" "}
+              {data.interventionClosure?.alertResolved ?? 0} 条
+            </div>
+          </div>
+
+          {data.interventionClosure &&
+            data.interventionClosure.ticketTotal !== null && (
+              <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200/70 space-y-1.5 text-xs">
+                <div className="flex justify-between items-center">
+                  <span className="font-semibold text-rose-900">新师私密适应求助闭环率</span>
+                  <strong className="text-rose-700 text-sm">
+                    {data.interventionClosure.ticketClosureRate ?? 100}%
+                  </strong>
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  累计求助 {data.interventionClosure.ticketTotal} 条 · 已处理{" "}
+                  {data.interventionClosure.ticketHandled} 条 · 已解决{" "}
+                  {data.interventionClosure.ticketResolved} 条
+                </div>
+              </div>
+            )}
         </div>
       </div>
 
@@ -1678,7 +2127,7 @@ export default function AnalyticsPage() {
                   className="input-refined w-full px-3 py-2 text-sm font-bold"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">关注方向</label>
                   <select
@@ -1693,6 +2142,25 @@ export default function AnalyticsPage() {
                   >
                     <option value="churn">容易流失 / 需重点提醒</option>
                     <option value="retention">容易转正 / 高留存特征</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">指标治理层级</label>
+                  <select
+                    value={saveModal.scope}
+                    disabled={!data.canManageOfficialMetrics}
+                    onChange={(e) =>
+                      setSaveModal({
+                        ...saveModal,
+                        scope: e.target.value as "official" | "personal",
+                      })
+                    }
+                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                  >
+                    {data.canManageOfficialMetrics && (
+                      <option value="official">官方全局标签（反写档案）</option>
+                    )}
+                    <option value="personal">个人收藏视角（仅本人可见）</option>
                   </select>
                 </div>
                 <div>

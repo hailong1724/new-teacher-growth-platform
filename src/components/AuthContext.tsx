@@ -10,11 +10,17 @@ export interface AuthUser {
   username: string;
   name: string;
   role: RoleKey;
+  roles: RoleKey[];
   project: string;
+  projects: string[];
+  employeeCode: string;
+  email: string;
+  isActive: boolean;
   department: string;
   teacherProfileId: string | null;
   mentorProfileId: string | null;
   permissions: PermissionKey[];
+  authSource?: "sso" | "password";
 }
 
 interface AuthContextValue {
@@ -22,6 +28,7 @@ interface AuthContextValue {
   roleInfo: RoleDefinition | null;
   loading: boolean;
   can: (perm: PermissionKey) => boolean;
+  hasRole: (...roles: RoleKey[]) => boolean;
   refresh: () => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -31,6 +38,7 @@ const AuthContext = createContext<AuthContextValue>({
   roleInfo: null,
   loading: true,
   can: () => false,
+  hasRole: () => false,
   refresh: async () => {},
   logout: async () => {},
 });
@@ -74,10 +82,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const hasRole = useCallback(
+    (...targetRoles: RoleKey[]) => {
+      if (!user) return false;
+      const list = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+      return targetRoles.some((r) => list.includes(r));
+    },
+    [user]
+  );
+
   const roleInfo = user ? ROLES[user.role] : null;
 
   return (
-    <AuthContext.Provider value={{ user, roleInfo, loading, can, refresh, logout }}>
+    <AuthContext.Provider value={{ user, roleInfo, loading, can, hasRole, refresh, logout }}>
       {children}
     </AuthContext.Provider>
   );

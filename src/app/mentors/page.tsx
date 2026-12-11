@@ -10,15 +10,18 @@ import {
   RefreshCw,
   CheckCircle2,
   Award,
+  BellRing,
+  MapPin,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
-import { PROJECTS } from "@/lib/domain";
+import { CAMPUSES, PROJECTS } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 
 interface MentorRow {
   id: string;
   name: string;
   project: string;
+  campus: string;
   level: string;
   specialty: string;
   maxCapacity: number;
@@ -28,11 +31,18 @@ interface MentorRow {
     id: string;
     name: string;
     project: string;
+    targetCampus?: string;
     stage: string;
     onboardWeeks: number;
     lastLogDate: string;
   }>;
-  overdueMentees: Array<{ id: string; name: string; lastLogDate: string }>;
+  overdueMentees: Array<{
+    id: string;
+    name: string;
+    onboardWeeks: number;
+    thresholdDays: number;
+    lastLogDate: string;
+  }>;
   totalMentored: number;
   regularizedCount: number;
   churnedCount: number;
@@ -44,10 +54,30 @@ interface UnassignedTeacher {
   id: string;
   name: string;
   project: string;
+  targetCampus?: string;
   classRole: string;
   stage: string;
   finalDecisionNote: string;
   preService?: { first4WeeksFocus: string } | null;
+}
+
+interface PendingAlertRow {
+  id: string;
+  logType: string;
+  courseLevel: string;
+  assistType?: string;
+  autoAlertReason?: string;
+  improvements: string;
+  strengths: string;
+  authorName: string;
+  logDate: string;
+  teacher: {
+    id: string;
+    name: string;
+    project: string;
+    mentorName: string;
+    stage: string;
+  };
 }
 
 interface AssignLog {
@@ -61,14 +91,19 @@ interface AssignLog {
 }
 
 export default function MentorManagementPage() {
-  const { user, can } = useAuth();
-  const [tab, setTab] = useState<"unassigned" | "pool" | "stats">("unassigned");
+  const { can } = useAuth();
+  const [tab, setTab] = useState<"unassigned" | "pool" | "alerts" | "stats">("unassigned");
   const [mentors, setMentors] = useState<MentorRow[]>([]);
   const [unassigned, setUnassigned] = useState<UnassignedTeacher[]>([]);
   const [logs, setLogs] = useState<AssignLog[]>([]);
+  const [pendingAlerts, setPendingAlerts] = useState<PendingAlertRow[]>([]);
   const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
+  const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [selectedMentorMap, setSelectedMentorMap] = useState<Record<string, string>>({});
+  const [borrowReasonMap, setBorrowReasonMap] = useState<Record<string, string>>({});
+  const [alertNoteMap, setAlertNoteMap] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -77,6 +112,7 @@ export default function MentorManagementPage() {
   const [newMentor, setNewMentor] = useState({
     name: "",
     project: "宝贝素养",
+    campus: CAMPUSES[0] as string,
     level: "认证导师",
     specialty: "",
     maxCapacity: 3,
@@ -100,11 +136,18 @@ export default function MentorManagementPage() {
       setMentors(mData.mentors || []);
       setUnassigned(mData.unassignedTeachers || []);
       setLogs(mData.assignmentLogs || []);
+      setPendingAlerts(mData.pendingAlerts || []);
       if (typeof mData.mentorOverdueDays === "number") {
         setMentorOverdueDays(mData.mentorOverdueDays);
       }
+      if (typeof mData.mentorOverdueDaysLate === "number") {
+        setMentorOverdueDaysLate(mData.mentorOverdueDaysLate);
+      }
       if (Array.isArray(cData.projects) && cData.projects.length > 0) {
         setProjects(cData.projects);
+      }
+      if (Array.isArray(cData.campuses) && cData.campuses.length > 0) {
+        setCampuses(cData.campuses);
       }
     });
   };
@@ -113,18 +156,50 @@ export default function MentorManagementPage() {
     load();
   }, []);
 
-  const handleAssign = async (teacherId: string) => {
-    const mentorId = selectedMentorMap[teacherId];
+  const sortMentorsForTeacher = (t: UnassignedTeacher) => {
+    return [...mentors].sort((a, b) => {
+      const score = (m: MentorRow) => {
+        const sameProj = m.project === t.project ? 2 : 0;
+        const sameCampus =
+          t.targetCampus && m.campus && m.campus === t.targetCampus ? 1 : 0;
+        const available = m.status !== "暂停带教" && m.activeCount < m.maxCapacity ? 4 : 0;
+        return available + sameProj + sameCampus;
+      };
+      return score(b) - score(a);
+    });
+  };
+
+  const handleAssign = async (t: UnassignedTeacher) => {
+    const mentorId = selectedMentorMap[t.id];
     if (!mentorId) {
       setErr("请先选择一位带教导师");
       return;
+    }
+    const chosenMentor = mentors.find((m) => m.id === mentorId);
+    const isCrossProject = chosenMentor && chosenMentor.project !== t.project;
+    let reason = borrowReasonMap[t.id]?.trim() || "";
+    if (isCrossProject && !reason) {
+      reason =
+        window
+          .prompt(
+            `您正在跨项目借调「${chosenMentor.name}（${chosenMentor.project}）」带教「${t.name}（${t.project}）」，请填写借调说明：`
+          )
+          ?.trim() || "";
+      if (!reason) {
+        setErr("跨项目借调导师必须填写借调说明");
+        return;
+      }
     }
     setErr("");
     setMsg("");
     const res = await fetch("/api/mentors/assign", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId, mentorId, reason: "新师初始分配" }),
+      body: JSON.stringify({
+        teacherId: t.id,
+        mentorId,
+        reason: isCrossProject ? reason : reason || "新师初始分配",
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -133,6 +208,50 @@ export default function MentorManagementPage() {
     }
     setMsg(`已成功指派导师：${data.mentorName}`);
     load();
+  };
+
+  const handleResolveAlert = async (alertId: string) => {
+    const alertActionNote = alertNoteMap[alertId]?.trim() || "";
+    setErr("");
+    setMsg("");
+    const res = await fetch("/api/mentorship", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "resolve_alert",
+        id: alertId,
+        alertActionNote,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "处理跟进失败");
+      return;
+    }
+    setMsg("已标记为「已协助/已跟进」并消除亮灯提醒");
+    load();
+  };
+
+  const handleRemindOverdueMentor = async (m: MentorRow) => {
+    setErr("");
+    setMsg("");
+    const res = await fetch("/api/notifications", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "remind_overdue_mentor",
+        mentorId: m.id,
+        menteeNames: m.overdueMentees.map((t) => t.name),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "发送催办提醒失败");
+      return;
+    }
+    setMsg(
+      `已向 ${m.name} 发送超期催办提醒（${data.notifiedUser ? "站内信 + " : ""}群机器人规则已触发）`
+    );
   };
 
   const handleReassignSubmit = async (e: React.FormEvent) => {
@@ -168,17 +287,27 @@ export default function MentorManagementPage() {
     });
     if (res.ok) {
       setShowAdd(false);
-      setNewMentor({ name: "", project: "宝贝素养", level: "认证导师", specialty: "", maxCapacity: 3 });
+      setNewMentor({
+        name: "",
+        project: "宝贝素养",
+        campus: (campuses[0] || CAMPUSES[0]) as string,
+        level: "认证导师",
+        specialty: "",
+        maxCapacity: 3,
+      });
       setMsg("已新增导师至资源池");
       load();
     }
   };
 
-  const handleUpdateCapacity = async (id: string, maxCapacity: number, status: string) => {
+  const handleUpdateMentor = async (
+    id: string,
+    patch: { maxCapacity?: number; status?: string; campus?: string }
+  ) => {
     await fetch("/api/mentors", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, maxCapacity, status }),
+      body: JSON.stringify({ id, ...patch }),
     });
     load();
   };
@@ -217,7 +346,8 @@ export default function MentorManagementPage() {
       <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/70 w-fit">
         {[
           { k: "unassigned", label: `待分配导师 (${unassigned.length})` },
-          { k: "pool", label: `导师库与催办 (${totalOverdue} 超期)` },
+          { k: "pool", label: `导师库与两段催办 (${totalOverdue} 超期)` },
+          { k: "alerts", label: `需关注与跨权限协助 (${pendingAlerts.length})` },
           { k: "stats", label: "带教效能统计" },
         ].map((t) => {
           const active = tab === t.k;
@@ -253,64 +383,103 @@ export default function MentorManagementPage() {
               </div>
             ) : (
               <div className="space-y-3">
-                {unassigned.map((t) => (
-                  <div
-                    key={t.id}
-                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <Link
-                          href={`/teachers/${t.id}`}
-                          className="font-bold text-slate-900 hover:text-indigo-600"
-                        >
-                          {t.name}
-                        </Link>
-                        <span className="ml-2 text-xs px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 font-semibold">
-                          {t.project} · {t.classRole}
-                        </span>
-                        <span className="ml-2 text-xs text-slate-400">{t.stage}</span>
+                {unassigned.map((t) => {
+                  const sortedMentors = sortMentorsForTeacher(t);
+                  const chosenId = selectedMentorMap[t.id] || "";
+                  const chosenMentor = mentors.find((m) => m.id === chosenId);
+                  const isCrossProject = Boolean(chosenMentor && chosenMentor.project !== t.project);
+                  return (
+                    <div
+                      key={t.id}
+                      className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <Link
+                            href={`/teachers/${t.id}`}
+                            className="font-bold text-slate-900 hover:text-indigo-600"
+                          >
+                            {t.name}
+                          </Link>
+                          <span className="ml-2 text-xs px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 font-semibold">
+                            {t.project} · {t.classRole}
+                          </span>
+                          {t.targetCampus && (
+                            <span className="ml-1.5 text-xs px-2 py-0.5 rounded bg-teal-50 text-teal-800">
+                              意向{t.targetCampus}
+                            </span>
+                          )}
+                          <span className="ml-2 text-xs text-slate-400">{t.stage}</span>
+                        </div>
+                        {canManage && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={chosenId}
+                              onChange={(e) =>
+                                setSelectedMentorMap({
+                                  ...selectedMentorMap,
+                                  [t.id]: e.target.value,
+                                })
+                              }
+                              className="input-refined px-3 py-1.5 text-xs font-medium max-w-xs"
+                            >
+                              <option value="">选择导师（已按同项目同校区优先）...</option>
+                              {sortedMentors.map((m) => {
+                                const sameProj = m.project === t.project;
+                                const sameCamp =
+                                  Boolean(t.targetCampus && m.campus && m.campus === t.targetCampus);
+                                const tag =
+                                  sameProj && sameCamp
+                                    ? "★ 同项目同校区推荐 · "
+                                    : !sameProj
+                                      ? "[跨项目借调] "
+                                      : "";
+                                return (
+                                  <option
+                                    key={m.id}
+                                    value={m.id}
+                                    disabled={m.status === "暂停带教" || m.activeCount >= m.maxCapacity}
+                                  >
+                                    {tag}
+                                    {m.name}（{m.project}
+                                    {m.campus ? `·${m.campus}` : ""} · {m.activeCount}/{m.maxCapacity}人）
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            <button
+                              onClick={() => handleAssign(t)}
+                              className="btn-primary-glow px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              确认分配
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      {canManage && (
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={selectedMentorMap[t.id] || ""}
+                      {canManage && isCrossProject && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-amber-800 font-semibold shrink-0">
+                            跨项目借调说明 *
+                          </span>
+                          <input
+                            value={borrowReasonMap[t.id] || ""}
                             onChange={(e) =>
-                              setSelectedMentorMap({
-                                ...selectedMentorMap,
-                                [t.id]: e.target.value,
-                              })
+                              setBorrowReasonMap({ ...borrowReasonMap, [t.id]: e.target.value })
                             }
-                            className="input-refined px-3 py-1.5 text-xs font-medium"
-                          >
-                            <option value="">选择导师...</option>
-                            {mentors.map((m) => (
-                              <option
-                                key={m.id}
-                                value={m.id}
-                                disabled={m.status === "暂停带教" || m.activeCount >= m.maxCapacity}
-                              >
-                                {m.name}（{m.project} · {m.activeCount}/{m.maxCapacity}人）
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            onClick={() => handleAssign(t.id)}
-                            className="btn-primary-glow px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
-                          >
-                            确认分配
-                          </button>
+                            placeholder={`需说明为何借调【${chosenMentor?.project}】导师带教【${t.project}】新师`}
+                            className="input-refined flex-1 px-2.5 py-1 text-xs"
+                          />
+                        </div>
+                      )}
+                      {t.preService?.first4WeeksFocus && (
+                        <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg p-2.5">
+                          <strong>前 4 周带教重点：</strong>
+                          {t.preService.first4WeeksFocus}
                         </div>
                       )}
                     </div>
-                    {t.preService?.first4WeeksFocus && (
-                      <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg p-2.5">
-                        <strong>前 4 周带教重点：</strong>
-                        {t.preService.first4WeeksFocus}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -341,124 +510,238 @@ export default function MentorManagementPage() {
         </div>
       )}
 
-      {/* Tab 2: Mentor Pool & Overdue Alerts */}
+      {/* Tab 2: Mentor Pool & Two-Stage Overdue Alerts */}
       {tab === "pool" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {mentors.map((m) => {
-            const full = m.activeCount >= m.maxCapacity;
-            return (
-              <div key={m.id} className="card-surface p-5 space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-900 text-base">{m.name}</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-800 font-semibold border border-violet-200">
-                        {m.level}
-                      </span>
-                      <span className="text-xs text-slate-500">{m.project}</span>
-                    </div>
-                    <div className="text-xs text-slate-500 mt-1">{m.specialty || "通用带教"}</div>
-                  </div>
-                  {canManage && (
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <span className="text-slate-400">上限</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={8}
-                        defaultValue={m.maxCapacity}
-                        onBlur={(e) =>
-                          handleUpdateCapacity(m.id, Number(e.target.value), m.status)
-                        }
-                        className="input-refined w-14 px-2 py-1 text-center font-bold"
-                      />
-                      <select
-                        value={m.status}
-                        onChange={(e) =>
-                          handleUpdateCapacity(m.id, m.maxCapacity, e.target.value)
-                        }
-                        className="input-refined px-2 py-1 text-xs"
-                      >
-                        <option value="可带教">可带教</option>
-                        <option value="暂停带教">暂停带教</option>
-                      </select>
-                    </div>
-                  )}
-                </div>
-
-                {/* Load Bar */}
-                <div>
-                  <div className="flex justify-between text-xs mb-1">
-                    <span className="text-slate-500">当前带教负荷</span>
-                    <strong className={full ? "text-rose-600" : "text-slate-800"}>
-                      {m.activeCount} / {m.maxCapacity} 人 {full ? "(已满载)" : ""}
-                    </strong>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${full ? "bg-rose-500" : "bg-indigo-500"}`}
-                      style={{
-                        width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* Overdue Warning */}
-                {m.overdueMentees.length > 0 && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-slate-100/80 border border-slate-200 text-xs text-slate-700">
+            <strong>两段式带教督办规则：</strong>
+            入职前 4 周（第 0-4 周）超 <strong>{mentorOverdueDays}</strong> 天未交记录触发超期提醒；
+            第 5 周起至转正阶段超 <strong>{mentorOverdueDaysLate}</strong> 天未交记录触发超期提醒。
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {mentors.map((m) => {
+              const full = m.activeCount >= m.maxCapacity;
+              return (
+                <div key={m.id} className="card-surface p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
                     <div>
-                      <strong>超 {mentorOverdueDays} 天未交磨课/督课记录：</strong>
-                      {m.overdueMentees
-                        .map((t) => `${t.name}(${t.lastLogDate})`)
-                        .join("、")}
-                    </div>
-                  </div>
-                )}
-
-                {/* Active Mentees + Reassign */}
-                <div className="space-y-2">
-                  {m.activeMentees.length === 0 ? (
-                    <div className="text-xs text-slate-400">当前无在带试用期新师</div>
-                  ) : (
-                    m.activeMentees.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 text-xs"
-                      >
-                        <div>
-                          <Link
-                            href={`/teachers/${t.id}`}
-                            className="font-bold text-slate-800 hover:text-indigo-600"
-                          >
-                            {t.name}
-                          </Link>
-                          <span className="text-slate-400 ml-2">
-                            第{t.onboardWeeks}周 · 上次记录：{t.lastLogDate}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-900 text-base">{m.name}</span>
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-800 font-semibold border border-violet-200">
+                          {m.level}
+                        </span>
+                        <span className="text-xs text-slate-500">{m.project}</span>
+                        {m.campus && (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full">
+                            <MapPin className="w-3 h-3" /> {m.campus}
                           </span>
-                        </div>
-                        {canManage && (
-                          <button
-                            onClick={() =>
-                              setReassignTarget({
-                                teacherId: t.id,
-                                teacherName: t.name,
-                                currentMentor: m.name,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
-                          >
-                            <RefreshCw className="w-3 h-3" /> 更换导师
-                          </button>
                         )}
                       </div>
-                    ))
+                      <div className="text-xs text-slate-500 mt-1">{m.specialty || "通用带教"}</div>
+                    </div>
+                    {canManage && (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs">
+                        <select
+                          value={m.campus}
+                          onChange={(e) => handleUpdateMentor(m.id, { campus: e.target.value })}
+                          className="input-refined px-2 py-1 text-xs"
+                        >
+                          <option value="">未设校区</option>
+                          {campuses.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          max={8}
+                          defaultValue={m.maxCapacity}
+                          onBlur={(e) =>
+                            handleUpdateMentor(m.id, { maxCapacity: Number(e.target.value) })
+                          }
+                          className="input-refined w-12 px-2 py-1 text-center font-bold"
+                        />
+                        <select
+                          value={m.status}
+                          onChange={(e) => handleUpdateMentor(m.id, { status: e.target.value })}
+                          className="input-refined px-2 py-1 text-xs"
+                        >
+                          <option value="可带教">可带教</option>
+                          <option value="暂停带教">暂停带教</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Load Bar */}
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-slate-500">当前带教负荷</span>
+                      <strong className={full ? "text-rose-600" : "text-slate-800"}>
+                        {m.activeCount} / {m.maxCapacity} 人 {full ? "(已满载)" : ""}
+                      </strong>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${full ? "bg-rose-500" : "bg-indigo-500"}`}
+                        style={{
+                          width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Overdue Warning */}
+                  {m.overdueMentees.length > 0 && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                        <div>
+                          <strong>超期未交磨课/督课记录：</strong>
+                          {m.overdueMentees
+                            .map(
+                              (t) =>
+                                `${t.name}(第${t.onboardWeeks}周·门槛${t.thresholdDays}天·上次:${t.lastLogDate})`
+                            )
+                            .join("、")}
+                        </div>
+                      </div>
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemindOverdueMentor(m)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                        >
+                          一键催办
+                        </button>
+                      )}
+                    </div>
                   )}
+
+                  {/* Active Mentees + Reassign */}
+                  <div className="space-y-2">
+                    {m.activeMentees.length === 0 ? (
+                      <div className="text-xs text-slate-400">当前无在带试用期新师</div>
+                    ) : (
+                      m.activeMentees.map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 text-xs"
+                        >
+                          <div>
+                            <Link
+                              href={`/teachers/${t.id}`}
+                              className="font-bold text-slate-800 hover:text-indigo-600"
+                            >
+                              {t.name}
+                            </Link>
+                            <span className="text-slate-400 ml-2">
+                              第{t.onboardWeeks}周 · 上次记录：{t.lastLogDate}
+                            </span>
+                          </div>
+                          {canManage && (
+                            <button
+                              onClick={() =>
+                                setReassignTarget({
+                                  teacherId: t.id,
+                                  teacherName: t.name,
+                                  currentMentor: m.name,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                            >
+                              <RefreshCw className="w-3 h-3" /> 更换导师
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Pending Dynamic Teaching Alerts */}
+      {tab === "alerts" && (
+        <div className="card-surface p-6 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-amber-600" />
+              需关注与跨权限协助（{pendingAlerts.length}）
+            </h2>
+            <span className="text-xs text-slate-500">
+              包含导师主动发起的跨角色协助需求，及系统客观触发的自动亮灯提醒，消除前可一站协同
+            </span>
+          </div>
+          {pendingAlerts.length === 0 ? (
+            <div className="py-10 text-center text-sm text-slate-400">
+              当前暂无待协助或自动亮灯提醒
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {pendingAlerts.map((al) => (
+                <div
+                  key={al.id}
+                  className="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/teachers/${al.teacher.id}?tab=mentor`}
+                        className="font-bold text-slate-900 text-sm hover:text-indigo-600"
+                      >
+                        {al.teacher.name}
+                      </Link>
+                      <span className="px-2 py-0.5 rounded bg-white border border-amber-200 text-amber-800 font-semibold">
+                        {al.teacher.project}
+                      </span>
+                      {al.assistType && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-semibold">
+                          需协助：{al.assistType}
+                        </span>
+                      )}
+                      {al.autoAlertReason && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-semibold">
+                          自动亮灯：{al.autoAlertReason}
+                        </span>
+                      )}
+                      <span className="text-slate-500">
+                        {al.logType} · {al.courseLevel} · 上报导师：{al.authorName} ({al.logDate})
+                      </span>
+                    </div>
+                  </div>
+                  {al.improvements && (
+                    <div className="text-amber-950 bg-white/80 p-2.5 rounded-lg border border-amber-100">
+                      <strong>暴露问题 / 协同说明：</strong>
+                      {al.improvements}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={alertNoteMap[al.id] || ""}
+                      onChange={(e) =>
+                        setAlertNoteMap({ ...alertNoteMap, [al.id]: e.target.value })
+                      }
+                      placeholder="选填：补充企微/教研协同记录（留空将自动记录已企微沟通）..."
+                      className="input-refined flex-1 px-3 py-1.5 text-xs bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleResolveAlert(al.id)}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                    >
+                      标记已协助 / 消除亮灯
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -525,6 +808,18 @@ export default function MentorManagementPage() {
               >
                 {projects.map((p) => (
                   <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">常驻校区</label>
+              <select
+                value={newMentor.campus}
+                onChange={(e) => setNewMentor({ ...newMentor, campus: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              >
+                {campuses.map((c) => (
+                  <option key={c} value={c}>{c}</option>
                 ))}
               </select>
             </div>

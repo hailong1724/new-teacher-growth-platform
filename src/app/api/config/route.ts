@@ -1,7 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser, userHasPermission } from "@/lib/auth";
-import { PROJECTS, ROLES } from "@/lib/domain";
+import { CAMPUSES, PROJECTS, ROLES, parseWebhookEvents } from "@/lib/domain";
+
+function parseCampuses(raw?: string | null): string[] {
+  if (!raw) return [...CAMPUSES];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      const cleaned = parsed
+        .map((x) => String(x || "").trim())
+        .filter((x) => x.length > 0);
+      if (cleaned.length > 0) return Array.from(new Set(cleaned));
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return [...CAMPUSES];
+}
 
 function parseProjects(raw?: string | null): string[] {
   if (!raw) return [...PROJECTS];
@@ -27,12 +43,28 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
 
 export async function GET() {
   try {
-    const [config, cohorts, auditLogs] = await Promise.all([
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json({ error: "请先登录" }, { status: 401 });
+    }
+
+    const canManageConfig = userHasPermission(user, "manage_config");
+    const canSeeConfigAudit =
+      canManageConfig || userHasPermission(user, "view_audit_logs");
+
+    const [config, cohorts, auditLogs, webhookLogs] = await Promise.all([
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
       prisma.cohort.findMany({ orderBy: { startDate: "desc" } }),
-      prisma.configAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 15 }),
+      canSeeConfigAudit
+        ? prisma.configAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 15 })
+        : Promise.resolve([]),
+      canManageConfig
+        ? prisma.webhookDeliveryLog.findMany({ orderBy: { createdAt: "desc" }, take: 15 })
+        : Promise.resolve([]),
     ]);
     const projects = parseProjects(config?.projectsJson);
+    const campuses = parseCampuses(config?.campusesJson);
+    const webhookEvents = parseWebhookEvents(config?.webhookEventsJson);
     return NextResponse.json({
       config: {
         id: config?.id ?? "default",
@@ -42,11 +74,19 @@ export async function GET() {
         pointsThreshold: config?.pointsThreshold ?? 50,
         shortChurnDays: config?.shortChurnDays ?? 90,
         mentorOverdueDays: config?.mentorOverdueDays ?? 7,
+        mentorOverdueDaysLate: config?.mentorOverdueDaysLate ?? 14,
         projects,
+        campuses,
+        webhookEnabled: config?.webhookEnabled ?? false,
+        webhookPlatform: config?.webhookPlatform ?? "wecom",
+        webhookUrl: canManageConfig ? (config?.webhookUrl ?? "") : "",
+        webhookEvents,
       },
       projects,
+      campuses,
       cohorts,
       auditLogs,
+      webhookLogs,
     });
   } catch (err) {
     console.error("GET /api/config error:", err);
@@ -57,7 +97,7 @@ export async function GET() {
 export async function PATCH(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!userHasPermission(user, "manage_config") || !user) {
+    if (!user || !userHasPermission(user, "manage_config")) {
       return NextResponse.json(
         { error: "当前账号无权修改系统配置与业务字典" },
         { status: 403 }
@@ -91,6 +131,12 @@ export async function PATCH(req: NextRequest) {
       1,
       60
     );
+    const mentorOverdueDaysLate = clampInt(
+      body.mentorOverdueDaysLate,
+      existing?.mentorOverdueDaysLate ?? 14,
+      1,
+      90
+    );
 
     let nextProjects = parseProjects(existing?.projectsJson);
     if (Array.isArray(body.projects)) {
@@ -109,6 +155,41 @@ export async function PATCH(req: NextRequest) {
 
     const projectsJson = JSON.stringify(nextProjects);
 
+    let nextCampuses = parseCampuses(existing?.campusesJson);
+    if (Array.isArray(body.campuses)) {
+      const cleaned = Array.from(
+        new Set(
+          (body.campuses as unknown[])
+            .map((x) => String(x || "").trim())
+            .filter((x) => x.length > 0)
+        )
+      );
+      if (cleaned.length === 0) {
+        return NextResponse.json({ error: "校区字典至少需保留一个校区" }, { status: 400 });
+      }
+      nextCampuses = cleaned;
+    }
+    const campusesJson = JSON.stringify(nextCampuses);
+
+    const webhookEnabled =
+      body.webhookEnabled !== undefined
+        ? Boolean(body.webhookEnabled)
+        : existing?.webhookEnabled ?? false;
+    const webhookPlatform = ["wecom", "dingtalk", "generic"].includes(
+      String(body.webhookPlatform)
+    )
+      ? String(body.webhookPlatform)
+      : existing?.webhookPlatform ?? "wecom";
+    const webhookUrl =
+      body.webhookUrl !== undefined
+        ? String(body.webhookUrl || "").trim()
+        : existing?.webhookUrl ?? "";
+    const webhookEventsJson = Array.isArray(body.webhookEvents)
+      ? JSON.stringify(
+          parseWebhookEvents(JSON.stringify(body.webhookEvents))
+        )
+      : existing?.webhookEventsJson ?? JSON.stringify(parseWebhookEvents(undefined));
+
     const updated = await prisma.systemConfig.upsert({
       where: { id: "default" },
       update: {
@@ -118,7 +199,13 @@ export async function PATCH(req: NextRequest) {
         pointsThreshold,
         shortChurnDays,
         mentorOverdueDays,
+        mentorOverdueDaysLate,
         projectsJson,
+        campusesJson,
+        webhookEnabled,
+        webhookPlatform,
+        webhookUrl,
+        webhookEventsJson,
       },
       create: {
         id: "default",
@@ -128,15 +215,21 @@ export async function PATCH(req: NextRequest) {
         pointsThreshold,
         shortChurnDays,
         mentorOverdueDays,
+        mentorOverdueDaysLate,
         projectsJson,
+        campusesJson,
+        webhookEnabled,
+        webhookPlatform,
+        webhookUrl,
+        webhookEventsJson,
       },
     });
 
     await prisma.configAuditLog.create({
       data: {
         operatorName: user.name,
-        operatorRole: ROLES[user.role]?.shortLabel || user.role,
-        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays} 天，业务项目 ${nextProjects.length} 个`,
+        operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
+        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个，Webhook ${webhookEnabled ? `已开启(${webhookPlatform})` : "未开启"}`,
       },
     });
 

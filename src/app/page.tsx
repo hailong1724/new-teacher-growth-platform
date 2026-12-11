@@ -8,18 +8,22 @@ import {
   ArrowRight,
   Award,
   BarChart3,
+  BellRing,
   Bookmark,
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
+  MessageCircleHeart,
   Plus,
   UserCog,
   UserPlus,
+  ArrowRightLeft,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
-import { getDefaultHomePath, getTeacherRiskBadges } from "@/lib/domain";
+import { ROLES, RoleKey, getDefaultHomePath, getTeacherRiskBadges } from "@/lib/domain";
 import {
   AnimatedNumber,
+  ModalPortal,
   PageWrapper,
   ScoreRing,
   StaggerGrid,
@@ -39,6 +43,8 @@ interface TeacherItem {
   hasCivilServicePlan: boolean;
   isExcellent: boolean;
   finalDecisionStatus?: string;
+  pendingTransferProject?: string | null;
+  transferRequestedBy?: string | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
   preService?: { totalPoints: number; subjectTestScore: number | null } | null;
   finalExams?: Array<{ id: string; judgeName: string }>;
@@ -94,9 +100,47 @@ interface IncompleteTeacher {
   missing: string[];
 }
 
+interface SupportTicketItem {
+  id: string;
+  category: string;
+  content: string;
+  hideFromMentor: boolean;
+  isAnonymous?: boolean;
+  status: string;
+  handlerName: string;
+  handlerNote: string;
+  replyToTeacher: string;
+  createdAt: string;
+  teacher: {
+    id: string;
+    name: string;
+    project: string;
+    stage: string;
+    onboardWeeks: number;
+  };
+}
+
+interface PendingAlertItem {
+  id: string;
+  logType: string;
+  courseLevel: string;
+  assistType?: string;
+  autoAlertReason?: string;
+  improvements: string;
+  authorName: string;
+  logDate: string;
+  teacher: {
+    id: string;
+    name: string;
+    project: string;
+    stage: string;
+  };
+}
+
 export default function DashboardPage() {
   const router = useRouter();
-  const { user, roleInfo, can } = useAuth();
+  const { user, roleInfo, can, hasRole } = useAuth();
+  const [activeViewRole, setActiveViewRole] = useState<RoleKey | null>(null);
   const [teachers, setTeachers] = useState<TeacherItem[]>([]);
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [pointsThreshold, setPointsThreshold] = useState(50);
@@ -116,18 +160,42 @@ export default function DashboardPage() {
   const [projectComparison, setProjectComparison] = useState<ProjectCompItem[]>([]);
   const [savedMetrics, setSavedMetrics] = useState<SavedMetricItem[]>([]);
   const [incompleteTeachers, setIncompleteTeachers] = useState<IncompleteTeacher[]>([]);
+  const [pendingAlerts, setPendingAlerts] = useState<PendingAlertItem[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketItem[]>([]);
+  const [activeTicket, setActiveTicket] = useState<SupportTicketItem | null>(null);
+  const [ticketReplyForm, setTicketReplyForm] = useState({
+    status: "跟进中",
+    handlerNote: "",
+    replyToTeacher: "",
+  });
   const [loading, setLoading] = useState(true);
+
+  const reloadTickets = () => {
+    fetch("/api/support-tickets")
+      .then((r) => (r.ok ? r.json() : { tickets: [] }))
+      .then((d) => setSupportTickets(d.tickets || []));
+  };
 
   useEffect(() => {
     if (!user) return;
-    const defaultPath = getDefaultHomePath(user.role);
+    const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+    const defaultPath = getDefaultHomePath(userRoles);
     if (defaultPath !== "/") {
       router.replace(defaultPath);
       return;
     }
 
-    const fetchMentors = ["mentor_supervisor", "executive"].includes(user.role);
+    const dashboardRoles = userRoles.filter(
+      (r) => !["sys_admin", "new_teacher", "mentor"].includes(r)
+    );
+    if (dashboardRoles.length > 0 && (!activeViewRole || !dashboardRoles.includes(activeViewRole))) {
+      setActiveViewRole(dashboardRoles[0]);
+    }
+
+    const fetchMentors =
+      hasRole("mentor_supervisor", "executive", "project_supervisor") || can("manage_mentors");
     const fetchAnalytics = can("view_analytics");
+    const fetchTickets = hasRole("hr", "mentor_supervisor", "executive");
 
     const tasks: Array<Promise<void>> = [
       fetch("/api/teachers")
@@ -156,9 +224,20 @@ export default function DashboardPage() {
             setMentorsList(list);
             setUnassignedTeachers(mData?.unassignedTeachers || []);
             setOverdueMentors(list.filter((m) => m.overdueMentees.length > 0));
+            setPendingAlerts(mData?.pendingAlerts || []);
             if (typeof mData?.mentorOverdueDays === "number") {
               setMentorOverdueDays(mData.mentorOverdueDays);
             }
+          })
+      );
+    }
+
+    if (fetchTickets) {
+      tasks.push(
+        fetch("/api/support-tickets")
+          .then((r) => (r.ok ? r.json() : { tickets: [] }))
+          .then((tkData) => {
+            setSupportTickets(tkData?.tickets || []);
           })
       );
     }
@@ -182,11 +261,26 @@ export default function DashboardPage() {
     }
 
     Promise.all(tasks).finally(() => setLoading(false));
-  }, [user, can, router]);
+  }, [user, can, hasRole, activeViewRole, router]);
 
   if (!user || !roleInfo || loading) {
     return <div className="py-12 text-center text-sm text-slate-500">加载工作台中...</div>;
   }
+
+  const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+  const userProjects =
+    user.projects && user.projects.length > 0
+      ? user.projects
+      : user.project
+        ? [user.project]
+        : [];
+  const dashboardRoles = userRoles.filter(
+    (r) => !["sys_admin", "new_teacher", "mentor"].includes(r)
+  );
+  const effectiveRole: RoleKey =
+    activeViewRole && dashboardRoles.includes(activeViewRole)
+      ? activeViewRole
+      : dashboardRoles[0] || user.role;
 
   const inPreService = teachers.filter((t) => t.stage === "职前培训中");
   const pendingOnboard = teachers.filter((t) => t.stage === "待入职");
@@ -199,8 +293,10 @@ export default function DashboardPage() {
   const showSensitive = can("view_sensitive_gpi");
   const riskTeachers = teachers.filter(
     (t) =>
-      !["独立阶段", "短期离职", "职前淘汰"].includes(t.stage) &&
-      getTeacherRiskBadges(t, user.role, showSensitive).some((b) => b.severity !== "positive")
+      !["独立阶段", "短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage) &&
+      getTeacherRiskBadges(t, userRoles, showSensitive, pointsThreshold).some(
+        (b) => b.severity !== "positive"
+      )
   );
 
   // Role-specific computed buckets
@@ -239,9 +335,30 @@ export default function DashboardPage() {
   const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
 
   const projectIncomplete =
-    user.role === "project_supervisor" && user.project
-      ? incompleteTeachers.filter((item) => item.project === user.project)
+    effectiveRole === "project_supervisor" && userProjects.length > 0 && !hasRole("executive", "hr", "training_ops")
+      ? incompleteTeachers.filter((item) => userProjects.includes(item.project))
       : incompleteTeachers;
+
+  const renderRoleViewSwitcher = () =>
+    dashboardRoles.length > 1 ? (
+      <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 w-fit">
+        <span className="text-[11px] font-semibold text-slate-500 px-2">切换工作台视角：</span>
+        {dashboardRoles.map((r) => (
+          <button
+            key={r}
+            type="button"
+            onClick={() => setActiveViewRole(r)}
+            className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              effectiveRole === r
+                ? "bg-white text-indigo-950 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {ROLES[r]?.label || r}
+          </button>
+        ))}
+      </div>
+    ) : null;
 
   const renderRiskCard = (title = "重点关注新师") => (
     <div className="card-surface p-5 space-y-3">
@@ -259,7 +376,7 @@ export default function DashboardPage() {
       ) : (
         <div className="space-y-2.5">
           {riskTeachers.slice(0, 5).map((t) => {
-            const badges = getTeacherRiskBadges(t, user.role, showSensitive);
+            const badges = getTeacherRiskBadges(t, userRoles, showSensitive, pointsThreshold);
             return (
               <div
                 key={t.id}
@@ -306,6 +423,247 @@ export default function DashboardPage() {
     </div>
   );
 
+  const pendingTransfers = teachers.filter((t) => Boolean(t.pendingTransferProject));
+  const openTickets = supportTickets.filter((tk) => tk.status !== "已解决");
+
+  const handleSaveTicketReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTicket) return;
+    const res = await fetch("/api/support-tickets", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: activeTicket.id,
+        ...ticketReplyForm,
+      }),
+    });
+    if (res.ok) {
+      setActiveTicket(null);
+      reloadTickets();
+    }
+  };
+
+  const renderTicketModal = () => (
+    <ModalPortal open={Boolean(activeTicket)} onClose={() => setActiveTicket(null)}>
+      {activeTicket && (
+        <form onSubmit={handleSaveTicketReply} className="space-y-4">
+          <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+            <span>
+              处理适应期求助：{activeTicket.isAnonymous ? "匿名新教师" : activeTicket.teacher.name}（
+              {activeTicket.category}）
+            </span>
+            {activeTicket.isAnonymous && (
+              <span className="px-2 py-0.5 rounded-full bg-slate-800 text-white text-[10px]">
+                匿名保护
+              </span>
+            )}
+          </h2>
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+            <strong>新师原话：</strong>
+            {activeTicket.content}
+          </div>
+          <div className="text-xs">
+            <label className="block font-semibold text-slate-600 mb-1">跟进状态</label>
+            <select
+              value={ticketReplyForm.status}
+              onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
+              className="input-refined w-full px-3 py-2"
+            >
+              <option value="待跟进">待跟进</option>
+              <option value="跟进中">跟进中</option>
+              <option value="已解决">已解决</option>
+            </select>
+          </div>
+          <div className="text-xs">
+            <label className="block font-semibold text-slate-600 mb-1">回复新师（新师本人可见）</label>
+            <textarea
+              rows={2}
+              value={ticketReplyForm.replyToTeacher}
+              onChange={(e) =>
+                setTicketReplyForm({ ...ticketReplyForm, replyToTeacher: e.target.value })
+              }
+              placeholder="给出共情支持或已协调调整的明确反馈..."
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <div className="text-xs">
+            <label className="block font-semibold text-slate-600 mb-1">内部跟进记录（新师不可见）</label>
+            <textarea
+              rows={2}
+              value={ticketReplyForm.handlerNote}
+              onChange={(e) =>
+                setTicketReplyForm({ ...ticketReplyForm, handlerNote: e.target.value })
+              }
+              placeholder="记录协调过程与风险判断，仅 HR 与导师主管/管理者可见..."
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setActiveTicket(null)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+            >
+              保存并回复
+            </button>
+          </div>
+        </form>
+      )}
+    </ModalPortal>
+  );
+
+  const renderSupportTicketsCard = () =>
+    supportTickets.length > 0 && (
+      <div className="card-surface p-5 space-y-3 border-rose-200/80">
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+            <MessageCircleHeart className="w-4 h-4 text-rose-500" />
+            新师私密适应求助（待跟进）
+          </h2>
+          <span className="text-xs px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
+            {openTickets.length} / {supportTickets.length}
+          </span>
+        </div>
+        <div className="space-y-2 max-h-60 overflow-y-auto">
+          {supportTickets.slice(0, 6).map((tk) => (
+            <div
+              key={tk.id}
+              className="p-3 rounded-xl bg-rose-50/40 border border-rose-200/80 text-xs space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <strong className="text-slate-900">
+                    {tk.isAnonymous ? "匿名新教师" : tk.teacher.name}
+                  </strong>
+                  {tk.isAnonymous && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold">
+                      匿名保护
+                    </span>
+                  )}
+                  <span className="text-slate-500">
+                    {tk.teacher.project} · {tk.category}
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    tk.status === "已解决"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : tk.status === "跟进中"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-rose-100 text-rose-700"
+                  }`}
+                >
+                  {tk.status}
+                </span>
+              </div>
+              <div className="text-slate-700 line-clamp-2">{tk.content}</div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTicket(tk);
+                    setTicketReplyForm({
+                      status: tk.status === "待跟进" ? "跟进中" : tk.status,
+                      handlerNote: tk.handlerNote || "",
+                      replyToTeacher: tk.replyToTeacher || "",
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:border-rose-400 text-rose-700 font-semibold cursor-pointer"
+                >
+                  {tk.replyToTeacher ? "更新跟进" : "回复与跟进"}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+
+  const renderDynamicAlertsCard = () =>
+    pendingAlerts.length > 0 && (
+      <div className="card-surface p-5 space-y-3 border-amber-200/80">
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+            <BellRing className="w-4 h-4 text-amber-600" />
+            需协助与自动亮灯提醒
+          </h2>
+          <Link href="/mentors" className="text-xs text-amber-800 font-bold hover:underline">
+            {pendingAlerts.length} 条待协同 →
+          </Link>
+        </div>
+        <div className="space-y-2 max-h-52 overflow-y-auto">
+          {pendingAlerts.slice(0, 5).map((al) => (
+            <Link
+              key={al.id}
+              href={`/teachers/${al.teacher.id}?tab=mentor`}
+              className="block p-2.5 rounded-xl bg-amber-50/50 border border-amber-200 text-xs hover:bg-amber-100/50 transition-colors"
+            >
+              <div className="flex justify-between font-bold text-slate-900">
+                <span>
+                  {al.teacher.name} · {al.teacher.project}
+                </span>
+                <span className="text-slate-400 font-normal">{al.logDate}</span>
+              </div>
+              {(al.assistType || al.autoAlertReason) && (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {al.assistType && (
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
+                      需协助：{al.assistType}
+                    </span>
+                  )}
+                  {al.autoAlertReason && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                      自动亮灯：{al.autoAlertReason}
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="text-amber-950 mt-0.5 line-clamp-2">
+                {al.logType}（{al.authorName}）：{al.improvements || "需跨角色协助跟进"}
+              </div>
+            </Link>
+          ))}
+        </div>
+      </div>
+    );
+
+  const renderTransferConfirmCard = () =>
+    pendingTransfers.length > 0 && (
+      <div className="card-surface p-5 space-y-3 border-amber-200/80">
+        <div className="flex items-center justify-between">
+          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+            <ArrowRightLeft className="w-4 h-4 text-amber-600" />
+            待确认跨项目转岗接收
+          </h2>
+          <Link href="/final-exam" className="text-xs text-indigo-600 font-bold hover:underline">
+            前往确认 →
+          </Link>
+        </div>
+        <div className="space-y-2">
+          {pendingTransfers.map((t) => (
+            <Link
+              key={t.id}
+              href="/final-exam"
+              className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs hover:bg-amber-100/60"
+            >
+              <div className="font-bold text-slate-900">
+                {t.name}：{t.project} → {t.pendingTransferProject}
+              </div>
+              <div className="text-slate-600 mt-0.5">
+                发起人：{t.transferRequestedBy || "原项目主管"}
+              </div>
+            </Link>
+          ))}
+        </div>
+      </div>
+    );
+
   const renderIncompleteCard = (items: IncompleteTeacher[], defaultTab: string) =>
     items.length > 0 && (
       <div className="card-surface p-5 space-y-2.5">
@@ -338,9 +696,10 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 1. 机构管理者（executive）：经营总览台
   // ------------------------------------------------------------------
-  if (user.role === "executive") {
+  if (effectiveRole === "executive") {
     return (
       <PageWrapper className="space-y-6">
+        {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
             {user.name} · 机构经营总览台
@@ -495,9 +854,13 @@ export default function DashboardPage() {
               </div>
             )}
 
+            {renderSupportTicketsCard()}
+            {renderDynamicAlertsCard()}
+            {renderTransferConfirmCard()}
             {renderIncompleteCard(incompleteTeachers, "profile")}
           </div>
         </div>
+        {renderTicketModal()}
       </PageWrapper>
     );
   }
@@ -505,12 +868,15 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 2. 项目主管（project_supervisor）：本项目管理台
   // ------------------------------------------------------------------
-  if (user.role === "project_supervisor") {
+  if (effectiveRole === "project_supervisor") {
+    const projectLabel =
+      userProjects.length > 0 ? userProjects.join(" / ") : "本项目";
     return (
       <PageWrapper className="space-y-6">
+        {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · {user.project || "本项目"}主管工作台
+            {user.name} · {projectLabel}主管工作台
           </h1>
           <Link
             href="/final-exam"
@@ -639,7 +1005,9 @@ export default function DashboardPage() {
           </div>
 
           <div className="space-y-4">
-            {renderRiskCard(`${user.project || "本项目"}重点关注新师`)}
+            {renderDynamicAlertsCard()}
+            {renderTransferConfirmCard()}
+            {renderRiskCard(`${projectLabel}重点关注新师`)}
             {renderIncompleteCard(projectIncomplete, "mentor")}
           </div>
         </div>
@@ -650,9 +1018,10 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 3. 导师主管（mentor_supervisor）：导师调度台
   // ------------------------------------------------------------------
-  if (user.role === "mentor_supervisor") {
+  if (effectiveRole === "mentor_supervisor") {
     return (
       <PageWrapper className="space-y-6">
+        {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
             {user.name} · 导师调度工作台
@@ -771,34 +1140,40 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="card-surface p-6 space-y-3">
-            <h2 className="font-bold text-slate-900 text-sm">导师团队带教负载</h2>
-            <div className="space-y-3 text-xs">
-              {mentorsList.map((m) => (
-                <div key={m.id} className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="font-semibold text-slate-800">
-                      {m.name}（{m.project}）
-                    </span>
-                    <span className="text-slate-500">
-                      在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
-                    </span>
+          <div className="space-y-4">
+            {renderSupportTicketsCard()}
+            {renderDynamicAlertsCard()}
+            {renderTransferConfirmCard()}
+            <div className="card-surface p-6 space-y-3">
+              <h2 className="font-bold text-slate-900 text-sm">导师团队带教负载</h2>
+              <div className="space-y-3 text-xs">
+                {mentorsList.map((m) => (
+                  <div key={m.id} className="space-y-1">
+                    <div className="flex justify-between">
+                      <span className="font-semibold text-slate-800">
+                        {m.name}（{m.project}）
+                      </span>
+                      <span className="text-slate-500">
+                        在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          m.activeCount >= m.maxCapacity ? "bg-rose-500" : "bg-indigo-500"
+                        }`}
+                        style={{
+                          width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
+                        }}
+                      />
+                    </div>
                   </div>
-                  <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${
-                        m.activeCount >= m.maxCapacity ? "bg-rose-500" : "bg-indigo-500"
-                      }`}
-                      style={{
-                        width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
         </div>
+        {renderTicketModal()}
       </PageWrapper>
     );
   }
@@ -806,9 +1181,10 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 4. 师训运营（training_ops）：训练营运营台
   // ------------------------------------------------------------------
-  if (user.role === "training_ops") {
+  if (effectiveRole === "training_ops") {
     return (
       <PageWrapper className="space-y-6">
+        {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
             {user.name} · 师训运营工作台
@@ -967,9 +1343,10 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 5. 业务培训师（trainer）：授课打分台
   // ------------------------------------------------------------------
-  if (user.role === "trainer") {
+  if (effectiveRole === "trainer") {
     return (
       <PageWrapper className="space-y-6">
+        {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
             {user.name} · 培训师授课打分台
@@ -1122,6 +1499,7 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   return (
     <PageWrapper className="space-y-6">
+      {renderRoleViewSwitcher()}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
           {user.name} · 人力 HRBP 工作台
@@ -1247,6 +1625,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="space-y-4">
+          {renderSupportTicketsCard()}
           {renderRiskCard("重点关注新师（含追踪预警）")}
           <div className="card-surface p-5 space-y-2.5">
             <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
@@ -1273,6 +1652,7 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+      {renderTicketModal()}
     </PageWrapper>
   );
 }

@@ -2,16 +2,28 @@
 
 import React, { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
-import { Award, Shuffle, CheckCircle2, XCircle, Lock, Gavel, Download } from "lucide-react";
-import { PROJECTS, RubricLevel, evaluateFinalExamRule } from "@/lib/domain";
+import {
+  Award,
+  Shuffle,
+  CheckCircle2,
+  XCircle,
+  Lock,
+  Gavel,
+  Download,
+  ArrowUpDown,
+  EyeOff,
+  ArrowRightLeft,
+} from "lucide-react";
+import { DRAW_GROUPS, PROJECTS, RubricLevel, evaluateFinalExamRule } from "@/lib/domain";
 import { useAuth } from "@/components/AuthContext";
-import { PageWrapper } from "@/components/ui/MotionPrimitives";
+import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 
 interface CohortItem {
   id: string;
   name: string;
   drawLocked: boolean;
   drawLockedAt: string | null;
+  pointsThreshold?: number;
 }
 
 interface ExamTeacher {
@@ -21,9 +33,18 @@ interface ExamTeacher {
   classRole: string;
   stage: string;
   cohortId: string | null;
+  drawGroup?: string;
   drawOrder: number | null;
+  specialExamOverride?: boolean;
   finalDecisionStatus: string;
   finalDecisionBy: string;
+  pendingTransferProject?: string | null;
+  transferRequestedBy?: string | null;
+  transferRequestNote?: string | null;
+  blindReviewLocked?: boolean;
+  priorBackground?: string;
+  commStyleSummary?: string;
+  assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
   preService?: { totalPoints: number } | null;
   finalExams: Array<{
     id: string;
@@ -48,8 +69,14 @@ export default function FinalExamPage() {
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [projects, setProjects] = useState<string[]>([...PROJECTS]);
   const [cohortId, setCohortId] = useState("");
+  const [groupFilter, setGroupFilter] = useState("全部组别");
   const [teachers, setTeachers] = useState<ExamTeacher[]>([]);
+  const [transferQueue, setTransferQueue] = useState<ExamTeacher[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const [adjustTarget, setAdjustTarget] = useState<ExamTeacher | null>(null);
+  const [adjustOrder, setAdjustOrder] = useState(1);
+  const [adjustGroup, setAdjustGroup] = useState("双语故事+宝贝素养");
+  const [adjustReason, setAdjustReason] = useState("");
   const [form, setForm] = useState({
     examRole: "主班",
     teachingContent: "合格" as RubricLevel,
@@ -81,12 +108,27 @@ export default function FinalExamPage() {
       if (Array.isArray(cRes.projects) && cRes.projects.length > 0) {
         setProjects(cRes.projects);
       }
+      const activeCid = cid || cList[0]?.id || "";
       if (!cid && cList[0]) {
         setCohortId(cList[0].id);
       }
-      const list = ((tRes.teachers || []) as ExamTeacher[])
-        .filter((t) => (t.preService?.totalPoints ?? 0) >= 50)
-        .sort((a, b) => (a.drawOrder ?? 999) - (b.drawOrder ?? 999));
+      const matchedCohort = cList.find((c) => c.id === activeCid);
+      const threshold =
+        matchedCohort?.pointsThreshold ?? cRes.config?.pointsThreshold ?? 50;
+      const allTeachers = (tRes.teachers || []) as ExamTeacher[];
+      setTransferQueue(allTeachers.filter((t) => Boolean(t.pendingTransferProject)));
+      const list = allTeachers
+        .filter(
+          (t) =>
+            ((t.preService?.totalPoints ?? 0) >= threshold || t.specialExamOverride) &&
+            t.stage !== "待入营"
+        )
+        .sort((a, b) => {
+          const ga = a.drawGroup || "";
+          const gb = b.drawGroup || "";
+          if (ga !== gb) return ga.localeCompare(gb);
+          return (a.drawOrder ?? 999) - (b.drawOrder ?? 999);
+        });
       setTeachers(list);
       if ((!selectedId || !list.some((t) => t.id === selectedId)) && list[0]) {
         setSelectedId(list[0].id);
@@ -101,6 +143,62 @@ export default function FinalExamPage() {
 
   const currentCohort = cohorts.find((c) => c.id === cohortId);
   const selectedTeacher = teachers.find((t) => t.id === selectedId);
+
+  useEffect(() => {
+    if (!selectedTeacher || !user) return;
+    const mine = selectedTeacher.finalExams.find((ex) => ex.judgeName === user.name);
+    if (mine) {
+      setForm({
+        examRole: mine.examRole || "主班",
+        teachingContent: (mine.teachingContent as RubricLevel) || "合格",
+        teachingForm: (mine.teachingForm as RubricLevel) || "合格",
+        teachingState: (mine.teachingState as RubricLevel) || "合格",
+        grade: mine.grade || "B+",
+        result: mine.result || "通过",
+        transferProject: mine.transferProject || selectedTeacher.project || "宝贝素养",
+        overrideReason: mine.overrideReason || "",
+        strengths: mine.strengths || "",
+        improvements: mine.improvements || "",
+      });
+    } else {
+      setForm({
+        examRole: "主班",
+        teachingContent: "合格",
+        teachingForm: "合格",
+        teachingState: "合格",
+        grade: "B+",
+        result: "通过",
+        transferProject: selectedTeacher.project || "宝贝素养",
+        overrideReason: "",
+        strengths: "",
+        improvements: "",
+      });
+    }
+  }, [selectedId, selectedTeacher, user]);
+
+  const drawGroups = Array.from(
+    new Set([
+      ...DRAW_GROUPS,
+      ...teachers.map((t) => t.drawGroup).filter((g): g is string => Boolean(g)),
+    ])
+  );
+  const visibleTeachers =
+    groupFilter === "全部组别"
+      ? teachers
+      : teachers.filter((t) => (t.drawGroup || "默认组") === groupFilter);
+  const groupedSections = Array.from(
+    visibleTeachers.reduce((acc, t) => {
+      const g = t.drawGroup || "默认组";
+      if (!acc.has(g)) acc.set(g, []);
+      acc.get(g)!.push(t);
+      return acc;
+    }, new Map<string, ExamTeacher[]>())
+  );
+
+  const isSelectedFinalized = Boolean(
+    selectedTeacher && !["待定", "待目标项目确认接收"].includes(selectedTeacher.finalDecisionStatus)
+  );
+  const myExistingExam = selectedTeacher?.finalExams.find((ex) => ex.judgeName === user?.name);
   const ruleCheck = evaluateFinalExamRule(
     form.teachingContent,
     form.teachingForm,
@@ -108,6 +206,8 @@ export default function FinalExamPage() {
   );
   const needsOverride = !ruleCheck.passed && form.result !== "不通过";
   const canFinalize = can("approve_probation");
+  const canDraw = can("draw_final_exam");
+  const canJudge = can("judge_final_exam");
 
   const handleDrawAndLock = async () => {
     if (!cohortId) return;
@@ -116,14 +216,60 @@ export default function FinalExamPage() {
     const res = await fetch("/api/final-exam", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cohortId }),
+      body: JSON.stringify({
+        cohortId,
+        drawGroup: groupFilter !== "全部组别" ? groupFilter : undefined,
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
       setError(data.error || "抽签失败");
       return;
     }
-    setMessage(`已完成本期 ${data.count} 人终试抽签并锁定顺位（${data.lockedAt}）`);
+    setMessage(`已完成${groupFilter !== "全部组别" ? `「${groupFilter}」` : "本期"} ${data.count} 人分组抽签并锁定顺位（${data.lockedAt}）`);
+    load(cohortId);
+  };
+
+  const handleAdjustOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget) return;
+    setError("");
+    const res = await fetch("/api/final-exam", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "adjust_order",
+        teacherId: adjustTarget.id,
+        drawOrder: adjustOrder,
+        drawGroup: adjustGroup,
+        reason: adjustReason,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error || "微调失败");
+      return;
+    }
+    setMessage(`已留痕微调「${adjustTarget.name}」的组别与签号`);
+    setAdjustTarget(null);
+    setAdjustReason("");
+    load(cohortId);
+  };
+
+  const handleTransferDecision = async (teacherId: string, action: "accept_transfer" | "reject_transfer") => {
+    setError("");
+    setMessage("");
+    const res = await fetch("/api/final-exam", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, teacherId }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error || "处理失败");
+      return;
+    }
+    setMessage(action === "accept_transfer" ? "已接收跨项目转岗并纳入待入职池" : "已退回跨项目转岗申请");
     load(cohortId);
   };
 
@@ -167,7 +313,9 @@ export default function FinalExamPage() {
       return;
     }
     setMessage(
-      `已确认 ${selectedTeacher?.name} 终试综合结论：${decisionForm.decision}（通过者已进入待分配导师池）`
+      decisionForm.decision === "跨项目转岗"
+        ? `已发起「${selectedTeacher?.name}」跨项目转岗至【${decisionForm.finalProject}】的接收确认请求`
+        : `已确认 ${selectedTeacher?.name} 终试综合结论：${decisionForm.decision}`
     );
     load(cohortId);
   };
@@ -195,6 +343,16 @@ export default function FinalExamPage() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "终试评委汇总表");
     XLSX.writeFile(wb, `${currentCohort?.name || "终试"}_评委打分汇总表.xlsx`);
+    fetch("/api/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "export_final_exam",
+        targetId: currentCohort?.id || "",
+        targetName: currentCohort?.name || "全部期次",
+        detail: `导出终试评委汇总表（${exportRows.length} 人）`,
+      }),
+    }).catch(() => {});
   };
 
   return (
@@ -212,6 +370,18 @@ export default function FinalExamPage() {
             {cohorts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name} {c.drawLocked ? "(已抽签锁定)" : "(未抽签)"}
+              </option>
+            ))}
+          </select>
+          <select
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="input-refined px-3 py-1.5 text-xs font-semibold"
+          >
+            <option value="全部组别">全部考核组别</option>
+            {drawGroups.map((g) => (
+              <option key={g} value={g}>
+                {g}
               </option>
             ))}
           </select>
@@ -234,8 +404,7 @@ export default function FinalExamPage() {
               抽签已锁定（{currentCohort.drawLockedAt || "已完成"}）
             </div>
           ) : (
-            user &&
-            ["training_ops", "executive"].includes(user.role) && (
+            canDraw && (
               <button
                 onClick={handleDrawAndLock}
                 className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
@@ -258,46 +427,201 @@ export default function FinalExamPage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left: Queue */}
-        <div className="card-surface p-5 space-y-2.5">
-          <div className="flex items-center justify-between px-1 pb-1">
-            <span className="text-xs font-bold text-slate-500">本期终试队列</span>
-            <span className="text-xs font-bold text-indigo-600">{teachers.length} 人</span>
+      {transferQueue.length > 0 && (
+        <div className="card-surface p-4 border-amber-200 bg-amber-50/40 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+            <ArrowRightLeft className="w-4 h-4 text-amber-600" />
+            跨项目转岗待接收确认（{transferQueue.length} 名候选人）
           </div>
-          {teachers.map((t, idx) => {
-            const active = t.id === selectedId;
-            return (
-              <button
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {transferQueue.map((t) => (
+              <div
                 key={t.id}
-                onClick={() => setSelectedId(t.id)}
-                className={`w-full text-left p-3.5 rounded-xl border transition-colors flex items-center justify-between cursor-pointer ${
-                  active
-                    ? "bg-indigo-50 border-indigo-300"
-                    : "bg-white border-slate-200/70 hover:bg-slate-50"
-                }`}
+                className="p-3.5 rounded-xl bg-white border border-amber-200 space-y-2.5 text-xs"
               >
-                <div className="flex items-center gap-3">
-                  <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center">
-                    #{t.drawOrder ?? idx + 1}
-                  </span>
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="text-sm font-bold text-slate-900">{t.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {t.project} · {t.finalDecisionStatus}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong className="text-slate-900 text-sm">{t.name}</strong>
+                      <span className="text-slate-500">
+                        {t.project} → <strong className="text-indigo-700">{t.pendingTransferProject}</strong>
+                      </span>
+                      {can("view_sensitive_gpi") && t.assessment && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[10px] font-bold">
+                          GPI抗压 {t.assessment.gpiStressScore}分 · 风险{t.assessment.gpiRiskLevel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      发起人：{t.transferRequestedBy || "原项目主管"}
+                      {t.transferRequestNote ? ` · ${t.transferRequestNote}` : ""}
                     </div>
                   </div>
+                  {canFinalize && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleTransferDecision(t.id, "accept_transfer")}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                      >
+                        接受转入
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTransferDecision(t.id, "reject_transfer")}
+                        className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
+                      >
+                        退回原项目
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
-                  {t.finalExams.length} 评委
-                </span>
+
+                {t.finalExams.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 space-y-1 text-[11px]">
+                    <div className="font-semibold text-slate-700">终试评委三维评分汇总：</div>
+                    {t.finalExams.map((ex) => (
+                      <div key={ex.id} className="text-slate-600">
+                        <strong className="text-slate-800">{ex.judgeName}</strong>：内容 {ex.teachingContent} / 形式{" "}
+                        {ex.teachingForm} / 状态 {ex.teachingState} · <strong>{ex.grade}</strong>
+                        {ex.strengths ? `（亮点：${ex.strengths}）` : ""}
+                        {ex.improvements ? `（建议：${ex.improvements}）` : ""}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {(t.priorBackground || t.commStyleSummary) && (
+                  <div className="space-y-1 text-[11px] bg-amber-50/70 p-2 rounded-lg border border-amber-100">
+                    {t.priorBackground && (
+                      <div className="text-slate-700">
+                        <strong>过往背景：</strong>
+                        {t.priorBackground}
+                      </div>
+                    )}
+                    {t.commStyleSummary && (
+                      <div className="text-indigo-900">
+                        <strong>沟通风格摘要：</strong>
+                        {t.commStyleSummary}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 手机端 H5 横向抽签候选人快选栏 */}
+      {visibleTeachers.length > 0 && (
+        <div className="lg:hidden -mx-1 px-1 flex gap-2 overflow-x-auto pb-2 snap-x">
+          {visibleTeachers.map((t, idx) => {
+            const active = t.id === selectedId;
+            const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.judgeName === user.name));
+            return (
+              <button
+                key={`mob-${t.id}`}
+                type="button"
+                onClick={() => setSelectedId(t.id)}
+                className={`snap-start shrink-0 px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  active
+                    ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                    : "bg-white text-slate-700 border-slate-200"
+                }`}
+              >
+                <span className="opacity-75">#{t.drawOrder ?? idx + 1}</span>
+                <span>{t.name}</span>
+                {scoredByMe && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${active ? "bg-emerald-300" : "bg-emerald-500"}`}
+                    title="本人已打分"
+                  />
+                )}
               </button>
             );
           })}
         </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Left: Grouped Queue */}
+        <div className="card-surface p-5 space-y-4">
+          <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-100">
+            <span className="text-xs font-bold text-slate-500">分组终试队列</span>
+            <span className="text-xs font-bold text-indigo-600">{visibleTeachers.length} 人</span>
+          </div>
+          {groupedSections.length === 0 ? (
+            <div className="py-6 text-center text-xs text-slate-400">当前筛选下暂无进入终试队列的候选人</div>
+          ) : (
+            groupedSections.map(([grp, list]) => (
+              <div key={grp} className="space-y-2">
+                <div className="text-[11px] font-bold text-slate-500 px-1 flex justify-between">
+                  <span>{grp}</span>
+                  <span>{list.length} 人</span>
+                </div>
+                {list.map((t, idx) => {
+                  const active = t.id === selectedId;
+                  return (
+                    <div
+                      key={t.id}
+                      onClick={() => setSelectedId(t.id)}
+                      className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                        active
+                          ? "bg-indigo-50 border-indigo-300"
+                          : "bg-white border-slate-200/70 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                          #{t.drawOrder ?? idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                            <span className="truncate">{t.name}</span>
+                            {t.specialExamOverride && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 shrink-0">
+                                破格
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {t.project} · {t.finalDecisionStatus}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {canDraw && (
+                          <button
+                            type="button"
+                            title="微调签号/组别"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAdjustTarget(t);
+                              setAdjustOrder(t.drawOrder ?? idx + 1);
+                              setAdjustGroup(t.drawGroup || DRAW_GROUPS[0]);
+                              setAdjustReason("");
+                            }}
+                            className="p-1 rounded hover:bg-slate-200 text-slate-500 cursor-pointer"
+                          >
+                            <ArrowUpDown className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
+                          {t.finalExams.length} 评委
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
 
         {/* Right: Judge Form + Multi-Judge Summary & Final Decision */}
         <div className="lg:col-span-2 space-y-5">
+          {canJudge && (
           <form onSubmit={handleSubmitJudge} className="card-surface p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
@@ -317,10 +641,10 @@ export default function FinalExamPage() {
               ].map((dim) => (
                 <div
                   key={dim.key}
-                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between"
+                  className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                 >
                   <span className="text-sm font-bold text-slate-800">{dim.title}</span>
-                  <div className="flex gap-1.5">
+                  <div className="flex gap-1.5 w-full sm:w-auto">
                     {LEVELS.map((lv) => {
                       const active = form[dim.key as keyof typeof form] === lv;
                       return (
@@ -328,7 +652,7 @@ export default function FinalExamPage() {
                           key={lv}
                           type="button"
                           onClick={() => setForm({ ...form, [dim.key]: lv })}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                          className={`flex-1 sm:flex-none px-3 py-2.5 sm:py-1 rounded-lg text-xs font-bold border cursor-pointer ${
                             active
                               ? lv === "优秀"
                                 ? "bg-emerald-600 text-white border-emerald-600"
@@ -437,15 +761,24 @@ export default function FinalExamPage() {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="sticky bottom-3 z-20 md:static bg-white/95 md:bg-transparent backdrop-blur-xs p-2.5 md:p-0 rounded-xl border border-slate-200 md:border-none flex flex-wrap items-center justify-between gap-2 shadow-lg md:shadow-none">
+              <span className="text-[11px] text-slate-500">
+                {isSelectedFinalized
+                  ? "当前候选人已完成终审拍板，评委打分已自动锁定"
+                  : myExistingExam
+                    ? "您已提交过评分，拍板前可随时修改后重新提交"
+                    : "每位评委独立打分，互不锚定"}
+              </span>
               <button
                 type="submit"
-                className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                disabled={isSelectedFinalized}
+                className="btn-primary-glow w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                提交本人评分
+                {myExistingExam ? "更新本人评分" : "提交本人评分"}
               </button>
             </div>
           </form>
+          )}
 
           {/* Multi-Judge Summary + Supervisor Final Decision */}
           {selectedTeacher && (
@@ -455,23 +788,32 @@ export default function FinalExamPage() {
                 已收评委评分汇总（{selectedTeacher.finalExams.length} 位）与综合拍板
               </h3>
 
-              {selectedTeacher.finalExams.length > 0 && (
-                <div className="space-y-2">
-                  {selectedTeacher.finalExams.map((ex) => (
-                    <div
-                      key={ex.id}
-                      className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-wrap justify-between gap-2"
-                    >
-                      <div>
-                        <strong>{ex.judgeName}</strong>：{ex.teachingContent} / {ex.teachingForm} / {ex.teachingState} · 等级 <strong>{ex.grade}</strong> · 建议 <strong>{ex.result}</strong>
-                        {ex.overrideReason && (
-                          <span className="text-rose-700 ml-2">（特批：{ex.overrideReason}）</span>
-                        )}
-                      </div>
-                      <div className="text-slate-500">{ex.improvements || ex.strengths}</div>
-                    </div>
-                  ))}
+              {selectedTeacher.blindReviewLocked ? (
+                <div className="p-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs flex items-center gap-2">
+                  <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                  <span>
+                    盲评保护中：当前已收集其他评委评分，在您提交本人独立打分之前，暂隐匿他人评价与结论以避免评分锚定。
+                  </span>
                 </div>
+              ) : (
+                selectedTeacher.finalExams.length > 0 && (
+                  <div className="space-y-2">
+                    {selectedTeacher.finalExams.map((ex) => (
+                      <div
+                        key={ex.id}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-wrap justify-between gap-2"
+                      >
+                        <div>
+                          <strong>{ex.judgeName}</strong>：{ex.teachingContent} / {ex.teachingForm} / {ex.teachingState} · 等级 <strong>{ex.grade}</strong> · 建议 <strong>{ex.result}</strong>
+                          {ex.overrideReason && (
+                            <span className="text-rose-700 ml-2">（特批：{ex.overrideReason}）</span>
+                          )}
+                        </div>
+                        <div className="text-slate-500">{ex.improvements || ex.strengths}</div>
+                      </div>
+                    ))}
+                  </div>
+                )
               )}
 
               {canFinalize && (
@@ -534,6 +876,69 @@ export default function FinalExamPage() {
           )}
         </div>
       </div>
+
+      {/* Adjust Order Modal */}
+      <ModalPortal open={Boolean(adjustTarget)} onClose={() => setAdjustTarget(null)}>
+        {adjustTarget && (
+          <form onSubmit={handleAdjustOrder} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              微调签号与分组：{adjustTarget.name}
+            </h2>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">考核组别</label>
+                <select
+                  value={adjustGroup}
+                  onChange={(e) => setAdjustGroup(e.target.value)}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  {DRAW_GROUPS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">出场签号</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={adjustOrder}
+                  onChange={(e) => setAdjustOrder(Number(e.target.value))}
+                  className="input-refined w-full px-3 py-2 font-bold"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">调整原因 *</label>
+              <input
+                required
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="如：候选人路途延误 / 跨组冲突微调（将记入操作审计）"
+                className="input-refined w-full px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAdjustTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                确认调整并留痕
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalPortal>
     </PageWrapper>
   );
 }

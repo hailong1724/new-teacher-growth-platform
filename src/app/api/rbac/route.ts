@@ -16,6 +16,9 @@ export async function GET() {
     if (!user) {
       return NextResponse.json({ error: "请先登录" }, { status: 401 });
     }
+    if (!userHasPermission(user, "manage_rbac")) {
+      return NextResponse.json({ error: "仅系统管理员可查看角色权限矩阵" }, { status: 403 });
+    }
     const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
     const rolePermissions = parseRolePermissions(config?.rolePermissionsJson);
 
@@ -24,7 +27,7 @@ export async function GET() {
       rolePermissions,
       lockedOn: LOCKED_ON,
       lockedOff: LOCKED_OFF,
-      canEdit: userHasPermission(user, "manage_rbac"),
+      canEdit: true,
     });
   } catch (err) {
     console.error("GET /api/rbac error:", err);
@@ -35,7 +38,7 @@ export async function GET() {
 export async function PATCH(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!userHasPermission(user, "manage_rbac")) {
+    if (!user || !userHasPermission(user, "manage_rbac")) {
       return NextResponse.json({ error: "仅系统管理员可修改角色权限矩阵" }, { status: 403 });
     }
 
@@ -54,8 +57,8 @@ export async function PATCH(req: NextRequest) {
 
     await prisma.configAuditLog.create({
       data: {
-        operatorName: user!.name,
-        operatorRole: ROLES[user!.role]?.shortLabel || user!.role,
+        operatorName: user.name,
+        operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
         summary: body.reset
           ? "将全部角色权限矩阵恢复为系统默认设置"
           : "更新了角色与权限矩阵（RBAC）",

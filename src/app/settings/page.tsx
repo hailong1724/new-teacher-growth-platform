@@ -13,7 +13,8 @@ export default function SettingsIndexPage() {
   const canUsers = can("manage_users");
   const canConfig = can("manage_config");
   const canImport = can("import_data");
-  const hasAnyAccess = canRbac || canUsers || canConfig || canImport;
+  const canAudit = can("view_audit_logs");
+  const hasAnyAccess = canRbac || canUsers || canConfig || canImport || canAudit;
 
   useEffect(() => {
     if (loading || !user || !hasAnyAccess) return;
@@ -25,8 +26,10 @@ export default function SettingsIndexPage() {
       router.replace("/settings/rules");
     } else if (canImport) {
       router.replace("/settings/import");
+    } else if (canAudit) {
+      router.replace("/settings/audit");
     }
-  }, [loading, user, hasAnyAccess, canRbac, canUsers, canConfig, canImport, router]);
+  }, [loading, user, hasAnyAccess, canRbac, canUsers, canConfig, canImport, canAudit, router]);
 
   if (loading) {
     return (

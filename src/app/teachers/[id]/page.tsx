@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -13,7 +13,10 @@ import {
   FileText,
   HeartHandshake,
   Lock,
+  RotateCcw,
   Sparkles,
+  Trash2,
+  Unlock,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -26,8 +29,23 @@ import {
   PolarRadiusAxis,
   ResponsiveContainer,
   Tooltip,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
 } from "recharts";
-import { getTeacherRiskBadges } from "@/lib/domain";
+import {
+  CAMPUSES,
+  DRAW_GROUPS,
+  LEAVE_REASON_TAXONOMY,
+  PROJECTS,
+  calcRecommendedBusinessScore,
+  getTeacherRiskBadges,
+} from "@/lib/domain";
+
+const SCHOOL_TAGS = ["985", "211", "双一流", "海外高校", "普通一本", "普通二本", "专科"];
+const CLASS_ROLES = ["主班", "配班", "待定"];
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ScoreRing, ModalPortal } from "@/components/ui/MotionPrimitives";
 
@@ -37,7 +55,11 @@ interface FullTeacher {
   name: string;
   gender: string;
   age: number;
+  phone?: string;
+  email?: string;
   hometown: string;
+  residenceArea?: string;
+  targetCampus?: string;
   university: string;
   schoolTag: string;
   education: string;
@@ -49,27 +71,38 @@ interface FullTeacher {
   channel: string;
   expectedSalary: string;
   hasCivilServicePlan: boolean;
+  priorBackground?: string;
+  commStyleSummary?: string;
   stage: string;
+  campStatus?: string;
   project: string;
   classRole: string;
   contractType: string;
+  drawGroup?: string;
   mentorName: string;
   trainerName: string;
   supervisorName: string;
   onboardDate: string | null;
   onboardWeeks: number;
   isExcellent: boolean;
+  specialExamOverride?: boolean;
+  specialExamOverrideReason?: string | null;
+  pendingTransferProject?: string | null;
+  transferRequestedBy?: string | null;
+  cohort?: { id?: string; name?: string; pointsThreshold?: number } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
   assessment?: {
     firstInterviewer: string;
     firstInterviewDate: string;
     firstInterviewNotes: string;
     interviewPdfName: string;
+    interviewPdfKey?: string;
     secondInterviewer: string;
     secondContent: string;
     secondForm: string;
     secondState: string;
     gpiPdfName: string;
+    gpiPdfKey?: string;
     gpiRecommendation: string;
     gpiRiskLevel: string;
     gpiBaseScore: number;
@@ -120,8 +153,17 @@ interface FullTeacher {
     score: number | null;
     strengths: string;
     improvements: string;
+    prevIssueImproved?: string;
     scenarioSimulated: boolean;
+    assistType?: string;
+    autoAlertReason?: string;
     isAlert: boolean;
+    alertStatus?: string;
+    alertActionNote?: string;
+    alertResolvedBy?: string;
+    alertResolvedAt?: string | null;
+    mentorReply?: string;
+    mentorReplyAt?: string | null;
     authorName: string;
     logDate: string;
   }>;
@@ -135,6 +177,9 @@ interface FullTeacher {
     trialConversionRate: number;
     renewalRate: number;
     refundRate: number;
+    teachingComplaints?: number;
+    serviceComplaints?: number;
+    complaintSummary?: string;
     parentFeedback: string;
   }>;
   probationReview?: {
@@ -148,9 +193,21 @@ interface FullTeacher {
     mentorSubmittedAt: string | null;
     supervisorDecision: string;
     supervisorComment: string;
+    extendDays?: number | null;
+    extendUntil?: string | null;
+    round?: number;
+    reviewHistoryJson?: string;
     approvedBy: string;
     approvedAt: string | null;
     isExcellent: boolean;
+  } | null;
+  churnRecord?: {
+    leaveDate: string;
+    leaveCategory: string;
+    leaveReasonPrimary: string;
+    leaveReasonSecondary: string;
+    rawReason: string;
+    notes: string;
   } | null;
 }
 
@@ -236,12 +293,19 @@ const TABS = [
 
 export default function TeacherDossierPage() {
   const params = useParams();
+  const router = useRouter();
   const id = String(params.id);
-  const { user, can } = useAuth();
+  const { user, can, hasRole } = useAuth();
   const [teacher, setTeacher] = useState<FullTeacher | null>(null);
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("profile");
   const tabInitRef = useRef(false);
-  const [config, setConfig] = useState({ mentorWeight: 60, businessWeight: 20, dailyWeight: 20 });
+  const [config, setConfig] = useState({
+    mentorWeight: 60,
+    businessWeight: 20,
+    dailyWeight: 20,
+    pointsThreshold: 50,
+  });
+  const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
 
   // Two-step probation state
   const [mentorForm, setMentorForm] = useState({
@@ -254,31 +318,69 @@ export default function TeacherDossierPage() {
     dailyScore: 88,
     supervisorDecision: "同意转正",
     supervisorComment: "",
+    extendDays: 30,
     isExcellent: false,
   });
 
-  // HR Onboard & Churn modals
+  // HR Onboard, Churn & Edit Profile modals
   const [showOnboard, setShowOnboard] = useState(false);
   const [onboardForm, setOnboardForm] = useState({
     onboardDate: new Date().toISOString().slice(0, 10),
     contractType: "正式",
   });
   const [showChurn, setShowChurn] = useState(false);
+  const primaryReasonKeys = Object.keys(LEAVE_REASON_TAXONOMY);
   const [churnForm, setChurnForm] = useState({
     leaveDate: new Date().toISOString().slice(0, 10),
     leaveCategory: "主动离职",
+    leaveReasonPrimary: primaryReasonKeys[0],
+    leaveReasonSecondary: LEAVE_REASON_TAXONOMY[primaryReasonKeys[0]][0],
     rawReason: "",
     notes: "",
   });
+  const [showEditProfile, setShowEditProfile] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    name: "",
+    gender: "女",
+    age: 23,
+    phone: "",
+    email: "",
+    hometown: "",
+    residenceArea: "",
+    targetCampus: "",
+    university: "",
+    schoolTag: "普通一本",
+    education: "本科",
+    major: "",
+    majorCategory: "汉语言/人文",
+    graduationYear: 2026,
+    certStatus: "已拿证",
+    channel: "BOSS直聘",
+    expectedSalary: "8-10K",
+    hasCivilServicePlan: false,
+    project: "双语故事",
+    classRole: "主讲",
+    contractType: "正式",
+    drawGroup: "双语故事+宝贝素养",
+    priorBackground: "",
+    commStyleSummary: "",
+  });
+  const [resolvingAlertId, setResolvingAlertId] = useState<string | null>(null);
+  const [alertNote, setAlertNote] = useState("");
+  const [gpiParseNotice, setGpiParseNotice] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
   // 补录 GPI 与在线录入月度转化数据弹窗
   const [showAssessModal, setShowAssessModal] = useState(false);
   const [assessSubTab, setAssessSubTab] = useState<"core" | "risk" | "competency" | "values">("core");
+  const [uploadingPdf, setUploadingPdf] = useState<"gpi" | "interview" | null>(null);
+  const [assessErr, setAssessErr] = useState("");
   const [assessForm, setAssessForm] = useState({
     gpiPdfName: "",
+    gpiPdfKey: "",
     interviewPdfName: "",
+    interviewPdfKey: "",
     firstInterviewNotes: "",
     gpiRecommendation: "比较推荐",
     gpiRiskLevel: "低",
@@ -308,6 +410,9 @@ export default function TeacherDossierPage() {
     trialConversionRate: 45,
     renewalRate: 80,
     refundRate: 2,
+    teachingComplaints: 0,
+    serviceComplaints: 0,
+    complaintSummary: "",
     parentFeedback: "",
   });
 
@@ -323,10 +428,15 @@ export default function TeacherDossierPage() {
       const t = tRes.teacher as FullTeacher;
       setTeacher(t);
       if (cRes.config) setConfig(cRes.config);
+      if (Array.isArray(cRes.campuses) && cRes.campuses.length > 0) {
+        setCampuses(cRes.campuses);
+      }
       if (t?.assessment) {
         setAssessForm({
           gpiPdfName: t.assessment.gpiPdfName,
+          gpiPdfKey: t.assessment.gpiPdfKey || "",
           interviewPdfName: t.assessment.interviewPdfName,
+          interviewPdfKey: t.assessment.interviewPdfKey || "",
           firstInterviewNotes: t.assessment.firstInterviewNotes,
           gpiRecommendation: t.assessment.gpiRecommendation,
           gpiRiskLevel: t.assessment.gpiRiskLevel,
@@ -342,7 +452,9 @@ export default function TeacherDossierPage() {
       } else {
         setAssessForm({
           gpiPdfName: "",
+          gpiPdfKey: "",
           interviewPdfName: "",
+          interviewPdfKey: "",
           firstInterviewNotes: "",
           gpiRecommendation: "比较推荐",
           gpiRiskLevel: "低",
@@ -367,7 +479,38 @@ export default function TeacherDossierPage() {
           trialConversionRate: m.trialConversionRate,
           renewalRate: m.renewalRate,
           refundRate: m.refundRate,
+          teachingComplaints: m.teachingComplaints ?? 0,
+          serviceComplaints: m.serviceComplaints ?? 0,
+          complaintSummary: m.complaintSummary || "",
           parentFeedback: m.parentFeedback,
+        });
+      }
+      if (t) {
+        setProfileForm({
+          name: t.name || "",
+          gender: t.gender || "女",
+          age: t.age || 23,
+          phone: t.phone || "",
+          email: t.email || "",
+          hometown: t.hometown || "",
+          residenceArea: t.residenceArea || "",
+          targetCampus: t.targetCampus || "",
+          university: t.university || "",
+          schoolTag: t.schoolTag || "普通一本",
+          education: t.education || "本科",
+          major: t.major || "",
+          majorCategory: t.majorCategory || "汉语言/人文",
+          graduationYear: t.graduationYear || 2026,
+          certStatus: t.certStatus || "已拿证",
+          channel: t.channel || "BOSS直聘",
+          expectedSalary: t.expectedSalary || "8-10K",
+          hasCivilServicePlan: Boolean(t.hasCivilServicePlan),
+          project: t.project || "双语故事",
+          classRole: t.classRole || "主讲",
+          contractType: t.contractType || "正式",
+          drawGroup: t.drawGroup || "双语故事+宝贝素养",
+          priorBackground: t.priorBackground || "",
+          commStyleSummary: t.commStyleSummary || "",
         });
       }
       if (t?.probationReview) {
@@ -384,6 +527,7 @@ export default function TeacherDossierPage() {
               ? "同意转正"
               : t.probationReview.supervisorDecision,
           supervisorComment: t.probationReview.supervisorComment,
+          extendDays: t.probationReview.extendDays || 30,
           isExcellent: t.probationReview.isExcellent,
         });
       }
@@ -403,18 +547,18 @@ export default function TeacherDossierPage() {
       setTab(urlTab);
       return;
     }
-    if (user.role === "training_ops" || user.role === "trainer") {
+    if (hasRole("training_ops", "trainer")) {
       setTab("preservice");
-    } else if (user.role === "mentor") {
+    } else if (hasRole("mentor")) {
       setTab("mentor");
-    } else if (user.role === "project_supervisor") {
+    } else if (hasRole("project_supervisor")) {
       setTab(teacher.probationReview?.status === "待主管审批" ? "probation" : "mentor");
     } else {
       setTab("profile");
     }
-  }, [teacher, user]);
+  }, [teacher, user, hasRole]);
 
-  if (err) {
+  if (err && !teacher) {
     return (
       <div className="card-surface p-8 text-center space-y-3">
         <div className="text-rose-600 font-bold">{err}</div>
@@ -430,11 +574,12 @@ export default function TeacherDossierPage() {
   }
 
   const showSensitive = can("view_sensitive_gpi");
-  const risks = getTeacherRiskBadges(teacher, user.role, showSensitive);
+  const threshold = teacher.cohort?.pointsThreshold ?? config.pointsThreshold ?? 50;
+  const risks = getTeacherRiskBadges(teacher, user.roles, showSensitive, threshold);
   const latestMetrics = teacher.teachingMetrics[0];
   const probStatus = teacher.probationReview?.status || "草稿";
   const isLocked = probStatus === "已锁定";
-  const canMentorSubmit = ["mentor", "executive"].includes(user.role) && !isLocked;
+  const canMentorSubmit = can("submit_probation") && !isLocked;
   const canSupervisorApprove = can("approve_probation") && probStatus === "待主管审批";
 
   const radarData =
@@ -488,8 +633,106 @@ export default function TeacherDossierPage() {
       setErr(data.error || "审批失败");
       return;
     }
-    setMsg("转正终审已完成并锁定");
+    setMsg(
+      supForm.supervisorDecision === "延期"
+        ? `已设为延期观察 ${supForm.extendDays} 天，导师可继续跟进提交下一轮评估`
+        : "转正终审已完成并锁定"
+    );
     load();
+  };
+
+  const handleSupervisorReturn = async () => {
+    const comment = supForm.supervisorComment.trim();
+    if (!comment) {
+      setErr("退回导师重评时请先在审批意见栏填写具体退回说明");
+      return;
+    }
+    setMsg("");
+    setErr("");
+    const res = await fetch("/api/probation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        teacherId: teacher.id,
+        step: "supervisor_return",
+        supervisorComment: comment,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "退回失败");
+      return;
+    }
+    setMsg("已退回带教导师补充重评");
+    load();
+  };
+
+  const handleAdminUnlock = async () => {
+    const reason = window.prompt("请输入管理员留痕解锁原因（必填，将记入操作审计日志）：")?.trim();
+    if (!reason) return;
+    setMsg("");
+    setErr("");
+    const res = await fetch("/api/probation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        teacherId: teacher.id,
+        step: "admin_unlock",
+        reason,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "解锁失败");
+      return;
+    }
+    setMsg("已留痕解锁转正审批状态");
+    load();
+  };
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg("");
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "update_profile", ...profileForm }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "保存失败");
+      return;
+    }
+    setShowEditProfile(false);
+    setMsg("候选人基础信息已更新");
+    load();
+  };
+
+  const handleDeleteTeacher = async () => {
+    if (!confirm(`确定删除未入职档案「${teacher.name}」吗？此操作将清除该候选人的测评与训练营记录。`)) {
+      return;
+    }
+    const res = await fetch(`/api/teachers/${teacher.id}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) {
+      setErr(data.error || "删除失败");
+      return;
+    }
+    router.push("/teachers");
+  };
+
+  const handleResolveAlert = async (logId: string) => {
+    const res = await fetch("/api/mentorship", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "resolve_alert", id: logId, alertActionNote: alertNote }),
+    });
+    if (res.ok) {
+      setResolvingAlertId(null);
+      setAlertNote("");
+      setMsg("已标记为「已协助/已跟进」");
+      load();
+    }
   };
 
   const handleOnboard = async (e: React.FormEvent) => {
@@ -506,14 +749,98 @@ export default function TeacherDossierPage() {
 
   const handleChurn = async (e: React.FormEvent) => {
     e.preventDefault();
-    await fetch(`/api/teachers/${teacher.id}`, {
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "churn", ...churnForm }),
+      body: JSON.stringify({
+        action: "churn",
+        ...churnForm,
+        rawReason: churnForm.rawReason.trim() || churnForm.leaveReasonSecondary,
+      }),
     });
-    setShowChurn(false);
-    setMsg("已登记离职并同步归档至分析库");
-    load();
+    if (res.ok) {
+      setShowChurn(false);
+      setMsg("已登记离职并同步归档（对应新师登录账号已停用）");
+      load();
+    }
+  };
+
+  const handleUploadPdf = async (kind: "gpi" | "interview", file?: File) => {
+    if (!file) return;
+    setAssessErr("");
+    setGpiParseNotice("");
+    setUploadingPdf(kind);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("teacherId", teacher.id);
+      if (kind === "gpi") {
+        const res = await fetch("/api/files/parse-gpi", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setAssessErr(data.error || "GPI PDF 上传解析失败");
+          return;
+        }
+        const p = data.parsed || {};
+        setAssessForm((prev) => ({
+          ...prev,
+          gpiPdfName: data.stored?.name || file.name,
+          gpiPdfKey: data.stored?.key || "",
+          gpiRecommendation: p.recommendation || prev.gpiRecommendation,
+          gpiRiskLevel: p.riskLevel || prev.gpiRiskLevel,
+          gpiBaseScore: p.baseScore != null ? String(p.baseScore) : prev.gpiBaseScore,
+          gpiStressScore: p.stressScore != null ? String(p.stressScore) : prev.gpiStressScore,
+          gpiWillpowerScore:
+            p.willpowerScore != null ? String(p.willpowerScore) : prev.gpiWillpowerScore,
+          gpiEmpathyScore: p.empathyScore != null ? String(p.empathyScore) : prev.gpiEmpathyScore,
+          gpiLearningScore: p.learningScore != null ? String(p.learningScore) : prev.gpiLearningScore,
+        }));
+        if (p.riskDetails && Object.keys(p.riskDetails).length > 0) {
+          setAssessRiskMap((prev) => ({
+            ...prev,
+            ...Object.fromEntries(
+              Object.entries(p.riskDetails).map(([k, v]) => [k, String(v)])
+            ),
+          }));
+        }
+        if (p.competency && Object.keys(p.competency).length > 0) {
+          setAssessCompMap((prev) => ({
+            ...prev,
+            ...Object.fromEntries(
+              Object.entries(p.competency).map(([k, v]) => [k, String(v)])
+            ),
+          }));
+        }
+        if (p.values && Object.keys(p.values).length > 0) {
+          setAssessValuesMap((prev) => ({
+            ...prev,
+            ...Object.fromEntries(
+              Object.entries(p.values).map(([k, v]) => [k, String(v)])
+            ),
+          }));
+        }
+        setGpiParseNotice(
+          data.matchedCount > 0
+            ? `已自动上传并解析填充 ${data.matchedCount} 项北森 GPI 指标，请核对后保存`
+            : "PDF 已存储；未自动匹配到标准北森中文维度，可切换下方页签手动核对补录"
+        );
+      } else {
+        fd.append("kind", kind);
+        const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setAssessErr(data.error || "PDF 上传失败");
+          return;
+        }
+        setAssessForm((prev) => ({
+          ...prev,
+          interviewPdfName: data.name,
+          interviewPdfKey: data.key,
+        }));
+      }
+    } finally {
+      setUploadingPdf(null);
+    }
   };
 
   const handleSaveAssessment = async (e: React.FormEvent) => {
@@ -524,7 +851,9 @@ export default function TeacherDossierPage() {
       body: JSON.stringify({
         action: "update_assessment",
         gpiPdfName: assessForm.gpiPdfName,
+        gpiPdfKey: assessForm.gpiPdfKey,
         interviewPdfName: assessForm.interviewPdfName,
+        interviewPdfKey: assessForm.interviewPdfKey,
         firstInterviewNotes: assessForm.firstInterviewNotes,
         gpiRecommendation: assessForm.gpiRecommendation,
         gpiRiskLevel: assessForm.gpiRiskLevel,
@@ -571,8 +900,26 @@ export default function TeacherDossierPage() {
           <ArrowLeft className="w-3.5 h-3.5" /> 返回档案列表
         </Link>
 
-        {/* Actions: Onboard & Churn */}
-        <div className="flex items-center gap-2">
+        {/* Actions: Edit / Delete / Onboard / Churn */}
+        <div className="flex flex-wrap items-center gap-2">
+          {can("manage_teachers") && (
+            <button
+              type="button"
+              onClick={() => setShowEditProfile(true)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" /> 编辑基础信息
+            </button>
+          )}
+          {can("manage_teachers") && ["待入营", "职前培训中"].includes(teacher.stage) && (
+            <button
+              type="button"
+              onClick={handleDeleteTeacher}
+              className="px-3 py-1.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> 删除档案
+            </button>
+          )}
           {can("manage_teachers") && teacher.stage === "待入职" && (
             <button
               onClick={() => setShowOnboard(true)}
@@ -596,6 +943,11 @@ export default function TeacherDossierPage() {
       {msg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
           {msg}
+        </div>
+      )}
+      {err && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+          {err}
         </div>
       )}
 
@@ -715,17 +1067,36 @@ export default function TeacherDossierPage() {
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">
                   {[
-                    { k: "户籍 / 地域", v: teacher.hometown },
+                    { k: "户籍 / 现居住区域", v: `${teacher.hometown} / ${teacher.residenceArea || "待补"}` },
+                    { k: "意向校区 / 分组", v: `${teacher.targetCampus || "不限"} · ${teacher.drawGroup || "默认组"}` },
+                    { k: "手机号 / 邮箱", v: `${teacher.phone || "-"} / ${teacher.email || "-"}` },
                     { k: "教师资格证", v: teacher.certStatus },
                     { k: "招聘渠道 / 期望薪资", v: `${teacher.channel} · ${teacher.expectedSalary}` },
                     { k: "进修意向", v: teacher.hasCivilServicePlan ? "有考公/考研计划" : "无" },
                   ].map((item) => (
                     <div key={item.k} className="p-3 rounded-xl bg-slate-50 border border-slate-200/60">
                       <div className="text-xs text-slate-400">{item.k}</div>
-                      <div className="font-semibold text-slate-800 mt-0.5">{item.v}</div>
+                      <div className="font-semibold text-slate-800 mt-0.5 truncate" title={item.v}>{item.v}</div>
                     </div>
                   ))}
                 </div>
+                {(teacher.priorBackground || teacher.commStyleSummary) && (
+                  <div className="p-3.5 rounded-xl border border-amber-200/70 bg-amber-50/40 space-y-1.5 text-xs">
+                    <div className="font-bold text-amber-950">跨阶段带教交接摘要（供导师/主管参考）</div>
+                    {teacher.priorBackground && (
+                      <div className="text-slate-700">
+                        <span className="text-slate-500 font-semibold">过往经历与专业特长：</span>
+                        {teacher.priorBackground}
+                      </div>
+                    )}
+                    {teacher.commStyleSummary && (
+                      <div className="text-indigo-900">
+                        <span className="text-indigo-600 font-semibold">沟通风格与性格适配建议：</span>
+                        {teacher.commStyleSummary}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {showSensitive && teacher.assessment && (
                   <div className="p-4 rounded-xl border border-indigo-100 bg-indigo-50/40 space-y-2 text-xs">
                     <div className="font-bold text-indigo-950">
@@ -734,16 +1105,56 @@ export default function TeacherDossierPage() {
                     <div className="text-slate-600">{teacher.assessment.firstInterviewNotes}</div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       {teacher.assessment.gpiPdfName && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
-                          <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                          {teacher.assessment.gpiPdfName}
-                        </span>
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
+                          <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                          <span>{teacher.assessment.gpiPdfName}</span>
+                          {teacher.assessment.gpiPdfKey ? (
+                            <span className="inline-flex items-center gap-1.5 border-l border-slate-200 pl-2">
+                              <a
+                                href={`/api/files?teacherId=${teacher.id}&kind=gpi`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-indigo-600 hover:underline font-semibold"
+                              >
+                                预览
+                              </a>
+                              <a
+                                href={`/api/files?teacherId=${teacher.id}&kind=gpi&download=1`}
+                                className="text-slate-600 hover:text-slate-900 font-semibold"
+                              >
+                                下载
+                              </a>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">(仅文件名)</span>
+                          )}
+                        </div>
                       )}
                       {teacher.assessment.interviewPdfName && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
-                          <FileText className="w-3.5 h-3.5 text-teal-600" />
-                          {teacher.assessment.interviewPdfName}
-                        </span>
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
+                          <FileText className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                          <span>{teacher.assessment.interviewPdfName}</span>
+                          {teacher.assessment.interviewPdfKey ? (
+                            <span className="inline-flex items-center gap-1.5 border-l border-slate-200 pl-2">
+                              <a
+                                href={`/api/files?teacherId=${teacher.id}&kind=interview`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-teal-700 hover:underline font-semibold"
+                              >
+                                预览
+                              </a>
+                              <a
+                                href={`/api/files?teacherId=${teacher.id}&kind=interview&download=1`}
+                                className="text-slate-600 hover:text-slate-900 font-semibold"
+                              >
+                                下载
+                              </a>
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">(仅文件名)</span>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -798,7 +1209,7 @@ export default function TeacherDossierPage() {
                       max={55}
                       size={52}
                       strokeWidth={5}
-                      color={teacher.preService.totalPoints >= 50 ? "#10b981" : "#f43f5e"}
+                      color={teacher.preService.totalPoints >= threshold ? "#10b981" : "#f43f5e"}
                     />
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
@@ -862,7 +1273,7 @@ export default function TeacherDossierPage() {
               <div className="card-surface p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-slate-900 whitespace-nowrap">带班与转化数据</h2>
-                  {["project_supervisor", "mentor", "executive"].includes(user.role) && (
+                  {can("manage_metrics") && (
                     <button
                       type="button"
                       onClick={() => setShowMetricsModal(true)}
@@ -896,10 +1307,63 @@ export default function TeacherDossierPage() {
                       <span className="text-slate-500">续班率</span>
                       <strong className="text-emerald-700">{latestMetrics.renewalRate}%</strong>
                     </div>
-                    <div className="flex justify-between py-1">
+                    <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">退班率</span>
                       <strong>{latestMetrics.refundRate}%</strong>
                     </div>
+                    <div className="flex justify-between py-1">
+                      <span className="text-slate-500">本月客诉（教学 / 服务）</span>
+                      <strong
+                        className={
+                          (latestMetrics.teachingComplaints ?? 0) + (latestMetrics.serviceComplaints ?? 0) > 0
+                            ? "text-rose-700"
+                            : "text-emerald-700"
+                        }
+                      >
+                        {latestMetrics.teachingComplaints ?? 0} 次教学 / {latestMetrics.serviceComplaints ?? 0} 次服务
+                      </strong>
+                    </div>
+                    {latestMetrics.complaintSummary && (
+                      <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200/70 text-xs text-amber-900">
+                        客诉/家长反馈摘要：{latestMetrics.complaintSummary}
+                      </div>
+                    )}
+                    {teacher.teachingMetrics.length >= 2 && (
+                      <div className="pt-3 border-t border-slate-100">
+                        <div className="text-xs font-bold text-slate-700 mb-2">
+                          月度转化 / 续班走势（{teacher.teachingMetrics.length} 个周期）
+                        </div>
+                        <div className="h-44 w-full">
+                          <ResponsiveContainer width="100%" height="100%">
+                            <LineChart
+                              data={[...teacher.teachingMetrics].reverse()}
+                              margin={{ top: 5, right: 8, left: -18, bottom: 0 }}
+                            >
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <XAxis dataKey="period" tick={{ fontSize: 10 }} />
+                              <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
+                              <Tooltip />
+                              <Line
+                                type="monotone"
+                                dataKey="trialConversionRate"
+                                name="体验转化%"
+                                stroke="#4f46e5"
+                                strokeWidth={2}
+                                dot={{ r: 3 }}
+                              />
+                              <Line
+                                type="monotone"
+                                dataKey="renewalRate"
+                                name="续班率%"
+                                stroke="#0d9488"
+                                strokeWidth={2}
+                                dot={{ r: 3 }}
+                              />
+                            </LineChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="py-8 text-center text-sm text-slate-400">暂无带班转化数据</div>
@@ -914,18 +1378,116 @@ export default function TeacherDossierPage() {
                   <div className="py-8 text-center text-sm text-slate-400">暂无记录</div>
                 ) : (
                   teacher.mentorshipLogs.map((l) => (
-                    <div key={l.id} className="p-3.5 rounded-xl border border-slate-200 text-xs">
-                      <div className="flex justify-between text-slate-400 mb-1">
-                        <strong className="text-slate-900">
-                          {l.logType} · {l.courseLevel}
-                        </strong>
+                    <div
+                      key={l.id}
+                      className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                        l.isAlert && l.alertStatus === "待处理"
+                          ? "border-rose-300 bg-rose-50/40"
+                          : "border-slate-200"
+                      }`}
+                    >
+                      <div className="flex flex-wrap justify-between gap-2 text-slate-400">
+                        <div className="flex items-center gap-2">
+                          <strong className="text-slate-900">
+                            {l.logType} · {l.courseLevel}
+                          </strong>
+                          {l.prevIssueImproved && (
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px]">
+                              上次问题：{l.prevIssueImproved}
+                            </span>
+                          )}
+                          {l.assistType && (
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px] font-semibold">
+                              需协助：{l.assistType}
+                            </span>
+                          )}
+                          {l.autoAlertReason && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-semibold">
+                              自动亮灯：{l.autoAlertReason}
+                            </span>
+                          )}
+                          {l.isAlert && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                l.alertStatus === "已解除"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {l.alertStatus === "已解除" ? "✓ 已协助跟进" : "💡 需协助/亮灯跟进中"}
+                            </span>
+                          )}
+                        </div>
                         <span>
                           {l.authorName} · {l.logDate}
                           {l.score != null && <strong className="ml-2 text-indigo-700">{l.score}分</strong>}
                         </span>
                       </div>
                       {l.strengths && <div className="text-slate-700">优势：{l.strengths}</div>}
-                      {l.improvements && <div className="text-amber-800 mt-0.5">待改进：{l.improvements}</div>}
+                      {l.improvements && <div className="text-amber-800">待改进：{l.improvements}</div>}
+                      {l.mentorReply && (
+                        <div className="p-2 rounded-lg bg-indigo-50 text-indigo-900">
+                          导师回应（{l.mentorReplyAt || ""}）：{l.mentorReply}
+                        </div>
+                      )}
+                      {l.alertActionNote && (
+                        <div className="p-2 rounded-lg bg-emerald-50 text-emerald-900">
+                          协助跟进（{l.alertResolvedBy}）：{l.alertActionNote}
+                        </div>
+                      )}
+                      {l.isAlert &&
+                        l.alertStatus === "待处理" &&
+                        (can("manage_mentors") || can("approve_probation")) && (
+                          <div className="pt-1">
+                            {resolvingAlertId === l.id ? (
+                              <div className="flex flex-wrap gap-2 items-center">
+                                <input
+                                  value={alertNote}
+                                  onChange={(e) => setAlertNote(e.target.value)}
+                                  placeholder="选填：补充企微/教研跟进结论（留空将自动记录已企微沟通）..."
+                                  className="input-refined flex-1 px-2.5 py-1 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleResolveAlert(l.id)}
+                                  className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                >
+                                  确认完成跟进
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResolvingAlertId(null);
+                                    setAlertNote("");
+                                  }}
+                                  className="px-2 py-1 text-slate-500 cursor-pointer"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleResolveAlert(l.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                >
+                                  一键标记已跟进
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResolvingAlertId(l.id);
+                                    setAlertNote("");
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 font-semibold cursor-pointer"
+                                >
+                                  填写协助记录后消除
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                     </div>
                   ))
                 )}
@@ -933,209 +1495,373 @@ export default function TeacherDossierPage() {
             </div>
           )}
 
-          {/* Tab 4: Strict 2-Step Locked Probation Review */}
-          {tab === "probation" && (
-            <div className="space-y-5 max-w-3xl">
-              {/* Status Banner */}
-              <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
-                  {isLocked ? (
-                    <Lock className="w-4 h-4 text-emerald-600" />
-                  ) : (
-                    <UserCheck className="w-4 h-4 text-indigo-600" />
-                  )}
-                  <span>当前审批状态：{probStatus}</span>
+          {/* Tab 4: 5-Step Locked Probation Review */}
+          {tab === "probation" && (() => {
+            const recommendedBiz = calcRecommendedBusinessScore(latestMetrics);
+            let historyList: Array<{
+              round: number;
+              step: string;
+              actor: string;
+              actorRole: string;
+              decision?: string;
+              score?: number;
+              comment: string;
+              extendDays?: number;
+              at: string;
+            }> = [];
+            if (teacher.probationReview?.reviewHistoryJson) {
+              try {
+                const parsed = JSON.parse(teacher.probationReview.reviewHistoryJson);
+                if (Array.isArray(parsed)) historyList = parsed;
+              } catch {
+                // ignore
+              }
+            }
+            return (
+              <div className="space-y-5 max-w-3xl">
+                {/* Status Banner */}
+                <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 text-sm font-bold text-slate-900">
+                    {isLocked ? (
+                      <Lock className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <UserCheck className="w-4 h-4 text-indigo-600" />
+                    )}
+                    <span>当前审批状态：{probStatus}</span>
+                    {teacher.probationReview?.round && teacher.probationReview.round > 1 && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        第 {teacher.probationReview.round} 轮评估
+                      </span>
+                    )}
+                    {teacher.probationReview?.extendUntil && probStatus === "延期观察中" && (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                        延期截止：{teacher.probationReview.extendUntil}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="text-xs text-slate-500">
+                      权重：导师 {config.mentorWeight}% / 转化 {config.businessWeight}% / 日常 {config.dailyWeight}%
+                    </div>
+                    {isLocked && hasRole("executive", "sys_admin") && (
+                      <button
+                        type="button"
+                        onClick={handleAdminUnlock}
+                        className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Unlock className="w-3 h-3" /> 管理员解锁重审
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="text-xs text-slate-500">
-                  权重：导师 {config.mentorWeight}% / 转化 {config.businessWeight}% / 日常 {config.dailyWeight}%
-                </div>
-              </div>
 
-              {/* Step 1: Mentor Section */}
-              <form onSubmit={handleMentorSubmit} className="card-surface p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-sm">
-                    第一步：带教导师提交评估（权重 {config.mentorWeight}%）
-                  </h2>
-                  {teacher.probationReview?.mentorSubmittedAt && (
-                    <span className="text-xs text-emerald-700 font-semibold">
-                      已提交（{teacher.probationReview.mentorSubmittedAt}）
-                    </span>
-                  )}
-                </div>
+                {probStatus === "已退回重评" && teacher.probationReview?.supervisorComment && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                    <strong>主管退回重评说明：</strong>
+                    {teacher.probationReview.supervisorComment}
+                  </div>
+                )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                {/* Step 1: Mentor Section */}
+                <form onSubmit={handleMentorSubmit} className="card-surface p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-bold text-slate-900 text-sm">
+                      第一步：带教导师提交评估（权重 {config.mentorWeight}%）
+                    </h2>
+                    {teacher.probationReview?.mentorSubmittedAt && (
+                      <span className="text-xs text-emerald-700 font-semibold">
+                        已提交（{teacher.probationReview.mentorSubmittedAt}）
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        导师带教评分 (0-100)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        disabled={!canMentorSubmit}
+                        value={mentorForm.mentorScore}
+                        onChange={(e) =>
+                          setMentorForm({ ...mentorForm, mentorScore: Number(e.target.value) })
+                        }
+                        className="input-refined w-full px-3 py-2 font-bold disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                        导师推荐意见
+                      </label>
+                      <select
+                        disabled={!canMentorSubmit}
+                        value={mentorForm.mentorRecommend}
+                        onChange={(e) =>
+                          setMentorForm({ ...mentorForm, mentorRecommend: e.target.value })
+                        }
+                        className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                      >
+                        <option value="强烈推荐转正">强烈推荐转正</option>
+                        <option value="建议转正">建议转正</option>
+                        <option value="延期观察">延期观察</option>
+                        <option value="不予转正">不予转正</option>
+                      </select>
+                    </div>
+                  </div>
+
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      导师带教评分 (0-100)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">导师评语</label>
+                    <textarea
+                      rows={2}
                       disabled={!canMentorSubmit}
-                      value={mentorForm.mentorScore}
+                      value={mentorForm.mentorComment}
                       onChange={(e) =>
-                        setMentorForm({ ...mentorForm, mentorScore: Number(e.target.value) })
+                        setMentorForm({ ...mentorForm, mentorComment: e.target.value })
                       }
-                      className="input-refined w-full px-3 py-2 font-bold disabled:bg-slate-100"
+                      className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">
-                      导师推荐意见
-                    </label>
-                    <select
-                      disabled={!canMentorSubmit}
-                      value={mentorForm.mentorRecommend}
-                      onChange={(e) =>
-                        setMentorForm({ ...mentorForm, mentorRecommend: e.target.value })
-                      }
-                      className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
-                    >
-                      <option value="强烈推荐转正">强烈推荐转正</option>
-                      <option value="建议转正">建议转正</option>
-                      <option value="延期观察">延期观察</option>
-                      <option value="不予转正">不予转正</option>
-                    </select>
-                  </div>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">导师评语</label>
-                  <textarea
-                    rows={2}
-                    disabled={!canMentorSubmit}
-                    value={mentorForm.mentorComment}
-                    onChange={(e) =>
-                      setMentorForm({ ...mentorForm, mentorComment: e.target.value })
-                    }
-                    className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
-                  />
-                </div>
-
-                {canMentorSubmit && (
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                    >
-                      提交至项目主管审批
-                    </button>
-                  </div>
-                )}
-              </form>
-
-              {/* Step 2: Project Supervisor Approval & Lock */}
-              <form onSubmit={handleSupervisorApprove} className="card-surface p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-sm">
-                    第二步：项目主管终审并锁定
-                  </h2>
-                  {isLocked && (
-                    <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                      <Lock className="w-3 h-3" /> 已由 {teacher.probationReview?.approvedBy} 锁定
-                    </span>
+                  {canMentorSubmit && (
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                      >
+                        提交至项目主管审批
+                      </button>
+                    </div>
                   )}
-                </div>
+                </form>
 
-                {probStatus === "草稿" ? (
-                  <div className="text-xs text-slate-400 py-4 text-center">
-                    等待带教导师完成第一步提交后开启审批
+                {/* Recent 3-month Teaching & Service Complaint Tracking Strip */}
+                {teacher.teachingMetrics.length > 0 && (
+                  <div className="card-surface p-4 space-y-2.5 border border-slate-200/80">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800">
+                        近 3 个月教学 / 服务客诉变化追踪（转正重点核查项）
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        最近 {Math.min(3, teacher.teachingMetrics.length)} 个周期
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                      {teacher.teachingMetrics.slice(0, 3).map((m) => {
+                        const tc = m.teachingComplaints ?? 0;
+                        const sc = m.serviceComplaints ?? 0;
+                        const total = tc + sc;
+                        return (
+                          <div
+                            key={m.id}
+                            className={`p-3 rounded-xl border ${
+                              total > 0
+                                ? "bg-rose-50/60 border-rose-200"
+                                : "bg-emerald-50/50 border-emerald-200"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between font-bold">
+                              <span className="text-slate-700">{m.period}</span>
+                              <span className={total > 0 ? "text-rose-700" : "text-emerald-700"}>
+                                {total > 0 ? `共 ${total} 次客诉` : "零客诉 ✓"}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600 mt-1">
+                              教学客诉 {tc} 次 · 服务客诉 {sc} 次
+                            </div>
+                            {m.complaintSummary && (
+                              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2" title={m.complaintSummary}>
+                                摘要：{m.complaintSummary}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          授课转化分 ({config.businessWeight}%)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          disabled={!canSupervisorApprove}
-                          value={supForm.businessScore}
-                          onChange={(e) =>
-                            setSupForm({ ...supForm, businessScore: Number(e.target.value) })
-                          }
-                          className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          项目日常分 ({config.dailyWeight}%)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          disabled={!canSupervisorApprove}
-                          value={supForm.dailyScore}
-                          onChange={(e) =>
-                            setSupForm({ ...supForm, dailyScore: Number(e.target.value) })
-                          }
-                          className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          终审结论
-                        </label>
-                        <select
-                          disabled={!canSupervisorApprove}
-                          value={supForm.supervisorDecision}
-                          onChange={(e) =>
-                            setSupForm({ ...supForm, supervisorDecision: e.target.value })
-                          }
-                          className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
-                        >
-                          <option value="同意转正">同意转正</option>
-                          <option value="延期">延期观察</option>
-                          <option value="终止试用">终止试用</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见</label>
-                      <input
-                        disabled={!canSupervisorApprove}
-                        value={supForm.supervisorComment}
-                        onChange={(e) =>
-                          setSupForm({ ...supForm, supervisorComment: e.target.value })
-                        }
-                        className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
-                      />
-                    </div>
-
-                    <label className="flex items-center gap-2 text-xs text-slate-700">
-                      <input
-                        type="checkbox"
-                        disabled={!canSupervisorApprove}
-                        checked={supForm.isExcellent}
-                        onChange={(e) =>
-                          setSupForm({ ...supForm, isExcellent: e.target.checked })
-                        }
-                      />
-                      <span>标记为优秀新师</span>
-                    </label>
-
-                    {canSupervisorApprove && (
-                      <div className="flex justify-end">
-                        <button
-                          type="submit"
-                          className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-4 h-4" /> 确认终审并锁定
-                        </button>
-                      </div>
-                    )}
-                  </>
                 )}
-              </form>
-            </div>
-          )}
+
+                {/* Step 2: Project Supervisor Approval & Lock */}
+                <form onSubmit={handleSupervisorApprove} className="card-surface p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-bold text-slate-900 text-sm">
+                      第二步：项目主管终审并锁定
+                    </h2>
+                    {isLocked && (
+                      <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                        <Lock className="w-3 h-3" /> 已由 {teacher.probationReview?.approvedBy} 锁定
+                      </span>
+                    )}
+                  </div>
+
+                  {probStatus === "草稿" || probStatus === "已退回重评" ? (
+                    <div className="text-xs text-slate-400 py-4 text-center">
+                      {probStatus === "已退回重评"
+                        ? "已退回给带教导师补充修改，等待导师重新提交"
+                        : "等待带教导师完成第一步提交后开启审批"}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-semibold text-slate-600">
+                              授课转化分 ({config.businessWeight}%)
+                            </label>
+                            {canSupervisorApprove && recommendedBiz !== null && (
+                              <button
+                                type="button"
+                                onClick={() => setSupForm({ ...supForm, businessScore: recommendedBiz })}
+                                className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                              >
+                                测算参考：{recommendedBiz}分
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            disabled={!canSupervisorApprove}
+                            value={supForm.businessScore}
+                            onChange={(e) =>
+                              setSupForm({ ...supForm, businessScore: Number(e.target.value) })
+                            }
+                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                            项目日常分 ({config.dailyWeight}%)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            disabled={!canSupervisorApprove}
+                            value={supForm.dailyScore}
+                            onChange={(e) =>
+                              setSupForm({ ...supForm, dailyScore: Number(e.target.value) })
+                            }
+                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                            终审结论
+                          </label>
+                          <select
+                            disabled={!canSupervisorApprove}
+                            value={supForm.supervisorDecision}
+                            onChange={(e) =>
+                              setSupForm({ ...supForm, supervisorDecision: e.target.value })
+                            }
+                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                          >
+                            <option value="同意转正">同意转正</option>
+                            <option value="延期">延期观察</option>
+                            <option value="终止试用">终止试用</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {supForm.supervisorDecision === "延期" && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                            延期观察天数（如 14 / 30 天）
+                          </label>
+                          <input
+                            type="number"
+                            min={7}
+                            max={90}
+                            disabled={!canSupervisorApprove}
+                            value={supForm.extendDays}
+                            onChange={(e) =>
+                              setSupForm({ ...supForm, extendDays: Number(e.target.value) })
+                            }
+                            className="input-refined w-40 px-3 py-2 text-sm disabled:bg-slate-100"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见（退回重评时必填）</label>
+                        <input
+                          disabled={!canSupervisorApprove}
+                          value={supForm.supervisorComment}
+                          onChange={(e) =>
+                            setSupForm({ ...supForm, supervisorComment: e.target.value })
+                          }
+                          className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
+                        />
+                      </div>
+
+                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          disabled={!canSupervisorApprove}
+                          checked={supForm.isExcellent}
+                          onChange={(e) =>
+                            setSupForm({ ...supForm, isExcellent: e.target.checked })
+                          }
+                        />
+                        <span>标记为优秀新师</span>
+                      </label>
+
+                      {canSupervisorApprove && (
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={handleSupervisorReturn}
+                            className="px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> 退回导师重评
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />{" "}
+                            {supForm.supervisorDecision === "延期" ? "确认延期观察" : "确认终审并锁定"}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </form>
+
+                {historyList.length > 0 && (
+                  <div className="card-surface p-5 space-y-2.5">
+                    <h3 className="text-xs font-bold text-slate-700">审批流转轨迹</h3>
+                    <div className="space-y-1.5 text-xs">
+                      {historyList.map((h, idx) => (
+                        <div key={idx} className="flex flex-wrap items-start gap-2 text-slate-600">
+                          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                            {h.at}
+                          </span>
+                          <strong className="text-slate-800 shrink-0">
+                            {h.actor}（{h.actorRole}）
+                          </strong>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold shrink-0">
+                            第{h.round}轮 · {h.step}
+                          </span>
+                          {h.decision && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-semibold shrink-0">
+                              {h.decision}
+                              {h.extendDays ? ` (${h.extendDays}天)` : ""}
+                            </span>
+                          )}
+                          {h.comment && <span className="text-slate-600">{h.comment}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </motion.div>
       </AnimatePresence>
 
@@ -1210,15 +1936,52 @@ export default function TeacherDossierPage() {
                 <option value="被动离职">被动离职</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">一级标准归因</label>
+              <select
+                value={churnForm.leaveReasonPrimary}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  const subs = LEAVE_REASON_TAXONOMY[p] || ["其他"];
+                  setChurnForm({
+                    ...churnForm,
+                    leaveReasonPrimary: p,
+                    leaveReasonSecondary: subs[0],
+                  });
+                }}
+                className="input-refined w-full px-3 py-2"
+              >
+                {Object.keys(LEAVE_REASON_TAXONOMY).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">二级标准原因</label>
+              <select
+                value={churnForm.leaveReasonSecondary}
+                onChange={(e) =>
+                  setChurnForm({ ...churnForm, leaveReasonSecondary: e.target.value })
+                }
+                className="input-refined w-full px-3 py-2"
+              >
+                {(LEAVE_REASON_TAXONOMY[churnForm.leaveReasonPrimary] || ["其他"]).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">离职原因 *</label>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">补充具体原因（可选，默认取二级标准原因）</label>
             <input
-              required
               value={churnForm.rawReason}
               onChange={(e) => setChurnForm({ ...churnForm, rawReason: e.target.value })}
               className="input-refined w-full px-3 py-2 text-sm"
-              placeholder="如：通勤距离较远 / 个人学习 / 接班压力大"
+              placeholder="如：回老家发展 / 通勤超 1.5 小时"
             />
           </div>
           <div>
@@ -1243,6 +2006,213 @@ export default function TeacherDossierPage() {
               className="px-5 py-2 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
             >
               确认归档离职
+            </button>
+          </div>
+        </form>
+      </ModalPortal>
+
+      {/* Edit Basic Profile Modal */}
+      <ModalPortal open={showEditProfile} onClose={() => setShowEditProfile(false)} maxWidth="max-w-2xl">
+        <form onSubmit={handleUpdateProfile} className="space-y-4">
+          <h2 className="text-lg font-extrabold text-slate-900">编辑候选人基础档案：{teacher.name}</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">姓名</label>
+              <input
+                required
+                value={profileForm.name}
+                onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">性别</label>
+              <select
+                value={profileForm.gender}
+                onChange={(e) => setProfileForm({ ...profileForm, gender: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                <option value="女">女</option>
+                <option value="男">男</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">年龄</label>
+              <input
+                type="number"
+                value={profileForm.age}
+                onChange={(e) => setProfileForm({ ...profileForm, age: Number(e.target.value) })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">手机号</label>
+              <input
+                value={profileForm.phone}
+                onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">邮箱</label>
+              <input
+                value={profileForm.email}
+                onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">户籍地</label>
+              <input
+                value={profileForm.hometown}
+                onChange={(e) => setProfileForm({ ...profileForm, hometown: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">现居住区域</label>
+              <input
+                value={profileForm.residenceArea}
+                onChange={(e) => setProfileForm({ ...profileForm, residenceArea: e.target.value })}
+                placeholder="如：海淀上地"
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">意向校区</label>
+              <select
+                value={profileForm.targetCampus}
+                onChange={(e) => setProfileForm({ ...profileForm, targetCampus: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                <option value="">不限</option>
+                {campuses.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">终试抽签组别</label>
+              <select
+                value={profileForm.drawGroup}
+                onChange={(e) => setProfileForm({ ...profileForm, drawGroup: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                {DRAW_GROUPS.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">毕业院校</label>
+              <input
+                value={profileForm.university}
+                onChange={(e) => setProfileForm({ ...profileForm, university: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">院校层次</label>
+              <select
+                value={profileForm.schoolTag}
+                onChange={(e) => setProfileForm({ ...profileForm, schoolTag: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                {SCHOOL_TAGS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">意向项目</label>
+              <select
+                value={profileForm.project}
+                onChange={(e) => setProfileForm({ ...profileForm, project: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                {PROJECTS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">班型定位</label>
+              <select
+                value={profileForm.classRole}
+                onChange={(e) => setProfileForm({ ...profileForm, classRole: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              >
+                {CLASS_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">教师资格证</label>
+              <input
+                value={profileForm.certStatus}
+                onChange={(e) => setProfileForm({ ...profileForm, certStatus: e.target.value })}
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div className="flex items-end pb-1.5">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={profileForm.hasCivilServicePlan}
+                  onChange={(e) =>
+                    setProfileForm({ ...profileForm, hasCivilServicePlan: e.target.checked })
+                  }
+                />
+                <span>有考公/考研计划</span>
+              </label>
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-slate-600 mb-1">
+                过往教学/实践经历与专业特长（交接给导师参考）
+              </label>
+              <input
+                value={profileForm.priorBackground}
+                onChange={(e) => setProfileForm({ ...profileForm, priorBackground: e.target.value })}
+                placeholder="如：曾任儿童绘本馆助教1年，擅长肢体互动..."
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="block font-semibold text-slate-600 mb-1">
+                沟通风格与性格适配建议（脱敏版，新师不可见）
+              </label>
+              <input
+                value={profileForm.commStyleSummary}
+                onChange={(e) => setProfileForm({ ...profileForm, commStyleSummary: e.target.value })}
+                placeholder="如：温和细腻型，前两周建议先共情鼓励再给动作示范"
+                className="input-refined w-full px-2.5 py-1.5"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowEditProfile(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+            >
+              保存修改
             </button>
           </div>
         </form>
@@ -1276,19 +2246,35 @@ export default function TeacherDossierPage() {
 
           {assessSubTab === "core" && (
             <div className="space-y-3">
+              {assessErr && (
+                <div className="p-2 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">
+                  {assessErr}
+                </div>
+              )}
+              {gpiParseNotice && (
+                <div className="p-2 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                  {gpiParseNotice}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">GPI 报告 PDF</label>
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    GPI 报告 PDF（上传后自动识别填充）
+                  </label>
                   <input
                     type="file"
                     accept=".pdf"
-                    onChange={(e) =>
-                      setAssessForm({ ...assessForm, gpiPdfName: e.target.files?.[0]?.name || assessForm.gpiPdfName })
-                    }
+                    onChange={(e) => handleUploadPdf("gpi", e.target.files?.[0])}
                     className="w-full"
                   />
+                  {uploadingPdf === "gpi" && (
+                    <div className="text-[11px] text-indigo-600 mt-0.5">正在上传并解析北森报告...</div>
+                  )}
                   {assessForm.gpiPdfName && (
-                    <div className="text-[11px] text-indigo-600 mt-0.5 truncate">{assessForm.gpiPdfName}</div>
+                    <div className="text-[11px] text-indigo-600 mt-0.5 truncate">
+                      {assessForm.gpiPdfKey ? "✓ 已存储：" : ""}
+                      {assessForm.gpiPdfName}
+                    </div>
                   )}
                 </div>
                 <div>
@@ -1296,13 +2282,17 @@ export default function TeacherDossierPage() {
                   <input
                     type="file"
                     accept=".pdf"
-                    onChange={(e) =>
-                      setAssessForm({ ...assessForm, interviewPdfName: e.target.files?.[0]?.name || assessForm.interviewPdfName })
-                    }
+                    onChange={(e) => handleUploadPdf("interview", e.target.files?.[0])}
                     className="w-full"
                   />
+                  {uploadingPdf === "interview" && (
+                    <div className="text-[11px] text-teal-600 mt-0.5">正在上传 PDF...</div>
+                  )}
                   {assessForm.interviewPdfName && (
-                    <div className="text-[11px] text-teal-600 mt-0.5 truncate">{assessForm.interviewPdfName}</div>
+                    <div className="text-[11px] text-teal-600 mt-0.5 truncate">
+                      {assessForm.interviewPdfKey ? "✓ 已存储：" : ""}
+                      {assessForm.interviewPdfName}
+                    </div>
                   )}
                 </div>
                 <div>
@@ -1579,6 +2569,35 @@ export default function TeacherDossierPage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">教学客诉次数</label>
+              <input
+                type="number"
+                min={0}
+                value={metricsForm.teachingComplaints}
+                onChange={(e) => setMetricsForm({ ...metricsForm, teachingComplaints: Number(e.target.value) })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-600 mb-1">服务客诉次数</label>
+              <input
+                type="number"
+                min={0}
+                value={metricsForm.serviceComplaints}
+                onChange={(e) => setMetricsForm({ ...metricsForm, serviceComplaints: Number(e.target.value) })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">客诉具体情况摘要（有客诉时必填）</label>
+            <input
+              value={metricsForm.complaintSummary}
+              onChange={(e) => setMetricsForm({ ...metricsForm, complaintSummary: e.target.value })}
+              placeholder="如：家长反馈课堂节奏偏快/已回访沟通安抚..."
+              className="input-refined w-full px-3 py-2 text-xs"
+            />
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1">家长 / 店长反馈摘要</label>
