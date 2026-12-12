@@ -12,7 +12,15 @@ import {
   Sparkles,
   FileSearch,
 } from "lucide-react";
-import { CAMPUSES, PROJECTS, STAGES, getTeacherRiskBadges } from "@/lib/domain";
+import {
+  CAMPUSES,
+  GLOBAL_SCOPE_ROLES,
+  PROJECT_LEAD_ROLES,
+  PROJECTS,
+  STAGES,
+  TRAINING_OPS_ROLES,
+  getTeacherRiskBadges,
+} from "@/lib/domain";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal, ScoreRing } from "@/components/ui/MotionPrimitives";
 
@@ -51,8 +59,13 @@ interface CohortOption {
 const STAGE_STYLES: Record<string, string> = {
   待入营: "bg-slate-100 text-slate-700 border-slate-200",
   职前培训中: "bg-sky-50 text-sky-800 border-sky-200",
+  二培待分班: "bg-amber-50 text-amber-800 border-amber-200",
+  待总监审批: "bg-violet-50 text-violet-800 border-violet-200",
+  待人力核验: "bg-teal-50 text-teal-800 border-teal-200",
+  待校长终审: "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200",
   职前淘汰: "bg-zinc-100 text-zinc-600 border-zinc-200",
   待入职: "bg-cyan-50 text-cyan-800 border-cyan-200",
+  岗前培训中: "bg-blue-50 text-blue-800 border-blue-200",
   项目试用期: "bg-indigo-50 text-indigo-800 border-indigo-200",
   独立阶段: "bg-emerald-50 text-emerald-800 border-emerald-200",
   短期离职: "bg-rose-50 text-rose-800 border-rose-200",
@@ -160,8 +173,8 @@ export default function TeachersRosterPage() {
       setShowAdd(true);
     }
     if (
-      hasRole("trainer", "training_ops") &&
-      !hasRole("executive", "hr", "project_supervisor")
+      hasRole("trainer", ...TRAINING_OPS_ROLES) &&
+      !hasRole(...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES)
     ) {
       setStage("职前培训中");
     }
@@ -267,8 +280,8 @@ export default function TeachersRosterPage() {
   };
 
   const isScopedSupervisor =
-    hasRole("project_supervisor") &&
-    !hasRole("executive", "hr", "training_ops", "mentor_supervisor", "trainer", "sys_admin");
+    hasRole(...PROJECT_LEAD_ROLES) &&
+    !hasRole(...GLOBAL_SCOPE_ROLES, ...TRAINING_OPS_ROLES, "mentor_supervisor", "trainer");
   const scopedProjects =
     user?.projects && user.projects.length > 0 ? user.projects : user?.project ? [user.project] : [];
   const projectFilterOptions = isScopedSupervisor ? scopedProjects : projects;
@@ -353,10 +366,10 @@ export default function TeachersRosterPage() {
           </button>
         </div>
 
-        {hasRole("hr") && (
+        {hasRole("hr_lead", "hr_specialist") && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-slate-100 w-full">
             <span className="text-slate-500 font-semibold">HR 常用视角：</span>
-            {["全部", "待入营", "职前培训中", "待入职", "项目试用期"].map((s) => (
+            {["全部", "待入营", "职前培训中", "待人力核验", "待校长终审", "待入职", "项目试用期"].map((s) => (
               <button
                 key={s}
                 type="button"

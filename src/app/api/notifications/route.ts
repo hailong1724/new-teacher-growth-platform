@@ -51,8 +51,8 @@ export async function GET() {
     if (userHasPermission(user, "approve_probation")) {
       const probWhere =
         !globalScope && scopedProjects
-          ? { status: "待主管审批", teacher: { project: { in: scopedProjects } } }
-          : { status: "待主管审批" };
+          ? { status: { in: ["待主管审批", "待复核"] }, teacher: { project: { in: scopedProjects } } }
+          : { status: { in: ["待主管审批", "待复核"] } };
       const probCount = await prisma.probationReview.count({ where: probWhere });
       if (probCount > 0) {
         todos.push({
@@ -103,7 +103,63 @@ export async function GET() {
       }
     }
 
-    if (userHasRole(user, "hr", "mentor_supervisor", "executive")) {
+    if (userHasPermission(user, "approve_admission_director")) {
+      const c = await prisma.teacherProfile.count({ where: { stage: "待总监审批" } });
+      if (c > 0) {
+        todos.push({
+          id: "todo-gate2-director",
+          category: "总监录用审批",
+          title: `有 ${c} 位候选人通过培训师终试，待您（总监）审批`,
+          count: c,
+          linkUrl: "/admissions",
+          severity: "urgent",
+        });
+      }
+    }
+
+    if (userHasPermission(user, "submit_admission_hr") || userHasRole(user, "hr_specialist")) {
+      const c = await prisma.teacherProfile.count({ where: { stage: "待人力核验" } });
+      if (c > 0) {
+        todos.push({
+          id: "todo-gate3-hr",
+          category: "人力待入职核验",
+          title: `有 ${c} 位候选人待人力核验确认后提交校长`,
+          count: c,
+          linkUrl: "/admissions",
+          severity: "warning",
+        });
+      }
+    }
+
+    if (userHasPermission(user, "approve_admission_principal")) {
+      const c = await prisma.teacherProfile.count({ where: { stage: "待校长终审" } });
+      if (c > 0) {
+        todos.push({
+          id: "todo-gate4-principal",
+          category: "校长终审确认",
+          title: `有 ${c} 位待入职新师待您（校长）最终确认`,
+          count: c,
+          linkUrl: "/admissions",
+          severity: "urgent",
+        });
+      }
+    }
+
+    if (userHasPermission(user, "manage_cohorts")) {
+      const retrainCount = await prisma.teacherProfile.count({ where: { stage: "二培待分班" } });
+      if (retrainCount > 0) {
+        todos.push({
+          id: "todo-retrain-pool",
+          category: "二培待分班",
+          title: `有 ${retrainCount} 位进入二培池待重分配班期`,
+          count: retrainCount,
+          linkUrl: "/preservice",
+          severity: "warning",
+        });
+      }
+    }
+
+    if (userHasPermission(user, "handle_support_tickets")) {
       const ticketCount = await prisma.teacherSupportTicket.count({
         where: { status: "待跟进" },
       });

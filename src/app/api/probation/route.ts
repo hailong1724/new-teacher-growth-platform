@@ -70,10 +70,10 @@ export async function POST(req: NextRequest) {
     const actorRoleLabel = user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/");
     const history = parseHistory(existing?.reviewHistoryJson);
 
-    // 管理员/机构管理者留痕解锁已锁定评估
+    // 解锁已锁定评估
     if (step === "admin_unlock") {
-      if (!userHasRole(user, "executive", "sys_admin")) {
-        return NextResponse.json({ error: "仅机构管理者或系统管理员可执行留痕解锁" }, { status: 403 });
+      if (!userHasPermission(user, "unlock_locked_records")) {
+        return NextResponse.json({ error: "仅总监、教管经理或系统管理员可执行留痕解锁" }, { status: 403 });
       }
       if (!existing || existing.status !== "已锁定") {
         return NextResponse.json({ error: "当前评估未处于已锁定状态" }, { status: 400 });
@@ -199,7 +199,8 @@ export async function POST(req: NextRequest) {
         severity: "info",
         targets: [
           { role: "project_supervisor", project: teacher.project },
-          { role: "executive" },
+          { role: "project_manager", project: teacher.project },
+          { role: "director" },
         ],
         webhookLines: [
           `新师：${teacher.name}（${teacher.project}）`,
@@ -272,17 +273,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ review });
     }
 
-    // Step 2: 项目主管终审（同意转正 / 延期观察 / 终止试用）
-    if (step === "supervisor_approve") {
+    // Step 2: 项目主管终审（常规同意直接锁定；延期/终止试用/当月存在客诉若仅为单项目主管则进入待复核）
+    if (step === "supervisor_approve" || step === "manager_review") {
       if (
         !userHasPermission(user, "approve_probation") ||
         !canSuperviseTeacherProject(user, teacher)
       ) {
         return NextResponse.json({ error: "无权终审该项目新师的转正评估" }, { status: 403 });
       }
-      if (!existing || existing.status !== "待主管审批") {
+      const isEscalatedActor = userHasRole(user, "project_manager", "teaching_center_mgr", "director");
+      if (step === "manager_review" && !isEscalatedActor) {
         return NextResponse.json(
-          { error: "请等待带教导师提交评估后再进行审批" },
+          { error: "仅项目经理、教学管理中心经理或总监可执行复核锁定" },
+          { status: 403 }
+        );
+      }
+      const allowedStatus = step === "manager_review" ? ["待复核", "待主管审批"] : ["待主管审批"];
+      if (!existing || !allowedStatus.includes(existing.status)) {
+        return NextResponse.json(
+          { error: step === "manager_review" ? "该单据无需复核或未到复核节点" : "请等待带教导师提交评估后再进行审批" },
           { status: 400 }
         );
       }
@@ -299,16 +308,31 @@ export async function POST(req: NextRequest) {
       );
 
       const decision = String(body.supervisorDecision || "同意转正");
+      const latestMetric = await prisma.teachingMetrics.findFirst({
+        where: { teacherId },
+        orderBy: { period: "desc" },
+      });
+      const hasCurrentComplaint =
+        (latestMetric?.teachingComplaints ?? 0) + (latestMetric?.serviceComplaints ?? 0) > 0;
+      const needsSecondReview =
+        step === "supervisor_approve" &&
+        !isEscalatedActor &&
+        (decision !== "同意转正" || hasCurrentComplaint);
+
       const extendDays = decision === "延期" ? Math.max(7, Number(body.extendDays) || 30) : 0;
       const extendUntil = decision === "延期" ? addDays(today, extendDays) : null;
-      const nextStatus = decision === "延期" ? "延期观察中" : "已锁定";
-      const nextRound = decision === "延期" ? existing.round + 1 : existing.round;
+      const nextStatus = needsSecondReview
+        ? "待复核"
+        : decision === "延期"
+          ? "延期观察中"
+          : "已锁定";
+      const nextRound = !needsSecondReview && decision === "延期" ? existing.round + 1 : existing.round;
 
       const nextHistory: HistoryEntry[] = [
         ...history,
         {
           round: existing.round,
-          step: "主管终审",
+          step: step === "manager_review" ? "项目经理/教管复核锁定" : needsSecondReview ? "主管初审提请复核" : "主管终审",
           actor: user.name,
           actorRole: actorRoleLabel,
           decision,
@@ -328,9 +352,9 @@ export async function POST(req: NextRequest) {
           weightedTotal,
           supervisorDecision: decision,
           supervisorComment: body.supervisorComment || "",
-          approvedBy: user.name,
-          approvedAt: today,
-          isExcellent: decision === "同意转正" ? Boolean(body.isExcellent) : false,
+          approvedBy: needsSecondReview ? "" : user.name,
+          approvedAt: needsSecondReview ? null : today,
+          isExcellent: !needsSecondReview && decision === "同意转正" ? Boolean(body.isExcellent) : false,
           reviewedAt: today,
           extendDays,
           extendUntil,
@@ -338,6 +362,22 @@ export async function POST(req: NextRequest) {
           reviewHistoryJson: JSON.stringify(nextHistory),
         },
       });
+
+      if (needsSecondReview) {
+        await notifyBusinessEvent({
+          eventType: "probation_pending",
+          title: `争议/特殊转正待复核：${teacher.name}（${teacher.project}）`,
+          body: `项目主管 ${user.name} 意见：${decision}${hasCurrentComplaint ? "（当期含客诉记录）" : ""}，请项目经理或教管中心复核锁定`,
+          linkUrl: `/teachers/${teacherId}?tab=probation`,
+          severity: "warning",
+          targets: [
+            { role: "project_manager", project: teacher.project },
+            { role: "teaching_center_mgr" },
+            { role: "director" },
+          ],
+        });
+        return NextResponse.json({ review, pendingReview: true });
+      }
 
       if (decision === "同意转正") {
         await prisma.teacherProfile.update({

@@ -12,7 +12,7 @@ model User {
   username         String          @unique
   password         String
   name             String
-  role             String // 主角色（向后兼容）: sys_admin | hr | training_ops | trainer | mentor_supervisor | mentor | project_supervisor | new_teacher | executive
+  role             String // 主角色（向后兼容）: sys_admin | principal | director | teaching_center_mgr | project_manager | project_supervisor | hr_lead | hr_specialist | training_lead | training_specialist | trainer | mentor_supervisor | mentor | new_teacher
   rolesJson        String          @default("[]") // 多角色数组 JSON
   project          String          @default("") // 主项目（向后兼容）
   projectsJson     String          @default("[]") // 多项目管辖数组 JSON
@@ -49,26 +49,49 @@ model MentorAssignmentLog {
   teacherId    String
   teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   fromMentor   String         @default("")
-  toMentorId   String
-  toMentor     MentorProfile  @relation("AssignedToMentor", fields: [toMentorId], references: [id], onDelete: Cascade)
+  toMentorId   String?
+  toMentor     MentorProfile? @relation("AssignedToMentor", fields: [toMentorId], references: [id], onDelete: SetNull)
   toMentorName String
   assignedBy   String
   reason       String         @default("新师初始分配")
   createdAt    DateTime       @default(now())
 }
 
+model PreServiceTemplate {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  description     String   @default("")
+  hasOpening      Boolean  @default(true)
+  passMode        String   @default("points") // points | none
+  pointsThreshold Int      @default(50)
+  itemsJson       String   @default("[]")
+  isDefault       Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  createdBy       String   @default("")
+  cohorts         Cohort[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
 model Cohort {
-  id              String           @id @default(cuid())
-  name            String           @unique
-  businessLine    String           @default("素养+素质")
-  startDate       String
-  endDate         String
-  pointsThreshold Int              @default(50)
-  status          String           @default("进行中") // 进行中 | 已结营
-  drawLocked      Boolean          @default(false)
-  drawLockedAt    String?
-  teachers        TeacherProfile[]
-  createdAt       DateTime         @default(now())
+  id               String                 @id @default(cuid())
+  name             String                 @unique
+  businessLine     String                 @default("素养+素质")
+  startDate        String
+  endDate          String
+  pointsThreshold  Int                    @default(50)
+  status           String                 @default("进行中") // 进行中 | 已结营
+  mode             String                 @default("multi") // multi | single
+  projectsJson     String                 @default("[]")
+  opsOwnerName     String                 @default("")
+  leadTrainersJson String                 @default("[]")
+  templateId       String?
+  template         PreServiceTemplate?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  drawLocked       Boolean                @default(false)
+  drawLockedAt     String?
+  teachers         TeacherProfile[]
+  enrollments      PreServiceEnrollment[]
+  createdAt        DateTime               @default(now())
 }
 
 model TeacherProfile {
@@ -99,14 +122,19 @@ model TeacherProfile {
   commStyleSummary    String   @default("")
 
   // 业务流转与组织归属
-  stage                     String // 待入营 | 职前培训中 | 职前淘汰 | 待入职 | 项目试用期 | 独立阶段 | 短期离职 | 常规离职 | 试用期淘汰
+  stage                     String // 待入营 | 职前培训中 | 二培待分班 | 待总监审批 | 待人力核验 | 待校长终审 | 待入职 | 岗前培训中 | 项目试用期 | 独立阶段 | 职前淘汰 | 短期离职 | 常规离职 | 试用期淘汰
   campStatus                String   @default("已报到") // 待确认 | 已确认 | 已报到 | 爽约未到
+  trainingRound             Int      @default(1)
+  admissionGate             String   @default("") // "" | trainer | director | hr | principal | approved
+  hrVerifiedBy              String   @default("")
+  hrVerifiedAt              String?
+  hrVerifyNote              String   @default("")
   specialExamOverride       Boolean  @default(false)
   specialExamOverrideReason String   @default("")
   pendingTransferProject    String   @default("")
   transferRequestedBy       String   @default("")
   transferRequestNote       String   @default("")
-  project                   String // 双语故事 | 宝贝素养 | 宝贝素质全能 | 人文素质全能 | 科学素质全能 | 双语一对一
+  project                   String // 双语故事 | 宝贝素养 | 科学素养 | 人文素养
   classRole           String   @default("主班") // 主班 | 配班 | 全能
   contractType        String   @default("正式") // 正式 | 劳务
   mentorId            String?
@@ -122,7 +150,7 @@ model TeacherProfile {
   // 终试抽签与综合拍板
   drawGroup           String   @default("素养综合组")
   drawOrder           Int?
-  finalDecisionStatus String   @default("待定") // 待定 | 通过 | 跨项目转岗 | 不通过
+  finalDecisionStatus String   @default("待定") // 待定 | 通过 | 二培 | 跨项目转岗 | 不通过
   finalDecisionBy     String   @default("")
   finalDecisionNote   String   @default("")
   finalDecisionAt     String?
@@ -133,6 +161,10 @@ model TeacherProfile {
   user                User?
   assessment          AssessmentRecord?
   preService          PreServiceScore?
+  enrollments         PreServiceEnrollment[]
+  submissions         PreServiceSubmission[]
+  leaveRequests       LeaveRequest[]
+  admissionApprovals  AdmissionApproval[]
   finalExams          FinalExamRecord[]
   mentorshipLogs      MentorshipLog[]
   teachingMetrics     TeachingMetrics[]
@@ -140,6 +172,11 @@ model TeacherProfile {
   churnRecord         ChurnRecord?
   assignmentLogs      MentorAssignmentLog[]
   supportTickets      TeacherSupportTicket[]
+  onboardingEnrollments OnboardingEnrollment[]
+  onboardingPointLogs   OnboardingPointLog[]
+  onboardingRedemptions OnboardingRedemption[]
+  observationTasks      ObservationTask[]
+  contestScores         ContestScore[]
 
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -214,11 +251,87 @@ model PreServiceScore {
   focusTagsJson       String         @default("[]")
 }
 
+model PreServiceEnrollment {
+  id                  String                 @id @default(cuid())
+  uniqueKey           String                 @unique
+  teacherId           String
+  teacher             TeacherProfile         @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  cohortId            String
+  cohort              Cohort                 @relation(fields: [cohortId], references: [id], onDelete: Cascade)
+  round               Int                    @default(1)
+  status              String                 @default("已入营") // 已入营 | 爽约 | 请假调期 | 退营 | 完成
+  scoresJson          String                 @default("{}")
+  totalPoints         Float                  @default(0)
+  subjectTestScore    Float?
+  focusTagsJson       String                 @default("[]")
+  first4WeeksFocus    String                 @default("")
+  trainerStageEval    String                 @default("")
+  trainerAttitudeEval String                 @default("")
+  trainerSocialEval   String                 @default("")
+  overrideReason      String                 @default("")
+  submissions         PreServiceSubmission[]
+  leaveRequests       LeaveRequest[]
+  approvals           AdmissionApproval[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+}
+
+model PreServiceSubmission {
+  id              String                @id @default(cuid())
+  teacherId       String
+  teacher         TeacherProfile        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  enrollmentId    String?
+  enrollment      PreServiceEnrollment? @relation(fields: [enrollmentId], references: [id], onDelete: SetNull)
+  courseTitle     String
+  dayLabel        String                @default("Day1")
+  content         String
+  attachmentUrl   String                @default("")
+  attachmentName  String                @default("")
+  reviewerComment String                @default("")
+  reviewedBy      String                @default("")
+  reviewedAt      String?
+  createdAt       DateTime              @default(now())
+}
+
+model LeaveRequest {
+  id           String                @id @default(cuid())
+  teacherId    String
+  teacher      TeacherProfile        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  enrollmentId String?
+  enrollment   PreServiceEnrollment? @relation(fields: [enrollmentId], references: [id], onDelete: SetNull)
+  leaveDate    String
+  reason       String
+  proofNote    String                @default("")
+  status       String                @default("待审批") // 待审批 | 已批准 | 已驳回
+  reviewerName String                @default("")
+  reviewerNote String                @default("")
+  reviewedAt   String?
+  createdAt    DateTime              @default(now())
+}
+
+model AdmissionApproval {
+  id                       String                @id @default(cuid())
+  teacherId                String
+  teacher                  TeacherProfile        @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  enrollmentId             String?
+  enrollment               PreServiceEnrollment? @relation(fields: [enrollmentId], references: [id], onDelete: SetNull)
+  round                    Int                   @default(1)
+  gate                     String // trainer | director | hr | principal
+  decision                 String // 通过 | 二培 | 不通过 | 退回补资料
+  comment                  String
+  suggestedTransferProject String                @default("")
+  actorId                  String
+  actorName                String
+  actorRole                String
+  createdAt                DateTime              @default(now())
+}
+
 model FinalExamRecord {
   id                  String         @id @default(cuid())
   teacherId           String
   teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
 
+  round               Int            @default(1)
   drawGroup           String         @default("素养综合组")
   drawOrder           Int            @default(1)
   judgeName           String
@@ -258,6 +371,7 @@ model MentorshipLog {
   mentorReply         String         @default("")
   mentorReplyAt       String?
   authorName          String
+  authorId            String         @default("")
   authorRole          String         @default("导师")
   logDate             String
   createdAt           DateTime       @default(now())
@@ -347,13 +461,15 @@ model SystemConfig {
   shortChurnDays        Int     @default(90)
   mentorOverdueDays     Int     @default(7)
   mentorOverdueDaysLate Int     @default(14)
-  projectsJson          String  @default("[\"双语故事\",\"宝贝素养\",\"宝贝素质全能\",\"人文素质全能\",\"科学素质全能\",\"双语一对一\"]")
+  maxRetrainRounds      Int     @default(1)
+  projectsJson          String  @default("[\"双语故事\",\"宝贝素养\",\"科学素养\",\"人文素养\"]")
+  drawGroupsJson        String  @default("[\"双语故事\",\"宝贝素养\",\"科学素养\",\"人文素养\",\"素养综合组\"]")
   campusesJson          String  @default("[\"海淀中关村校区\",\"朝阳望京校区\",\"西城金融街校区\",\"东城崇文门校区\",\"丰台科技园校区\",\"通州运河校区\"]")
   rolePermissionsJson   String  @default("{}")
   webhookEnabled        Boolean @default(false)
   webhookPlatform       String  @default("wecom")
   webhookUrl            String  @default("")
-  webhookEventsJson     String  @default("[\"teaching_alert\",\"support_ticket\",\"cross_transfer\",\"probation_pending\",\"probation_returned\",\"mentor_overdue\"]")
+  webhookEventsJson     String  @default("[\"teaching_alert\",\"support_ticket\",\"checkin_question\",\"cross_transfer\",\"probation_pending\",\"probation_returned\",\"mentor_overdue\",\"admission_pending\",\"admission_retrain\",\"preservice_leave\",\"preservice_submission\"]")
 }
 
 model TeacherSupportTicket {
@@ -423,6 +539,109 @@ model Notification {
   isRead        Boolean  @default(false)
   readByIdsJson String   @default("[]")
   createdAt     DateTime @default(now())
+}
+
+model OnboardingCamp {
+  id                    String                 @id @default(cuid())
+  name                  String                 @unique
+  startDate             String
+  endDate               String
+  status                String                 @default("进行中") // 进行中 | 已结营
+  opsOwnerName          String                 @default("")
+  scheduleJson          String                 @default("[]") // JSON array of 4 days: { dayKey, title, theme, dateLabel, sessions }
+  redemptionWindowsJson String                 @default("[]") // JSON array of window labels
+  enrollments           OnboardingEnrollment[]
+  pointLogs             OnboardingPointLog[]
+  redemptions           OnboardingRedemption[]
+  observations          ObservationTask[]
+  contestScores         ContestScore[]
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+}
+
+model OnboardingEnrollment {
+  id             String           @id @default(cuid())
+  uniqueKey      String           @unique // ${campId}_${teacherId}
+  campId         String
+  camp           OnboardingCamp   @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId      String
+  teacher        TeacherProfile   @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  teamName       String           @default("笃行一队")
+  attendanceJson String           @default("{}") // {"day1":"已签到","day2":"待签到",...}
+  hasPassCard    Boolean          @default(false)
+  status         String           @default("在营") // 在营 | 已结营
+  createdAt      DateTime         @default(now())
+}
+
+model OnboardingPointLog {
+  id           String         @id @default(cuid())
+  uniqueKey    String?        @unique
+  campId       String
+  camp         OnboardingCamp @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  teamName     String         @default("")
+  category     String // 出勤打卡 | 作业完成 | 学习质量 | 课堂表现与游戏 | 导师磨课打分
+  points       Int
+  reason       String         @default("")
+  operatorName String
+  logDate      String
+  createdAt    DateTime       @default(now())
+}
+
+model OnboardingRedemption {
+  id           String         @id @default(cuid())
+  campId       String
+  camp         OnboardingCamp @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  windowLabel  String         @default("第一次兑换窗口")
+  itemKey      String // pass_card | flower_set | shell | leaf | yue_1v1
+  itemName     String
+  quantity     Int            @default(1)
+  unitCost     Int
+  totalCost    Int
+  status       String         @default("已兑换") // 已兑换 | 已核销 | 已撤销
+  note         String         @default("")
+  operatorName String         @default("")
+  createdAt    DateTime       @default(now())
+}
+
+model ObservationTask {
+  id              String         @id @default(cuid())
+  campId          String
+  camp            OnboardingCamp @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId       String
+  teacher         TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  observeDate     String
+  campus          String         @default("")
+  observedTeacher String
+  courseType      String         @default("常规课")
+  reflection      String         @default("")
+  status          String         @default("待完成") // 待完成 | 待导师确认 | 已确认
+  mentorComment   String         @default("")
+  confirmedBy     String         @default("")
+  confirmedAt     String?
+  createdAt       DateTime       @default(now())
+}
+
+model ContestScore {
+  id           String         @id @default(cuid())
+  campId       String
+  camp         OnboardingCamp @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  lessonTopic  String         @default("暑假课前3讲")
+  judgeName    String
+  demoScore    Float // 8分钟展课 0-100
+  serviceScore Float // 7分钟家长/服务磨服模拟 0-100
+  totalScore   Float // demoScore * 0.6 + serviceScore * 0.4
+  awardTag     String         @default("") // "" | 最佳展课奖 | 最佳磨服奖 | 最具潜力奖
+  strengths    String         @default("")
+  improvements String         @default("")
+  createdAt    DateTime       @default(now())
+
+  @@unique([campId, teacherId, judgeName])
 }
 
 model WebhookDeliveryLog {

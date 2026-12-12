@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth";
 import {
   CLOSED_OUTCOME_STAGES,
+  OFFICIAL_METRIC_ROLES,
   ONBOARDED_STAGES,
   PROJECTS,
   calcTenureDays,
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
     const startDateFilter = (searchParams.get("startDate") || "").trim();
     const endDateFilter = (searchParams.get("endDate") || "").trim();
 
-    const canSeeTickets = userHasRole(user, "executive", "hr", "mentor_supervisor");
+    const canSeeTickets = userHasPermission(user, "handle_support_tickets");
     const showSensitiveGpi = userHasPermission(user, "view_sensitive_gpi");
 
     const [
@@ -179,9 +180,9 @@ export async function GET(req: NextRequest) {
       orgAvgDaysToRegularize: calcRegDaysList(orgTimeFiltered),
     };
 
-    // Step B: 项目主管分级数据隔离与筛选器过滤
+    // Step B: 项目经理/项目主管分级数据隔离与筛选器过滤
     const isProjectScoped =
-      !hasGlobalTeacherScope(user) && userHasRole(user, "project_supervisor");
+      !hasGlobalTeacherScope(user) && userHasRole(user, "project_manager", "project_supervisor");
     const scopedProjects = getScopedProjects(user) || [];
 
     const isProjectAllowed = (proj: string): boolean => {
@@ -594,7 +595,7 @@ export async function GET(req: NextRequest) {
       campusSummary,
       avgDaysToRegularize,
       interventionClosure,
-      canManageOfficialMetrics: userHasRole(user, "executive", "hr", "training_ops"),
+      canManageOfficialMetrics: userHasRole(user, ...OFFICIAL_METRIC_ROLES),
       dataMaturity,
       dimensionCatalog: getDimensionCatalog(),
       cohortScopes: Object.values(COHORT_SCOPES).map(({ key, label, shortLabel, description }) => ({

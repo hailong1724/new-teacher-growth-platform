@@ -1,7 +1,20 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, Shield, Sparkles, MessageCircleHeart } from "lucide-react";
+import Link from "next/link";
+import {
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Flame,
+  MessageCircleHeart,
+  Send,
+  Shield,
+  Sparkles,
+} from "lucide-react";
 import {
   Radar,
   RadarChart,
@@ -35,7 +48,41 @@ interface MyProfile {
   stage: string;
   mentorName: string;
   onboardWeeks: number;
+  trainingRound?: number;
+  admissionGate?: string;
+  finalDecisionStatus?: string;
+  finalDecisionNote?: string;
+  hrVerifyNote?: string;
   radarMentorAvg?: number | null;
+  submissions?: Array<{
+    id: string;
+    courseTitle: string;
+    dayLabel: string;
+    content: string;
+    reviewerComment: string;
+    reviewedBy: string;
+    reviewedAt: string | null;
+    createdAt: string;
+  }>;
+  leaveRequests?: Array<{
+    id: string;
+    leaveDate: string;
+    reason: string;
+    proofNote: string;
+    status: string;
+    reviewerName: string;
+    reviewerNote: string;
+    createdAt: string;
+  }>;
+  admissionApprovals?: Array<{
+    id: string;
+    round: number;
+    gate: string;
+    decision: string;
+    comment: string;
+    actorName: string;
+    createdAt: string;
+  }>;
   preService?: {
     day1Attendance: number;
     day1Task: number;
@@ -89,17 +136,26 @@ const RUBRIC_SCORE_MAP: Record<string, number> = {
 };
 
 function getStageStepIndex(stage: string): number {
-  if (stage === "待入营") return 0;
+  if (stage === "待入营" || stage === "二培待分班") return 0;
   if (stage === "职前培训中" || stage === "职前淘汰") return 1;
-  if (stage === "待入职") return 2;
-  if (stage === "项目试用期") return 3;
+  if (["待总监审批", "待人力核验", "待校长终审", "待入职"].includes(stage)) return 2;
+  if (stage === "岗前培训中" || stage === "项目试用期") return 3;
   if (stage === "独立阶段") return 4;
   return 0;
+}
+
+interface MyCampHighlight {
+  campName: string;
+  teamName: string;
+  totalEarned: number;
+  availablePoints: number;
+  hasPassCard: boolean;
 }
 
 export default function MyGrowthPage() {
   const [me, setMe] = useState<MyProfile | null>(null);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [campHighlight, setCampHighlight] = useState<MyCampHighlight | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState("");
@@ -113,6 +169,18 @@ export default function MyGrowthPage() {
   });
   const [ticketSubmitting, setTicketSubmitting] = useState(false);
   const [ticketMsg, setTicketMsg] = useState("");
+  const [reflectionForm, setReflectionForm] = useState({
+    dayLabel: "Day1",
+    courseTitle: "",
+    content: "",
+  });
+  const [leaveForm, setLeaveForm] = useState({
+    leaveDate: new Date().toISOString().slice(0, 10),
+    reason: "",
+    proofNote: "",
+  });
+  const [preMsg, setPreMsg] = useState("");
+  const [preErr, setPreErr] = useState("");
 
   const load = () => {
     Promise.all([
@@ -124,6 +192,25 @@ export default function MyGrowthPage() {
         setTickets(tk.tickets || []);
       })
       .finally(() => setLoaded(true));
+
+    // 岗前训练营亮点卡：若已入营则展示积分/PASS卡速览
+    fetch("/api/onboarding-camp")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cd) => {
+        if (!cd || cd.error || !cd.activeCamp) return;
+        // enrollments 已按登录者可见范围行级过滤；新师视角只会返回本人入营记录
+        const myRow = (cd.enrollments || [])[0];
+        if (myRow) {
+          setCampHighlight({
+            campName: cd.activeCamp.name,
+            teamName: myRow.teamName,
+            totalEarned: myRow.totalEarned,
+            availablePoints: myRow.availablePoints,
+            hasPassCard: myRow.hasPassCard,
+          });
+        }
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -177,6 +264,44 @@ export default function MyGrowthPage() {
       );
       load();
     }
+  };
+
+  const handleSubmitReflection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPreMsg("");
+    setPreErr("");
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "submit_reflection", ...reflectionForm }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setPreErr(d.error || "心得提交失败");
+      return;
+    }
+    setReflectionForm({ dayLabel: "Day1", courseTitle: "", content: "" });
+    setPreMsg("培训心得已在线提交并同步通知培训师与师训老师，无需再发邮件！");
+    load();
+  };
+
+  const handleSubmitLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPreMsg("");
+    setPreErr("");
+    const res = await fetch("/api/preservice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "submit_leave", ...leaveForm }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      setPreErr(d.error || "请假申请提交失败");
+      return;
+    }
+    setLeaveForm({ leaveDate: new Date().toISOString().slice(0, 10), reason: "", proofNote: "" });
+    setPreMsg("请假申请已提交，审批结果会实时推送到站内通知与本页列表");
+    load();
   };
 
   if (!loaded) {
@@ -297,6 +422,238 @@ export default function MyGrowthPage() {
           ))}
         </div>
       </div>
+
+      {/* 岗前训练营亮点卡 */}
+      {campHighlight && (
+        <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3 border border-amber-200/80 bg-amber-50/40">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center shrink-0">
+              <Flame className="w-5 h-5 text-amber-600" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-slate-900 truncate">
+                {campHighlight.campName}
+                <span className="ml-2 text-xs font-semibold text-slate-500">
+                  {campHighlight.teamName}
+                </span>
+              </div>
+              <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-2">
+                <span>
+                  累计积分 <strong className="text-indigo-700">{campHighlight.totalEarned}</strong>
+                </span>
+                <span>
+                  可用 <strong className="text-emerald-700">{campHighlight.availablePoints}</strong> 分
+                </span>
+                {campHighlight.hasPassCard ? (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold border border-amber-200">
+                    PASS 卡已持有 ✓
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-semibold">
+                    PASS 卡未兑换
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          <Link
+            href="/onboarding-camp"
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-amber-600 transition-colors shrink-0"
+          >
+            进入岗前训练营 <ChevronRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
+
+      {/* Pre-service 4-Gate Progress & Online Self-Service */}
+      {["职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "待入职"].includes(
+        me.stage
+      ) && (
+        <div className="space-y-4">
+          <div className="card-surface p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-extrabold text-slate-900">
+                职前录用四级审批进度（第 {me.trainingRound || 1} 轮 · 当前：{me.stage}）
+              </div>
+              {me.stage === "二培待分班" && me.finalDecisionNote && (
+                <span className="text-xs px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
+                  {me.finalDecisionNote}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              {[
+                { key: "trainer", label: "1. 培训师终试拍板" },
+                { key: "director", label: "2. 总监审批" },
+                { key: "hr", label: "3. 人力核验提交" },
+                { key: "principal", label: "4. 校长终审确认" },
+                { key: "approved", label: "5. 录用待入职" },
+              ].map((g) => {
+                const gates = ["trainer", "director", "hr", "principal", "approved"];
+                const cur = gates.indexOf(me.admissionGate || "trainer");
+                const idx = gates.indexOf(g.key);
+                const done = idx < cur || (me.stage === "待入职" && g.key === "approved");
+                const active = idx === cur && me.stage !== "待入职";
+                return (
+                  <div
+                    key={g.key}
+                    className={`p-2.5 rounded-xl border text-center font-semibold ${
+                      done
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        : active
+                          ? "bg-indigo-50 border-indigo-300 text-indigo-900 font-extrabold"
+                          : "bg-slate-50 border-slate-200 text-slate-400"
+                    }`}
+                  >
+                    {done ? "✓ " : ""}
+                    {g.label}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {me.stage === "职前培训中" && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <form onSubmit={handleSubmitReflection} className="card-surface p-5 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-indigo-600" /> 在线提交培训心得（免发邮件）
+                  </h2>
+                </div>
+                {preErr && <div className="p-2 rounded bg-rose-50 text-rose-700 font-semibold">{preErr}</div>}
+                {preMsg && <div className="p-2 rounded bg-emerald-50 text-emerald-800 font-semibold">{preMsg}</div>}
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={reflectionForm.dayLabel}
+                    onChange={(e) => setReflectionForm({ ...reflectionForm, dayLabel: e.target.value })}
+                    className="input-refined px-2.5 py-2 font-semibold"
+                  >
+                    <option value="Day1">Day1</option>
+                    <option value="Day2">Day2</option>
+                    <option value="Day3">Day3</option>
+                    <option value="试讲复盘">试讲复盘</option>
+                  </select>
+                  <input
+                    required
+                    value={reflectionForm.courseTitle}
+                    onChange={(e) => setReflectionForm({ ...reflectionForm, courseTitle: e.target.value })}
+                    placeholder="课程/观摩主题，如：S1 绘本指令磨课"
+                    className="input-refined col-span-2 px-3 py-2"
+                  />
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={reflectionForm.content}
+                  onChange={(e) => setReflectionForm({ ...reflectionForm, content: e.target.value })}
+                  placeholder="写下今天的心得总结、课堂收获与待改进点..."
+                  className="input-refined w-full px-3 py-2"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" /> 提交心得
+                  </button>
+                </div>
+                {(me.submissions?.length ?? 0) > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2 max-h-40 overflow-y-auto">
+                    {me.submissions!.map((s) => (
+                      <div key={s.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+                        <div className="flex justify-between font-bold text-slate-800">
+                          <span>{s.dayLabel} · {s.courseTitle}</span>
+                          <span className={s.reviewedBy ? "text-emerald-700" : "text-slate-400"}>
+                            {s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 mt-0.5">{s.content}</div>
+                        {s.reviewerComment && (
+                          <div className="text-indigo-800 bg-indigo-50 px-2 py-1 rounded mt-1">
+                            培训师批注：{s.reviewerComment}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </form>
+
+              <form onSubmit={handleSubmitLeave} className="card-surface p-5 space-y-3 text-xs">
+                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-amber-600" /> 职前在线请假申请（直达培训师与师训）
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">请假日期</label>
+                    <input
+                      type="date"
+                      required
+                      value={leaveForm.leaveDate}
+                      onChange={(e) => setLeaveForm({ ...leaveForm, leaveDate: e.target.value })}
+                      className="input-refined w-full px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">补充说明 / 证明</label>
+                    <input
+                      value={leaveForm.proofNote}
+                      onChange={(e) => setLeaveForm({ ...leaveForm, proofNote: e.target.value })}
+                      placeholder="如：上午校方手续，下午返营"
+                      className="input-refined w-full px-3 py-2"
+                    />
+                  </div>
+                </div>
+                <textarea
+                  rows={3}
+                  required
+                  value={leaveForm.reason}
+                  onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                  placeholder="请填写请假具体事由及预计返营/补课安排..."
+                  className="input-refined w-full px-3 py-2"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" /> 提交请假申请
+                  </button>
+                </div>
+                {(me.leaveRequests?.length ?? 0) > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2 max-h-40 overflow-y-auto">
+                    {me.leaveRequests!.map((lv) => (
+                      <div key={lv.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
+                        <div className="flex justify-between font-bold text-slate-800">
+                          <span>日期：{lv.leaveDate}</span>
+                          <span
+                            className={
+                              lv.status === "已批准"
+                                ? "text-emerald-700"
+                                : lv.status === "已驳回"
+                                  ? "text-rose-700"
+                                  : "text-amber-700"
+                            }
+                          >
+                            {lv.status}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 mt-0.5">{lv.reason}</div>
+                        {lv.reviewerNote && (
+                          <div className="text-slate-700 mt-1">
+                            审批意见（{lv.reviewerName}）：{lv.reviewerNote}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </form>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 1-Click Check-in Card */}
       <div className="card-surface p-5 space-y-3">

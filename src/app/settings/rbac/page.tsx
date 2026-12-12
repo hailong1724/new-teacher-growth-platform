@@ -135,7 +135,7 @@ export default function SettingsRbacPage() {
             角色与权限管理
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            集中配置 9 类角色的功能菜单、敏感数据可见范围与操作权限；带锁标识受隐私或防锁定红线保护。
+            集中配置 {roleList.length} 类角色的功能菜单、敏感数据可见范围与操作权限；带锁标识受隐私或防锁定红线保护。
           </p>
         </div>
         {user && (

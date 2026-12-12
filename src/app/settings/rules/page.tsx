@@ -5,7 +5,7 @@ import { History, Plus, Send, Sliders, Webhook, X } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { PROJECTS, CAMPUSES, ROLES, WEBHOOK_EVENT_LABELS } from "@/lib/domain";
+import { PROJECTS, CAMPUSES, DRAW_GROUPS, ROLES, WEBHOOK_EVENT_LABELS } from "@/lib/domain";
 
 interface AuditLog {
   id: string;
@@ -35,10 +35,12 @@ export default function SettingsRulesPage() {
     businessWeight: 20,
     dailyWeight: 20,
     pointsThreshold: 50,
+    maxRetrainRounds: 1,
     shortChurnDays: 90,
     mentorOverdueDays: 7,
     mentorOverdueDaysLate: 14,
     projects: [...PROJECTS] as string[],
+    drawGroups: [...DRAW_GROUPS] as string[],
     campuses: [...CAMPUSES] as string[],
     webhookEnabled: false,
     webhookPlatform: "wecom",
@@ -46,6 +48,7 @@ export default function SettingsRulesPage() {
     webhookEvents: Object.keys(WEBHOOK_EVENT_LABELS),
   });
   const [newProjectInput, setNewProjectInput] = useState("");
+  const [newDrawGroupInput, setNewDrawGroupInput] = useState("");
   const [newCampusInput, setNewCampusInput] = useState("");
   const [showBatchCampuses, setShowBatchCampuses] = useState(false);
   const [batchCampusesText, setBatchCampusesText] = useState("");
@@ -66,6 +69,7 @@ export default function SettingsRulesPage() {
             businessWeight: d.config.businessWeight ?? 20,
             dailyWeight: d.config.dailyWeight ?? 20,
             pointsThreshold: d.config.pointsThreshold ?? 50,
+            maxRetrainRounds: d.config.maxRetrainRounds ?? 1,
             shortChurnDays: d.config.shortChurnDays ?? 90,
             mentorOverdueDays: d.config.mentorOverdueDays ?? 7,
             mentorOverdueDaysLate: d.config.mentorOverdueDaysLate ?? 14,
@@ -73,6 +77,10 @@ export default function SettingsRulesPage() {
               Array.isArray(d.config.projects) && d.config.projects.length > 0
                 ? d.config.projects
                 : [...PROJECTS],
+            drawGroups:
+              Array.isArray(d.config.drawGroups) && d.config.drawGroups.length > 0
+                ? d.config.drawGroups
+                : [...DRAW_GROUPS],
             campuses:
               Array.isArray(d.config.campuses) && d.config.campuses.length > 0
                 ? d.config.campuses
@@ -118,6 +126,25 @@ export default function SettingsRulesPage() {
     setConfig({
       ...config,
       projects: config.projects.filter((p) => p !== name),
+    });
+  };
+
+  const handleAddDrawGroup = () => {
+    const trimmed = newDrawGroupInput.trim();
+    if (!trimmed) return;
+    if (config.drawGroups.includes(trimmed)) {
+      setNewDrawGroupInput("");
+      return;
+    }
+    setConfig({ ...config, drawGroups: [...config.drawGroups, trimmed] });
+    setNewDrawGroupInput("");
+  };
+
+  const handleRemoveDrawGroup = (name: string) => {
+    if (config.drawGroups.length <= 1) return;
+    setConfig({
+      ...config,
+      drawGroups: config.drawGroups.filter((g) => g !== name),
     });
   };
 
@@ -336,18 +363,81 @@ export default function SettingsRulesPage() {
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  训练营积分门槛（分）
+                  标准营积分门槛（分）
                 </label>
                 <input
                   type="number"
-                  min={1}
-                  max={55}
+                  min={0}
+                  max={100}
                   value={config.pointsThreshold}
                   onChange={(e) =>
                     setConfig({ ...config, pointsThreshold: Number(e.target.value) })
                   }
                   className="input-refined w-full px-3 py-2 text-xs font-bold"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  允许二培上限次数
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={config.maxRetrainRounds}
+                  onChange={(e) =>
+                    setConfig({ ...config, maxRetrainRounds: Number(e.target.value) })
+                  }
+                  className="input-refined w-full px-3 py-2 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            {/* 终试抽签组别字典 */}
+            <div className="pt-2 border-t border-slate-100 space-y-2.5">
+              <label className="block text-xs font-bold text-slate-700">
+                终试抽签组别字典（同步终试考核抽签队列）
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {config.drawGroups.map((g) => (
+                  <span
+                    key={g}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-50 text-violet-900 border border-violet-200 text-xs font-semibold"
+                  >
+                    {g}
+                    {config.drawGroups.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDrawGroup(g)}
+                        title={`移除 ${g}`}
+                        className="text-violet-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newDrawGroupInput}
+                  onChange={(e) => setNewDrawGroupInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddDrawGroup();
+                    }
+                  }}
+                  placeholder="输入新抽签组别名称"
+                  className="input-refined flex-1 px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddDrawGroup}
+                  className="px-3 py-1.5 rounded-xl border border-violet-200 bg-white hover:bg-violet-50 text-violet-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 添加组别
+                </button>
               </div>
             </div>
 

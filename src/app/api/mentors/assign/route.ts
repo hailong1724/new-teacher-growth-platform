@@ -26,12 +26,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "新师或导师不存在" }, { status: 404 });
     }
 
-    if (mentor.status === "暂停带教") {
-      return NextResponse.json({ error: `${mentor.name} 当前处于「暂停带教」状态` }, { status: 400 });
+    if (["暂停带教", "暂休", "停用"].includes(mentor.status)) {
+      return NextResponse.json({ error: `${mentor.name} 当前处于「${mentor.status}」状态` }, { status: 400 });
     }
 
     const activeCount = mentor.teachers.filter((t) =>
-      ["待入职", "项目试用期"].includes(t.stage)
+      ["待入职", "岗前培训中", "项目试用期"].includes(t.stage)
     ).length;
     if (teacher.mentorId !== mentor.id && activeCount >= mentor.maxCapacity) {
       return NextResponse.json(

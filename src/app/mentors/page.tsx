@@ -12,6 +12,8 @@ import {
   Award,
   BellRing,
   MapPin,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { CAMPUSES, PROJECTS } from "@/lib/domain";
@@ -125,6 +127,21 @@ export default function MentorManagementPage() {
     currentMentor: string;
   } | null>(null);
   const [reassignForm, setReassignForm] = useState({ mentorId: "", reason: "" });
+
+  // Edit mentor modal
+  const [editTarget, setEditTarget] = useState<MentorRow | null>(null);
+  const [editForm, setEditForm] = useState({
+    name: "",
+    project: "",
+    campus: "",
+    level: "认证导师",
+    specialty: "",
+    maxCapacity: 3,
+    status: "可带教",
+  });
+
+  // Delete mentor confirm modal
+  const [deleteTarget, setDeleteTarget] = useState<MentorRow | null>(null);
 
   const canManage = can("manage_mentors");
 
@@ -297,6 +314,9 @@ export default function MentorManagementPage() {
       });
       setMsg("已新增导师至资源池");
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "新增导师失败");
     }
   };
 
@@ -304,11 +324,70 @@ export default function MentorManagementPage() {
     id: string,
     patch: { maxCapacity?: number; status?: string; campus?: string }
   ) => {
-    await fetch("/api/mentors", {
+    setErr("");
+    setMsg("");
+    const res = await fetch("/api/mentors", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id, ...patch }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "更新导师信息失败");
+      return;
+    }
+    load();
+  };
+
+  const handleOpenEditMentor = (m: MentorRow) => {
+    setErr("");
+    setMsg("");
+    setEditForm({
+      name: m.name,
+      project: m.project,
+      campus: m.campus || "",
+      level: m.level,
+      specialty: m.specialty || "",
+      maxCapacity: m.maxCapacity,
+      status: m.status,
+    });
+    setEditTarget(m);
+  };
+
+  const handleEditMentorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setErr("");
+    const res = await fetch("/api/mentors", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: editTarget.id, ...editForm }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "更新导师信息失败");
+      return;
+    }
+    setEditTarget(null);
+    setMsg(`已更新导师「${data.mentor?.name || editTarget.name}」的档案信息`);
+    load();
+  };
+
+  const handleDeleteMentor = async () => {
+    if (!deleteTarget) return;
+    setErr("");
+    setMsg("");
+    const res = await fetch(`/api/mentors?id=${encodeURIComponent(deleteTarget.id)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "删除导师失败");
+      setDeleteTarget(null);
+      return;
+    }
+    setMsg(`已删除导师「${deleteTarget.name}」并自动解除其历史带教关系`);
+    setDeleteTarget(null);
     load();
   };
 
@@ -558,9 +637,11 @@ export default function MentorManagementPage() {
                           min={1}
                           max={8}
                           defaultValue={m.maxCapacity}
-                          onBlur={(e) =>
-                            handleUpdateMentor(m.id, { maxCapacity: Number(e.target.value) })
-                          }
+                          onBlur={(e) => {
+                            const val = Number(e.target.value);
+                            if (val === m.maxCapacity) return;
+                            handleUpdateMentor(m.id, { maxCapacity: val });
+                          }}
                           className="input-refined w-12 px-2 py-1 text-center font-bold"
                         />
                         <select
@@ -571,6 +652,30 @@ export default function MentorManagementPage() {
                           <option value="可带教">可带教</option>
                           <option value="暂停带教">暂停带教</option>
                         </select>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditMentor(m)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer whitespace-nowrap"
+                          title="编辑导师完整档案（姓名/项目/校区/等级/上限/状态）"
+                        >
+                          <Pencil className="w-3 h-3" /> 编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErr("");
+                            setMsg("");
+                            setDeleteTarget(m);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold cursor-pointer whitespace-nowrap"
+                          title={
+                            m.activeCount > 0
+                              ? "该导师名下尚有在带新师，需先转派后方可删除"
+                              : "删除该导师档案（需先解除在带新师与关联账号）"
+                          }
+                        >
+                          <Trash2 className="w-3 h-3" /> 删除
+                        </button>
                       </div>
                     )}
                   </div>
@@ -935,6 +1040,153 @@ export default function MentorManagementPage() {
               </button>
             </div>
           </form>
+        )}
+      </ModalPortal>
+
+      {/* Edit Mentor Modal */}
+      <ModalPortal open={Boolean(editTarget)} onClose={() => setEditTarget(null)}>
+        {editTarget && (
+          <form onSubmit={handleEditMentorSubmit} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">编辑导师档案：{editTarget.name}</h2>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">导师姓名 *</label>
+                <input
+                  required
+                  value={editForm.name}
+                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">改名后将同步反写其名下新师档案的带教导师名</p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">归属项目</label>
+                <select
+                  value={editForm.project}
+                  onChange={(e) => setEditForm({ ...editForm, project: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  {projects.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">常驻校区</label>
+                <select
+                  value={editForm.campus}
+                  onChange={(e) => setEditForm({ ...editForm, campus: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  <option value="">未设校区</option>
+                  {campuses.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">导师等级</label>
+                <select
+                  value={editForm.level}
+                  onChange={(e) => setEditForm({ ...editForm, level: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  <option value="精英导师">精英导师</option>
+                  <option value="资深导师">资深导师</option>
+                  <option value="认证导师">认证导师</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">同时带教上限</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={editForm.maxCapacity}
+                  onChange={(e) =>
+                    setEditForm({ ...editForm, maxCapacity: Number(e.target.value) })
+                  }
+                  className="input-refined w-full px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">带教状态</label>
+                <select
+                  value={editForm.status}
+                  onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                  className="input-refined w-full px-3 py-2"
+                >
+                  <option value="可带教">可带教</option>
+                  <option value="暂停带教">暂停带教</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">擅长领域</label>
+              <input
+                value={editForm.specialty}
+                onChange={(e) => setEditForm({ ...editForm, specialty: e.target.value })}
+                className="input-refined w-full px-3 py-2 text-sm"
+                placeholder="如：低幼绘本 / 体验课转化"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                保存修改
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* Delete Mentor Confirm Modal */}
+      <ModalPortal open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} maxWidth="max-w-md">
+        {deleteTarget && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">确认删除导师？</h2>
+            {deleteTarget.activeCount > 0 ? (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold space-y-1">
+                <div>「{deleteTarget.name}」当前仍有 {deleteTarget.activeCount} 名在带新师，无法直接删除。</div>
+                <div>请先在「导师库」卡片中将名下新师改派给其他导师后再删除。</div>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
+                <div>
+                  即将删除导师「<strong>{deleteTarget.name}</strong>」（{deleteTarget.project} · {deleteTarget.level}）。
+                </div>
+                <div>
+                  其历史带教关系将自动解除（新师档案的带教导师置空）；若该导师仍关联启用中的员工账号，删除将被拒绝。
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteMentor}
+                disabled={deleteTarget.activeCount > 0}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
         )}
       </ModalPortal>
     </PageWrapper>

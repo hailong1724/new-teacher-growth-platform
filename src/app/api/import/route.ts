@@ -391,7 +391,8 @@ export async function POST(req: NextRequest) {
             targets: [
               { role: "project_supervisor", project: teacher.project },
               { role: "mentor_supervisor" },
-              { role: "executive" },
+              { role: "teaching_center_mgr" },
+              { role: "director" },
             ],
             webhookLines: [
               `新师：${teacher.name}（${teacher.project} · ${teacher.targetCampus || "未设校区"}）`,

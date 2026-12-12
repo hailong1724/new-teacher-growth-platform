@@ -20,7 +20,15 @@ import {
   ArrowRightLeft,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
-import { ROLES, RoleKey, getDefaultHomePath, getTeacherRiskBadges } from "@/lib/domain";
+import {
+  GLOBAL_SCOPE_ROLES,
+  PROJECT_LEAD_ROLES,
+  ROLES,
+  RoleKey,
+  TRAINING_OPS_ROLES,
+  getDefaultHomePath,
+  getTeacherRiskBadges,
+} from "@/lib/domain";
 import {
   AnimatedNumber,
   ModalPortal,
@@ -162,6 +170,14 @@ export default function DashboardPage() {
   const [incompleteTeachers, setIncompleteTeachers] = useState<IncompleteTeacher[]>([]);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertItem[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketItem[]>([]);
+  const [admissionStats, setAdmissionStats] = useState({
+    trainerCount: 0,
+    transferCount: 0,
+    directorCount: 0,
+    hrCount: 0,
+    principalCount: 0,
+    retrainCount: 0,
+  });
   const [activeTicket, setActiveTicket] = useState<SupportTicketItem | null>(null);
   const [ticketReplyForm, setTicketReplyForm] = useState({
     status: "跟进中",
@@ -193,9 +209,17 @@ export default function DashboardPage() {
     }
 
     const fetchMentors =
-      hasRole("mentor_supervisor", "executive", "project_supervisor") || can("manage_mentors");
+      hasRole("mentor_supervisor", ...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES) || can("manage_mentors");
     const fetchAnalytics = can("view_analytics");
-    const fetchTickets = hasRole("hr", "mentor_supervisor", "executive");
+    const fetchTickets =
+      can("handle_support_tickets") ||
+      hasRole("hr_lead", "hr_specialist", "mentor_supervisor", ...GLOBAL_SCOPE_ROLES);
+    const fetchAdmissions =
+      can("decide_final_exam") ||
+      can("approve_admission_director") ||
+      can("submit_admission_hr") ||
+      can("approve_admission_principal") ||
+      hasRole("hr_specialist", "training_lead", "teaching_center_mgr", ...PROJECT_LEAD_ROLES);
 
     const tasks: Array<Promise<void>> = [
       fetch("/api/teachers")
@@ -260,6 +284,25 @@ export default function DashboardPage() {
       );
     }
 
+    if (fetchAdmissions) {
+      tasks.push(
+        fetch("/api/admissions")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((ad) => {
+            if (ad) {
+              setAdmissionStats({
+                trainerCount: (ad.trainerQueue || []).length,
+                transferCount: (ad.transferConfirmQueue || []).length,
+                directorCount: (ad.directorQueue || []).length,
+                hrCount: (ad.hrQueue || []).length,
+                principalCount: (ad.principalQueue || []).length,
+                retrainCount: (ad.retrainPool || []).length,
+              });
+            }
+          })
+      );
+    }
+
     Promise.all(tasks).finally(() => setLoading(false));
   }, [user, can, hasRole, activeViewRole, router]);
 
@@ -288,7 +331,7 @@ export default function DashboardPage() {
   const independent = teachers.filter((t) => t.stage === "独立阶段");
   const excellentCount = teachers.filter((t) => t.isExcellent).length;
   const pendingApproval = teachers.filter(
-    (t) => t.probationReview?.status === "待主管审批"
+    (t) => t.probationReview?.status === "待主管审批" || t.probationReview?.status === "待复核"
   );
   const showSensitive = can("view_sensitive_gpi");
   const riskTeachers = teachers.filter(
@@ -335,9 +378,59 @@ export default function DashboardPage() {
   const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
 
   const projectIncomplete =
-    effectiveRole === "project_supervisor" && userProjects.length > 0 && !hasRole("executive", "hr", "training_ops")
+    (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") &&
+    userProjects.length > 0 &&
+    !hasRole(...GLOBAL_SCOPE_ROLES, ...TRAINING_OPS_ROLES)
       ? incompleteTeachers.filter((item) => userProjects.includes(item.project))
       : incompleteTeachers;
+
+  const renderAdmissionBanner = () => {
+    const items: Array<{ label: string; count: number; href: string; tone: string }> = [];
+    if (effectiveRole === "director" && admissionStats.directorCount > 0) {
+      items.push({ label: "待总监审批（Gate 2）", count: admissionStats.directorCount, href: "/admissions", tone: "bg-violet-50 border-violet-200 text-violet-900" });
+    }
+    if (effectiveRole === "principal" && admissionStats.principalCount > 0) {
+      items.push({ label: "待校长终审确认（Gate 4）", count: admissionStats.principalCount, href: "/admissions", tone: "bg-fuchsia-50 border-fuchsia-200 text-fuchsia-900" });
+    }
+    if ((effectiveRole === "hr_lead" || effectiveRole === "hr_specialist") && admissionStats.hrCount > 0) {
+      items.push({ label: "待人力核验提交校长（Gate 3）", count: admissionStats.hrCount, href: "/admissions", tone: "bg-teal-50 border-teal-200 text-teal-900" });
+    }
+    if (effectiveRole === "trainer" && admissionStats.trainerCount > 0) {
+      items.push({ label: "待培训师终试拍板（Gate 1）", count: admissionStats.trainerCount, href: "/admissions", tone: "bg-indigo-50 border-indigo-200 text-indigo-900" });
+    }
+    if (
+      (effectiveRole === "project_supervisor" || effectiveRole === "project_manager" || effectiveRole === "teaching_center_mgr") &&
+      admissionStats.transferCount > 0
+    ) {
+      items.push({ label: "跨项目转岗待确认接收", count: admissionStats.transferCount, href: "/admissions", tone: "bg-amber-50 border-amber-200 text-amber-900" });
+    }
+    if (
+      (effectiveRole === "training_lead" || effectiveRole === "training_specialist") &&
+      admissionStats.retrainCount > 0
+    ) {
+      items.push({ label: "二培待分班池", count: admissionStats.retrainCount, href: "/preservice", tone: "bg-amber-50 border-amber-200 text-amber-900" });
+    }
+    if (items.length === 0) return null;
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {items.map((it) => (
+          <Link
+            key={it.label}
+            href={it.href}
+            className={`p-4 rounded-2xl border flex items-center justify-between gap-3 transition-shadow hover:shadow-sm ${it.tone}`}
+          >
+            <div>
+              <div className="text-xs font-bold">{it.label}</div>
+              <div className="text-lg font-extrabold mt-0.5">{it.count} 名候选人待处理</div>
+            </div>
+            <span className="px-3 py-1.5 rounded-xl bg-white/90 text-xs font-bold shadow-xs whitespace-nowrap">
+              立即前往 →
+            </span>
+          </Link>
+        ))}
+      </div>
+    );
+  };
 
   const renderRoleViewSwitcher = () =>
     dashboardRoles.length > 1 ? (
@@ -694,23 +787,36 @@ export default function DashboardPage() {
     );
 
   // ------------------------------------------------------------------
-  // 1. 机构管理者（executive）：经营总览台
+  // 1. 校长 / 素养智学部总监 / 教学管理中心经理：经营总览与审批台
   // ------------------------------------------------------------------
-  if (effectiveRole === "executive") {
+  if (
+    effectiveRole === "principal" ||
+    effectiveRole === "director" ||
+    effectiveRole === "teaching_center_mgr"
+  ) {
     return (
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · 机构经营总览台
+            {user.name} · {ROLES[effectiveRole]?.label || "管理总览台"}
           </h1>
-          <Link
-            href="/analytics"
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-          >
-            <BarChart3 className="w-4 h-4" /> 进入人才分析与经营总览
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/admissions"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <CheckCircle2 className="w-4 h-4 text-indigo-600" /> 录用审批工作台
+            </Link>
+            <Link
+              href="/analytics"
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <BarChart3 className="w-4 h-4" /> 进入人才分析与经营总览
+            </Link>
+          </div>
         </div>
+        {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem className="card-surface p-5">
@@ -866,9 +972,9 @@ export default function DashboardPage() {
   }
 
   // ------------------------------------------------------------------
-  // 2. 项目主管（project_supervisor）：本项目管理台
+  // 2. 项目经理 / 项目主管：本项目管理与转正复核台
   // ------------------------------------------------------------------
-  if (effectiveRole === "project_supervisor") {
+  if (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") {
     const projectLabel =
       userProjects.length > 0 ? userProjects.join(" / ") : "本项目";
     return (
@@ -876,15 +982,24 @@ export default function DashboardPage() {
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · {projectLabel}主管工作台
+            {user.name} · {projectLabel}{ROLES[effectiveRole]?.shortLabel || "项目"}工作台
           </h1>
-          <Link
-            href="/final-exam"
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Award className="w-4 h-4" /> 终试打分与拍板
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/admissions"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <CheckCircle2 className="w-4 h-4 text-indigo-600" /> 录用审批与跨项目接收
+            </Link>
+            <Link
+              href="/final-exam"
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Award className="w-4 h-4" /> 终试考核查看
+            </Link>
+          </div>
         </div>
+        {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem className="card-surface p-5">
@@ -1179,22 +1294,22 @@ export default function DashboardPage() {
   }
 
   // ------------------------------------------------------------------
-  // 4. 师训运营（training_ops）：训练营运营台
+  // 4. 新师培训主管 / 师训专员：训练营运营台
   // ------------------------------------------------------------------
-  if (effectiveRole === "training_ops") {
+  if (effectiveRole === "training_lead" || effectiveRole === "training_specialist") {
     return (
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · 师训运营工作台
+            {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
           </h1>
           <div className="flex flex-wrap gap-2">
             <Link
               href="/preservice"
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
             >
-              <ClipboardCheck className="w-4 h-4" /> 全班按天打分
+              <ClipboardCheck className="w-4 h-4" /> 职前训练营管理
             </Link>
             <Link
               href="/final-exam"
@@ -1204,6 +1319,7 @@ export default function DashboardPage() {
             </Link>
           </div>
         </div>
+        {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem className="card-surface p-5">
@@ -1349,7 +1465,7 @@ export default function DashboardPage() {
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · 培训师授课打分台
+            {user.name} · 培训师授课与终试拍板台
           </h1>
           <div className="flex flex-wrap gap-2">
             <Link
@@ -1362,10 +1478,11 @@ export default function DashboardPage() {
               href="/final-exam"
               className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
             >
-              <Award className="w-4 h-4 text-indigo-600" /> 终试评委打分
+              <Award className="w-4 h-4 text-indigo-600" /> 终试评委打分与拍板
             </Link>
           </div>
         </div>
+        {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem className="card-surface p-5">
@@ -1495,16 +1612,22 @@ export default function DashboardPage() {
   }
 
   // ------------------------------------------------------------------
-  // 6. 人力 HRBP（hr）：招录与入离职台
+  // 6. 人力招聘主管 / 专员：招录、Gate 3 核验与入离职台
   // ------------------------------------------------------------------
   return (
     <PageWrapper className="space-y-6">
       {renderRoleViewSwitcher()}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-          {user.name} · 人力 HRBP 工作台
+          {user.name} · {ROLES[effectiveRole]?.label || "人力工作台"}
         </h1>
         <div className="flex flex-wrap gap-2">
+          <Link
+            href="/admissions"
+            className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <CheckCircle2 className="w-4 h-4 text-teal-600" /> Gate 3 录用核验
+          </Link>
           {can("manage_teachers") && (
             <Link
               href="/teachers?action=new"
@@ -1523,6 +1646,7 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+      {renderAdmissionBanner()}
 
       <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StaggerItem className="card-surface p-5">

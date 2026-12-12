@@ -1,6 +1,8 @@
 import { cookies, headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import {
+  GLOBAL_SCOPE_ROLES,
+  PROJECT_LEAD_ROLES,
   RoleKey,
   canViewSensitiveRisk,
   normalizeRoles,
@@ -147,15 +149,6 @@ export function userHasRole(
   return targetRoles.some((r) => list.includes(r));
 }
 
-const GLOBAL_SCOPE_ROLES: RoleKey[] = [
-  "sys_admin",
-  "executive",
-  "hr",
-  "training_ops",
-  "mentor_supervisor",
-  "trainer",
-];
-
 /**
  * 判断用户是否拥有跨项目全机构档案视角。
  */
@@ -166,13 +159,13 @@ export function hasGlobalTeacherScope(
 }
 
 /**
- * 若用户仅具有项目主管范围（非全局角色），返回其管辖的项目列表；否则返回 null（表示全项目）。
+ * 若用户受限于项目级管辖（项目经理 / 项目主管 / 分项目培训师），返回其管辖的项目列表；全局角色返回 null。
  */
 export function getScopedProjects(
   user: { role?: RoleKey; roles?: RoleKey[]; project?: string; projects?: string[] } | null | undefined
 ): string[] | null {
   if (!user || hasGlobalTeacherScope(user)) return null;
-  if (userHasRole(user, "project_supervisor")) {
+  if (userHasRole(user, ...PROJECT_LEAD_ROLES, "trainer")) {
     const projs =
       user.projects && user.projects.length > 0
         ? user.projects
@@ -194,13 +187,14 @@ export function buildTeacherWhereForUser(user: SessionUser): Record<string, unkn
 
   const orClauses: Array<Record<string, unknown>> = [];
 
-  if (userHasRole(user, "project_supervisor")) {
+  if (userHasRole(user, ...PROJECT_LEAD_ROLES, "trainer")) {
     const scoped = getScopedProjects(user);
     if (scoped && scoped.length > 0) {
       orClauses.push({ project: { in: scoped } });
-      orClauses.push({ pendingTransferProject: { in: scoped } });
-    } else {
-      // 未配置任何管辖项目的项目主管不可越权查看全线
+      if (userHasRole(user, ...PROJECT_LEAD_ROLES)) {
+        orClauses.push({ pendingTransferProject: { in: scoped } });
+      }
+    } else if (!userHasRole(user, "mentor")) {
       orClauses.push({ id: "__no_project_assigned__" });
     }
   }
@@ -241,12 +235,14 @@ export function canAccessTeacher(
   if (!user) return false;
   if (hasGlobalTeacherScope(user)) return true;
 
-  if (userHasRole(user, "project_supervisor")) {
+  if (userHasRole(user, ...PROJECT_LEAD_ROLES, "trainer")) {
     const scoped = getScopedProjects(user);
     if (
       scoped &&
       (scoped.includes(teacher.project) ||
-        (teacher.pendingTransferProject && scoped.includes(teacher.pendingTransferProject)))
+        (userHasRole(user, ...PROJECT_LEAD_ROLES) &&
+          teacher.pendingTransferProject &&
+          scoped.includes(teacher.pendingTransferProject)))
     ) {
       return true;
     }
@@ -285,7 +281,7 @@ export function canMentorTeacher(
 }
 
 /**
- * 校验项目主管拍板/审批写操作归属：全局角色或覆盖该项目管辖范围。
+ * 校验项目主管/项目经理拍板/审批写操作归属：全局角色或覆盖该项目管辖范围。
  */
 export function canSuperviseTeacherProject(
   user: SessionUser | null | undefined,
@@ -293,7 +289,21 @@ export function canSuperviseTeacherProject(
 ): boolean {
   if (!user) return false;
   if (hasGlobalTeacherScope(user)) return true;
-  if (!userHasRole(user, "project_supervisor")) return false;
+  if (!userHasRole(user, ...PROJECT_LEAD_ROLES)) return false;
+  const scoped = getScopedProjects(user);
+  return Boolean(scoped && scoped.includes(teacher.project));
+}
+
+/**
+ * 校验培训师对自己所负责项目的终试拍板与职前评价归属。
+ */
+export function canTrainTeacherProject(
+  user: SessionUser | null | undefined,
+  teacher: { project: string }
+): boolean {
+  if (!user) return false;
+  if (hasGlobalTeacherScope(user)) return true;
+  if (!userHasRole(user, "trainer")) return false;
   const scoped = getScopedProjects(user);
   return Boolean(scoped && scoped.includes(teacher.project));
 }

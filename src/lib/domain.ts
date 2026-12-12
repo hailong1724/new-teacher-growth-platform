@@ -1,12 +1,17 @@
 export type RoleKey =
   | "sys_admin"
-  | "executive"
+  | "principal"
+  | "director"
+  | "teaching_center_mgr"
+  | "project_manager"
   | "project_supervisor"
+  | "hr_lead"
+  | "hr_specialist"
+  | "training_lead"
+  | "training_specialist"
+  | "trainer"
   | "mentor_supervisor"
   | "mentor"
-  | "training_ops"
-  | "trainer"
-  | "hr"
   | "new_teacher";
 
 export interface RoleDefinition {
@@ -23,11 +28,29 @@ export const ROLES: Record<RoleKey, RoleDefinition> = {
     shortLabel: "管理员",
     badgeColor: "bg-blue-950 text-white border-blue-900",
   },
-  executive: {
-    key: "executive",
-    label: "机构管理者",
-    shortLabel: "管理者",
+  principal: {
+    key: "principal",
+    label: "校长",
+    shortLabel: "校长",
     badgeColor: "bg-slate-900 text-white border-slate-800",
+  },
+  director: {
+    key: "director",
+    label: "素养智学部总监",
+    shortLabel: "总监",
+    badgeColor: "bg-purple-900 text-white border-purple-800",
+  },
+  teaching_center_mgr: {
+    key: "teaching_center_mgr",
+    label: "教学管理中心经理",
+    shortLabel: "教管经理",
+    badgeColor: "bg-cyan-900 text-white border-cyan-800",
+  },
+  project_manager: {
+    key: "project_manager",
+    label: "项目经理",
+    shortLabel: "项目经理",
+    badgeColor: "bg-indigo-700 text-white border-indigo-600",
   },
   project_supervisor: {
     key: "project_supervisor",
@@ -35,9 +58,39 @@ export const ROLES: Record<RoleKey, RoleDefinition> = {
     shortLabel: "项目主管",
     badgeColor: "bg-indigo-100 text-indigo-800 border-indigo-200",
   },
+  hr_lead: {
+    key: "hr_lead",
+    label: "人力招聘主管",
+    shortLabel: "招聘主管",
+    badgeColor: "bg-rose-100 text-rose-800 border-rose-200",
+  },
+  hr_specialist: {
+    key: "hr_specialist",
+    label: "人力招聘专员",
+    shortLabel: "招聘专员",
+    badgeColor: "bg-pink-50 text-pink-700 border-pink-200",
+  },
+  training_lead: {
+    key: "training_lead",
+    label: "新师培训主管",
+    shortLabel: "培训主管",
+    badgeColor: "bg-teal-100 text-teal-800 border-teal-200",
+  },
+  training_specialist: {
+    key: "training_specialist",
+    label: "师训运营专员",
+    shortLabel: "师训专员",
+    badgeColor: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  trainer: {
+    key: "trainer",
+    label: "新师培训师",
+    shortLabel: "培训师",
+    badgeColor: "bg-sky-100 text-sky-800 border-sky-200",
+  },
   mentor_supervisor: {
     key: "mentor_supervisor",
-    label: "导师管理主管",
+    label: "新师导师主管",
     shortLabel: "导师主管",
     badgeColor: "bg-violet-100 text-violet-800 border-violet-200",
   },
@@ -47,24 +100,6 @@ export const ROLES: Record<RoleKey, RoleDefinition> = {
     shortLabel: "导师",
     badgeColor: "bg-amber-100 text-amber-800 border-amber-200",
   },
-  training_ops: {
-    key: "training_ops",
-    label: "师训运营",
-    shortLabel: "师训",
-    badgeColor: "bg-teal-100 text-teal-800 border-teal-200",
-  },
-  trainer: {
-    key: "trainer",
-    label: "业务培训师",
-    shortLabel: "培训师",
-    badgeColor: "bg-sky-100 text-sky-800 border-sky-200",
-  },
-  hr: {
-    key: "hr",
-    label: "人力 HRBP",
-    shortLabel: "人力",
-    badgeColor: "bg-rose-100 text-rose-800 border-rose-200",
-  },
   new_teacher: {
     key: "new_teacher",
     label: "新教师",
@@ -73,14 +108,67 @@ export const ROLES: Record<RoleKey, RoleDefinition> = {
   },
 };
 
-export const PROJECTS = [
-  "双语故事",
-  "宝贝素养",
-  "宝贝素质全能",
-  "人文素质全能",
-  "科学素质全能",
-  "双语一对一",
-] as const;
+export const LEGACY_ROLE_ALIAS: Record<string, RoleKey> = {
+  executive: "director",
+  hr: "hr_lead",
+  training_ops: "training_lead",
+};
+
+export const GLOBAL_SCOPE_ROLES: RoleKey[] = [
+  "sys_admin",
+  "principal",
+  "director",
+  "teaching_center_mgr",
+  "hr_lead",
+  "hr_specialist",
+  "training_lead",
+  "training_specialist",
+  "mentor_supervisor",
+];
+
+export const LEADERSHIP_ROLES: RoleKey[] = ["principal", "director", "teaching_center_mgr"];
+export const HR_ROLES: RoleKey[] = ["hr_lead", "hr_specialist"];
+export const TRAINING_OPS_ROLES: RoleKey[] = ["training_lead", "training_specialist"];
+export const PROJECT_LEAD_ROLES: RoleKey[] = ["project_manager", "project_supervisor"];
+export const TICKET_HANDLER_ROLES: RoleKey[] = [
+  "director",
+  "teaching_center_mgr",
+  "hr_lead",
+  "mentor_supervisor",
+];
+export const OFFICIAL_METRIC_ROLES: RoleKey[] = [
+  "director",
+  "teaching_center_mgr",
+  "hr_lead",
+  "training_lead",
+];
+export const SENSITIVE_RISK_ROLES: RoleKey[] = [
+  "principal",
+  "director",
+  "teaching_center_mgr",
+  "project_manager",
+  "project_supervisor",
+  "hr_lead",
+  "hr_specialist",
+  "training_lead",
+  "training_specialist",
+  "mentor_supervisor",
+];
+export const WORKBENCH_ROLES: RoleKey[] = [
+  "principal",
+  "director",
+  "teaching_center_mgr",
+  "project_manager",
+  "project_supervisor",
+  "hr_lead",
+  "hr_specialist",
+  "training_lead",
+  "training_specialist",
+  "trainer",
+  "mentor_supervisor",
+];
+
+export const PROJECTS = ["双语故事", "宝贝素养", "科学素养", "人文素养"] as const;
 
 export const CAMPUSES = [
   "海淀中关村校区",
@@ -92,11 +180,79 @@ export const CAMPUSES = [
 ] as const;
 
 export const DRAW_GROUPS = [
-  "双语故事+宝贝素养",
-  "宝贝素质周中组",
-  "人文科学素质组",
+  "双语故事",
+  "宝贝素养",
+  "科学素养",
+  "人文素养",
   "素养综合组",
 ] as const;
+
+export interface PreServiceTemplateItem {
+  code: string;
+  label: string;
+  day: string;
+  maxScore: number;
+  defaultScore: number;
+  category: "出勤" | "任务" | "演练" | "视频";
+}
+
+export const DEFAULT_STANDARD_TEMPLATE_ITEMS: PreServiceTemplateItem[] = [
+  { code: "day1Attendance", label: "Day1 出勤", day: "Day1", maxScore: 5, defaultScore: 5, category: "出勤" },
+  { code: "day1Task", label: "Day1 任务", day: "Day1", maxScore: 5, defaultScore: 5, category: "任务" },
+  { code: "day1Video", label: "Day1 首次课视频", day: "Day1", maxScore: 10, defaultScore: 8, category: "视频" },
+  { code: "day2Attendance", label: "Day2 出勤", day: "Day2", maxScore: 5, defaultScore: 5, category: "出勤" },
+  { code: "day2Task", label: "Day2 任务", day: "Day2", maxScore: 5, defaultScore: 5, category: "任务" },
+  { code: "day2Practice", label: "Day2 批课演练", day: "Day2", maxScore: 10, defaultScore: 8, category: "演练" },
+  { code: "day2Video", label: "Day2 录课视频", day: "Day2", maxScore: 10, defaultScore: 8, category: "视频" },
+  { code: "day3Attendance", label: "Day3 出勤", day: "Day3", maxScore: 5, defaultScore: 5, category: "出勤" },
+];
+
+export const DEFAULT_LITE_TEMPLATE_ITEMS: PreServiceTemplateItem[] = [
+  { code: "prepMock", label: "考前线上自学/磨课准备", day: "考前", maxScore: 10, defaultScore: 10, category: "演练" },
+];
+
+export function parsePreServiceTemplateItems(
+  raw?: string | null,
+  fallback: PreServiceTemplateItem[] = DEFAULT_STANDARD_TEMPLATE_ITEMS
+): PreServiceTemplateItem[] {
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed
+          .map((item) => {
+            const obj = item as Partial<PreServiceTemplateItem>;
+            return {
+              code: String(obj.code || "").trim(),
+              label: String(obj.label || "").trim(),
+              day: String(obj.day || "Day1").trim(),
+              maxScore: Number(obj.maxScore) || 5,
+              defaultScore: Number(obj.defaultScore) || 0,
+              category: (obj.category || "任务") as PreServiceTemplateItem["category"],
+            };
+          })
+          .filter((x) => x.code && x.label);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return fallback;
+}
+
+export function calcDynamicPreServicePoints(
+  items: PreServiceTemplateItem[],
+  scoresMap: Record<string, number>
+): number {
+  let sum = 0;
+  for (const item of items) {
+    const val = Number(scoresMap[item.code]);
+    if (Number.isFinite(val)) {
+      sum += Math.max(0, Math.min(item.maxScore, val));
+    }
+  }
+  return Number(sum.toFixed(1));
+}
 
 export const PRESERVICE_FOCUS_TAGS: string[] = [
   "课堂指令/CCQ清晰度",
@@ -193,10 +349,15 @@ export function calcRecommendedBusinessScore(
 export const STAGES = [
   "待入营",
   "职前培训中",
-  "职前淘汰",
+  "二培待分班",
+  "待总监审批",
+  "待人力核验",
+  "待校长终审",
   "待入职",
+  "岗前培训中",
   "项目试用期",
   "独立阶段",
+  "职前淘汰",
   "短期离职",
   "常规离职",
   "试用期淘汰",
@@ -204,6 +365,7 @@ export const STAGES = [
 
 export const CHURN_STAGES = ["短期离职", "常规离职", "试用期淘汰"] as const;
 export const ONBOARDED_STAGES = [
+  "岗前培训中",
   "项目试用期",
   "独立阶段",
   "短期离职",
@@ -252,11 +414,18 @@ export function parseStringListJson(raw?: string | null, fallbackItem?: string |
 
 export function normalizeRoles(rolesJson?: string | null, primaryRole?: string | null): RoleKey[] {
   const valid = new Set(Object.keys(ROLES));
-  const raw = parseStringListJson(rolesJson, primaryRole).filter((r): r is RoleKey =>
-    valid.has(r)
-  );
-  if (raw.length > 0) return raw;
-  return valid.has(String(primaryRole || "")) ? [primaryRole as RoleKey] : ["new_teacher"];
+  const mapOne = (r: string): RoleKey | null => {
+    const clean = r.trim();
+    if (valid.has(clean)) return clean as RoleKey;
+    if (LEGACY_ROLE_ALIAS[clean]) return LEGACY_ROLE_ALIAS[clean];
+    return null;
+  };
+  const raw = parseStringListJson(rolesJson, primaryRole)
+    .map(mapOne)
+    .filter((r): r is RoleKey => Boolean(r));
+  if (raw.length > 0) return Array.from(new Set(raw));
+  const fb = mapOne(String(primaryRole || ""));
+  return fb ? [fb] : ["new_teacher"];
 }
 
 /**
@@ -301,7 +470,7 @@ export function resolveDynamicOnboardWeeks(teacher: {
   if ((CHURN_STAGES as readonly string[]).includes(teacher.stage)) {
     return calcOnboardWeeks(teacher.onboardDate, teacher.churnRecord?.leaveDate);
   }
-  if (["项目试用期", "独立阶段"].includes(teacher.stage)) {
+  if (["岗前培训中", "项目试用期", "独立阶段"].includes(teacher.stage)) {
     return calcOnboardWeeks(teacher.onboardDate);
   }
   return teacher.onboardWeeks ?? 0;
@@ -335,9 +504,10 @@ export function classifyLeaveStage(params: {
  */
 export function canViewSensitiveRisk(roleOrRoles: RoleKey | RoleKey[]): boolean {
   const list = Array.isArray(roleOrRoles) ? roleOrRoles : [roleOrRoles];
-  return list.some((r) =>
-    ["hr", "training_ops", "mentor_supervisor", "project_supervisor", "executive"].includes(r)
-  );
+  return list.some((r) => {
+    const mapped = LEGACY_ROLE_ALIAS[r] || r;
+    return SENSITIVE_RISK_ROLES.includes(mapped);
+  });
 }
 
 export function evaluateFinalExamRule(
@@ -399,9 +569,8 @@ export function getDefaultHomePath(roleOrRoles: RoleKey | RoleKey[]): string {
     if (unique[0] === "new_teacher") return "/my-growth";
     if (unique[0] === "mentor") return "/mentor";
   }
-  // 多角色若含工作台角色，默认进综合工作台
-  const dashboardRoles = unique.filter((r) => !["sys_admin", "new_teacher", "mentor"].includes(r));
-  if (dashboardRoles.length > 0) return "/";
+  const hasWorkbench = unique.some((r) => WORKBENCH_ROLES.includes(r));
+  if (hasWorkbench) return "/";
   if (unique.includes("mentor")) return "/mentor";
   if (unique.includes("sys_admin")) return "/settings/rbac";
   if (unique.includes("new_teacher")) return "/my-growth";
@@ -561,14 +730,92 @@ export function getTeacherRiskBadges(
   return badges;
 }
 
+// ============ 岗前训练营（FY27 笃行·蓄力 P1–P5） ============
+
+export interface OnboardingScheduleDay {
+  dayKey: string;
+  title: string;
+  theme: string;
+  dateLabel: string;
+  sessions: string[];
+}
+
+export const DEFAULT_ONBOARDING_SCHEDULE: OnboardingScheduleDay[] = [
+  {
+    dayKey: "day1",
+    title: "播种·认知入门",
+    theme: "理念导入、课程体系通识、导师双选分组",
+    dateLabel: "Day1",
+    sessions: ["理念导入", "课程体系通识", "导师双选分组"],
+  },
+  {
+    dayKey: "day2",
+    title: "破土·教学基础",
+    theme: "儿童心理与课堂管控、进门测/出门测规范",
+    dateLabel: "Day2",
+    sessions: ["儿童心理与课堂管控", "进门测/出门测规范"],
+  },
+  {
+    dayKey: "day3",
+    title: "含苞·沟通转化",
+    theme: "家校沟通技巧、家长会流程与续班逻辑",
+    dateLabel: "Day3",
+    sessions: ["家校沟通技巧", "家长会流程与续班逻辑"],
+  },
+  {
+    dayKey: "day4",
+    title: "绽放·赛课结营",
+    theme: "暑假前3讲 8分钟展课 + 7分钟磨服赛课、积分兑换与结营颁奖",
+    dateLabel: "Day4",
+    sessions: ["暑假前3讲 8分钟展课 + 7分钟磨服赛课", "积分兑换与结营颁奖"],
+  },
+];
+
+export interface OnboardingRedemptionItem {
+  key: string;
+  name: string;
+  unitCost: number;
+  minEarned: number;
+  note: string;
+}
+
+export const ONBOARDING_REDEMPTION_CATALOG: OnboardingRedemptionItem[] = [
+  { key: "pass_card", name: "PASS 卡（结营必备）", unitCost: 20, minEarned: 0, note: "每期结营必备通行证" },
+  { key: "flower_set", name: "纪念耗材·鲜花（套）", unitCost: 20, minEarned: 0, note: "营期教具纪念耗材" },
+  { key: "shell", name: "纪念耗材·贝壳（个）", unitCost: 2, minEarned: 0, note: "课堂激励小物件" },
+  { key: "leaf", name: "纪念耗材·树叶（个）", unitCost: 2, minEarned: 0, note: "课堂激励小物件" },
+  { key: "yue_1v1", name: "圆姐 1v1 指导资格", unitCost: 30, minEarned: 90, note: "累计总分满 90 分方可用 30 分兑换" },
+];
+
+export const DEFAULT_REDEMPTION_WINDOWS: string[] = [
+  "第一次兑换窗口（Day2晚）",
+  "第二次兑换窗口（Day3晚）",
+  "第三次兑换窗口（结营前）",
+];
+
+export const ONBOARDING_POINT_CATEGORIES = [
+  "出勤打卡",
+  "作业完成",
+  "学习质量",
+  "课堂表现与游戏",
+  "导师磨课打分",
+] as const;
+
+export const ONBOARDING_AWARD_TAGS = ["最佳展课奖", "最佳磨服奖", "最具潜力奖"] as const;
+
 export const WEBHOOK_EVENT_LABELS: Record<string, string> = {
   teaching_alert: "自动亮灯 / 跨权限协助",
   support_ticket: "新师私密适应求助",
   checkin_question: "新师自打卡提问提醒",
+  admission_pending: "录用审批（总监/人力/校长）待办",
+  admission_retrain: "二培回流待分班提醒",
+  preservice_leave: "职前在线请假审批",
+  preservice_submission: "职前在线心得提交",
   cross_transfer: "跨项目转岗待接收",
   probation_pending: "转正评估待终审",
   probation_returned: "转正评估退回重评",
   mentor_overdue: "导师超期未交记录催办",
+  onboarding_camp: "岗前训练营节点提醒",
 };
 
 export function parseWebhookEvents(raw?: string | null): string[] {

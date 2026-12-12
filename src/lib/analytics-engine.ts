@@ -53,7 +53,7 @@ export const COHORT_SCOPES: Record<CohortScopeKey, CohortScopeMeta> = {
     label: "全部已入职新师（含试用期）",
     shortLabel: "全部已入职",
     description: "统计所有已办入职的新师（含试用期、已转正、已离职及试用期淘汰）",
-    stages: ["项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
+    stages: ["岗前培训中", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
     isNegativeOutcome: (stage) => ["短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },
   closed_only: {
@@ -69,7 +69,7 @@ export const COHORT_SCOPES: Record<CohortScopeKey, CohortScopeMeta> = {
     label: "算上职前淘汰的全部新师",
     shortLabel: "含职前淘汰",
     description: "把职前培训淘汰和入职后离职/淘汰合在一起看，方便对比招录筛选效果",
-    stages: ["职前淘汰", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
+    stages: ["职前淘汰", "岗前培训中", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"],
     isNegativeOutcome: (stage) =>
       ["职前淘汰", "短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },

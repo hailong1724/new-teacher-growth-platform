@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/security";
 
@@ -64,12 +65,15 @@ export async function ensureNewTeacherAccount(teacher: {
 /**
  * 新师离职或淘汰时自动停用其登录账号（保留全部历史数据）。
  */
-export async function deactivateTeacherAccount(teacherId: string): Promise<void> {
-  const linked = await prisma.user.findUnique({
+export async function deactivateTeacherAccount(
+  teacherId: string,
+  db: Prisma.TransactionClient = prisma
+): Promise<void> {
+  const linked = await db.user.findUnique({
     where: { teacherProfileId: teacherId },
   });
   if (!linked || !linked.isActive) return;
-  await prisma.user.update({
+  await db.user.update({
     where: { id: linked.id },
     data: { isActive: false },
   });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser, userHasPermission } from "@/lib/auth";
-import { CAMPUSES, PROJECTS, ROLES, parseWebhookEvents } from "@/lib/domain";
+import { CAMPUSES, DRAW_GROUPS, PROJECTS, ROLES, parseStringListJson, parseWebhookEvents } from "@/lib/domain";
 
 function parseCampuses(raw?: string | null): string[] {
   if (!raw) return [...CAMPUSES];
@@ -52,9 +52,13 @@ export async function GET() {
     const canSeeConfigAudit =
       canManageConfig || userHasPermission(user, "view_audit_logs");
 
-    const [config, cohorts, auditLogs, webhookLogs] = await Promise.all([
+    const [config, cohorts, templates, auditLogs, webhookLogs] = await Promise.all([
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
-      prisma.cohort.findMany({ orderBy: { startDate: "desc" } }),
+      prisma.cohort.findMany({ include: { template: true }, orderBy: { startDate: "desc" } }),
+      prisma.preServiceTemplate.findMany({
+        include: { _count: { select: { cohorts: true } } },
+        orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+      }),
       canSeeConfigAudit
         ? prisma.configAuditLog.findMany({ orderBy: { createdAt: "desc" }, take: 15 })
         : Promise.resolve([]),
@@ -64,6 +68,10 @@ export async function GET() {
     ]);
     const projects = parseProjects(config?.projectsJson);
     const campuses = parseCampuses(config?.campusesJson);
+    const drawGroups = (() => {
+      const list = parseStringListJson(config?.drawGroupsJson);
+      return list.length > 0 ? list : [...DRAW_GROUPS];
+    })();
     const webhookEvents = parseWebhookEvents(config?.webhookEventsJson);
     return NextResponse.json({
       config: {
@@ -75,8 +83,10 @@ export async function GET() {
         shortChurnDays: config?.shortChurnDays ?? 90,
         mentorOverdueDays: config?.mentorOverdueDays ?? 7,
         mentorOverdueDaysLate: config?.mentorOverdueDaysLate ?? 14,
+        maxRetrainRounds: config?.maxRetrainRounds ?? 1,
         projects,
         campuses,
+        drawGroups,
         webhookEnabled: config?.webhookEnabled ?? false,
         webhookPlatform: config?.webhookPlatform ?? "wecom",
         webhookUrl: canManageConfig ? (config?.webhookUrl ?? "") : "",
@@ -84,7 +94,9 @@ export async function GET() {
       },
       projects,
       campuses,
+      drawGroups,
       cohorts,
+      templates,
       auditLogs,
       webhookLogs,
     });
@@ -137,6 +149,28 @@ export async function PATCH(req: NextRequest) {
       1,
       90
     );
+    const maxRetrainRounds = clampInt(
+      body.maxRetrainRounds,
+      existing?.maxRetrainRounds ?? 1,
+      0,
+      5
+    );
+
+    let nextDrawGroups = (() => {
+      const list = parseStringListJson(existing?.drawGroupsJson);
+      return list.length > 0 ? list : [...DRAW_GROUPS];
+    })();
+    if (Array.isArray(body.drawGroups)) {
+      const cleaned = Array.from(
+        new Set(
+          (body.drawGroups as unknown[])
+            .map((x) => String(x || "").trim())
+            .filter((x) => x.length > 0)
+        )
+      );
+      if (cleaned.length > 0) nextDrawGroups = cleaned;
+    }
+    const drawGroupsJson = JSON.stringify(nextDrawGroups);
 
     let nextProjects = parseProjects(existing?.projectsJson);
     if (Array.isArray(body.projects)) {
@@ -200,7 +234,9 @@ export async function PATCH(req: NextRequest) {
         shortChurnDays,
         mentorOverdueDays,
         mentorOverdueDaysLate,
+        maxRetrainRounds,
         projectsJson,
+        drawGroupsJson,
         campusesJson,
         webhookEnabled,
         webhookPlatform,
@@ -216,7 +252,9 @@ export async function PATCH(req: NextRequest) {
         shortChurnDays,
         mentorOverdueDays,
         mentorOverdueDaysLate,
+        maxRetrainRounds,
         projectsJson,
+        drawGroupsJson,
         campusesJson,
         webhookEnabled,
         webhookPlatform,
@@ -229,13 +267,15 @@ export async function PATCH(req: NextRequest) {
       data: {
         operatorName: user.name,
         operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个，Webhook ${webhookEnabled ? `已开启(${webhookPlatform})` : "未开启"}`,
+        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，二培上限 ${maxRetrainRounds} 次，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个`,
       },
     });
 
     return NextResponse.json({
-      config: { ...updated, projects: nextProjects },
+      config: { ...updated, projects: nextProjects, campuses: nextCampuses, drawGroups: nextDrawGroups },
       projects: nextProjects,
+      campuses: nextCampuses,
+      drawGroups: nextDrawGroups,
     });
   } catch (err) {
     console.error("PATCH /api/config error:", err);

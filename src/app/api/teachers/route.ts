@@ -67,9 +67,13 @@ export async function GET(req: NextRequest) {
       prisma.teacherProfile.findMany({
         where,
         include: {
-          cohort: true,
+          cohort: { include: { template: true } },
           assessment: true,
           preService: true,
+          enrollments: { include: { cohort: { include: { template: true } } }, orderBy: { round: "asc" } },
+          submissions: { orderBy: { createdAt: "desc" } },
+          leaveRequests: { orderBy: { createdAt: "desc" } },
+          admissionApprovals: { orderBy: { createdAt: "asc" } },
           finalExams: { orderBy: { createdAt: "desc" } },
           mentorshipLogs: { orderBy: { logDate: "desc" } },
           teachingMetrics: { orderBy: { period: "desc" } },
@@ -96,7 +100,9 @@ export async function GET(req: NextRequest) {
       !userHasPermission(user, "record_mentorship") &&
       !userHasPermission(user, "manage_teachers");
     const canBypassBlindReview =
-      userHasPermission(user, "approve_probation") || userHasRole(user, "executive");
+      userHasPermission(user, "approve_probation") ||
+      userHasPermission(user, "decide_final_exam") ||
+      userHasRole(user, "director", "principal", "teaching_center_mgr");
 
     const sanitized = teachers.map((t) => {
       const dynamicWeeks = resolveDynamicOnboardWeeks(t);

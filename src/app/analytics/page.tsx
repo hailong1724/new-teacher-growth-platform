@@ -12,6 +12,7 @@ import {
   Database,
   Download,
   Lightbulb,
+  Pencil,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -343,6 +344,23 @@ export default function AnalyticsPage() {
   const [savingMetric, setSavingMetric] = useState(false);
   const [saveError, setSaveError] = useState("");
 
+  // 编辑已保存追踪指标
+  const [editMetricTarget, setEditMetricTarget] = useState<EvaluatedSavedMetric | null>(null);
+  const [editMetricForm, setEditMetricForm] = useState({
+    name: "",
+    dimension1: "",
+    dimension2: "",
+    targetValue1: "",
+    targetValue2: "",
+    cohortScope: "all_onboarded" as SaveMetricModalPayload["cohortScope"],
+    focusTarget: "churn" as SaveMetricModalPayload["focusTarget"],
+    scope: "personal" as SaveMetricModalPayload["scope"],
+    note: "",
+  });
+  const [editingMetric, setEditingMetric] = useState(false);
+  const [editMetricError, setEditMetricError] = useState("");
+  const [metricActionError, setMetricActionError] = useState("");
+
   const loadAnalytics = useCallback(
     async (
       nextDim1: string,
@@ -426,11 +444,58 @@ export default function AnalyticsPage() {
   };
 
   const handleDeleteMetric = async (id: string) => {
+    if (!window.confirm("确定移除该追踪指标吗？移除后需重新固定才能继续追踪。")) return;
+    setMetricActionError("");
     const res = await fetch(`/api/analytics/metrics?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    if (res.ok) {
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setMetricActionError((data as { error?: string }).error || "删除追踪指标失败");
+      return;
+    }
+    await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+  };
+
+  const handleOpenEditMetric = (m: EvaluatedSavedMetric) => {
+    setEditMetricError("");
+    setEditMetricForm({
+      name: m.name,
+      dimension1: m.dimension1,
+      dimension2: m.dimension2,
+      targetValue1: m.targetValue1,
+      targetValue2: m.targetValue2,
+      cohortScope: m.cohortScope,
+      focusTarget: m.focusTarget === "retention" ? "retention" : "churn",
+      scope: m.scope === "official" ? "official" : "personal",
+      note: m.note,
+    });
+    setEditMetricTarget(m);
+  };
+
+  const handleConfirmEditMetric = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editMetricTarget) return;
+    setEditingMetric(true);
+    setEditMetricError("");
+    try {
+      const res = await fetch("/api/analytics/metrics", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editMetricTarget.id,
+          ...editMetricForm,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setEditMetricError(json.error || "更新失败");
+        return;
+      }
+      setEditMetricTarget(null);
       await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+    } finally {
+      setEditingMetric(false);
     }
   };
 
@@ -618,7 +683,7 @@ export default function AnalyticsPage() {
           : data.gpiDeepAnalysis.core;
 
   const roleOrder =
-    user?.role === "executive"
+    user?.role === "director" || user?.role === "principal" || user?.role === "teaching_center_mgr"
       ? {
           execRows: "order-1",
           tracking: "order-2",
@@ -1231,6 +1296,12 @@ export default function AnalyticsPage() {
             </span>
           </div>
 
+          {metricActionError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+              {metricActionError}
+            </div>
+          )}
+
           {data.savedMetrics.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 py-6 px-4 text-center text-xs text-slate-500">
               还没有收藏追踪指标。可以在上面表格点 <strong className="text-indigo-700">+ 追踪</strong>，或在下面系统找出的规律里点「固定追踪」。
@@ -1253,15 +1324,25 @@ export default function AnalyticsPage() {
                         </div>
                         {((m.scope === "official" && data.canManageOfficialMetrics) ||
                           (m.scope !== "official" &&
-                            (m.ownerId === user?.id || hasRole("executive", "sys_admin")))) && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteMetric(m.id)}
-                            title="移除该追踪指标"
-                            className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            (m.ownerId === user?.id || hasRole("director", "teaching_center_mgr", "sys_admin")))) && (
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditMetric(m)}
+                              title="编辑该追踪指标"
+                              className="text-slate-400 hover:text-indigo-600 p-1 rounded-lg hover:bg-indigo-50 transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMetric(m.id)}
+                              title="移除该追踪指标"
+                              className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -2208,6 +2289,184 @@ export default function AnalyticsPage() {
                 className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-60"
               >
                 {savingMetric ? "保存中..." : "确认固定到看板"}
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* 编辑追踪指标弹窗 */}
+      <ModalPortal
+        open={Boolean(editMetricTarget)}
+        onClose={() => setEditMetricTarget(null)}
+        maxWidth="max-w-lg"
+      >
+        {editMetricTarget && (
+          <form onSubmit={handleConfirmEditMetric} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">编辑追踪指标</h2>
+            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-900">
+              {editMetricTarget.dim1Label} = {editMetricTarget.targetValue1}
+              {editMetricTarget.dim2Label && editMetricTarget.targetValue2
+                ? ` 且 ${editMetricTarget.dim2Label} = ${editMetricTarget.targetValue2}`
+                : ""}
+              （当前：{editMetricTarget.cohortScopeLabel} · 创建人 {editMetricTarget.createdBy}）
+            </div>
+            {editMetricError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+                {editMetricError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">指标名称 *</label>
+                <input
+                  required
+                  value={editMetricForm.name}
+                  onChange={(e) => setEditMetricForm({ ...editMetricForm, name: e.target.value })}
+                  className="input-refined w-full px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">主维度 *</label>
+                  <select
+                    required
+                    value={editMetricForm.dimension1}
+                    onChange={(e) =>
+                      setEditMetricForm({ ...editMetricForm, dimension1: e.target.value })
+                    }
+                    className="input-refined w-full px-3 py-2"
+                  >
+                    {data.dimensionCatalog.map((d) => (
+                      <option key={d.key} value={d.key}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">主维度目标分组值 *</label>
+                  <input
+                    required
+                    value={editMetricForm.targetValue1}
+                    onChange={(e) =>
+                      setEditMetricForm({ ...editMetricForm, targetValue1: e.target.value })
+                    }
+                    className="input-refined w-full px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">叠加维度（可选）</label>
+                  <select
+                    value={editMetricForm.dimension2}
+                    onChange={(e) =>
+                      setEditMetricForm({ ...editMetricForm, dimension2: e.target.value })
+                    }
+                    className="input-refined w-full px-3 py-2"
+                  >
+                    <option value="">不叠加（单条件）</option>
+                    {data.dimensionCatalog
+                      .filter((d) => d.key !== editMetricForm.dimension1)
+                      .map((d) => (
+                        <option key={d.key} value={d.key}>
+                          {d.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">叠加维度分组值</label>
+                  <input
+                    value={editMetricForm.targetValue2}
+                    disabled={!editMetricForm.dimension2}
+                    onChange={(e) =>
+                      setEditMetricForm({ ...editMetricForm, targetValue2: e.target.value })
+                    }
+                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">关注方向</label>
+                  <select
+                    value={editMetricForm.focusTarget}
+                    onChange={(e) =>
+                      setEditMetricForm({
+                        ...editMetricForm,
+                        focusTarget: e.target.value as "churn" | "retention",
+                      })
+                    }
+                    className="input-refined w-full px-3 py-2"
+                  >
+                    <option value="churn">容易流失 / 需重点提醒</option>
+                    <option value="retention">容易转正 / 高留存特征</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">指标治理层级</label>
+                  <select
+                    value={editMetricForm.scope}
+                    disabled={!data.canManageOfficialMetrics}
+                    onChange={(e) =>
+                      setEditMetricForm({
+                        ...editMetricForm,
+                        scope: e.target.value as "official" | "personal",
+                      })
+                    }
+                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                  >
+                    {data.canManageOfficialMetrics && (
+                      <option value="official">官方全局标签（反写档案）</option>
+                    )}
+                    <option value="personal">个人收藏视角（仅本人可见）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">统计范围</label>
+                  <select
+                    value={editMetricForm.cohortScope}
+                    onChange={(e) =>
+                      setEditMetricForm({
+                        ...editMetricForm,
+                        cohortScope: e.target.value as SaveMetricModalPayload["cohortScope"],
+                      })
+                    }
+                    className="input-refined w-full px-3 py-2"
+                  >
+                    {data.cohortScopes.map((s) => (
+                      <option key={s.key} value={s.key}>
+                        {s.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">业务观察备注</label>
+                <textarea
+                  rows={2}
+                  value={editMetricForm.note}
+                  onChange={(e) => setEditMetricForm({ ...editMetricForm, note: e.target.value })}
+                  placeholder="例如：该特征群前4周需安排导师重点跟进抗压训练"
+                  className="input-refined w-full px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditMetricTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={editingMetric}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {editingMetric ? "保存中..." : "保存修改"}
               </button>
             </div>
           </form>

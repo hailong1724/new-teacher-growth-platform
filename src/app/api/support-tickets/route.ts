@@ -1,20 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSessionUser, userHasRole } from "@/lib/auth";
-import { resolveDynamicOnboardWeeks } from "@/lib/domain";
+import { getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
+import { TICKET_HANDLER_ROLES, resolveDynamicOnboardWeeks } from "@/lib/domain";
 import { prisma } from "@/lib/prisma";
 import { notifyBusinessEvent } from "@/lib/notifications";
 
 /**
  * 新师私密适应求助通道 API：
  * - 新教师（new_teacher）：发起求助 & 查看本人求助和回复（不看 handlerNote 内部备注）
- * - 人力 HRBP / 导师主管 / 机构管理者：查看与处理全部求助工单（默认对带教导师及项目主管保密）
+ * - 具备 handle_support_tickets 权限角色（招聘主管/导师主管/教管经理/总监）：查看与处理（默认对导师、项目主管及招聘专员保密）
  */
 export async function GET() {
   try {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
-    const canHandleAll = userHasRole(user, "hr", "mentor_supervisor", "executive");
+    const canHandleAll = userHasPermission(user, "handle_support_tickets");
     const isNewTeacher = userHasRole(user, "new_teacher") && Boolean(user.teacherProfileId);
 
     if (!canHandleAll && !isNewTeacher) {
@@ -124,14 +124,10 @@ export async function POST(req: NextRequest) {
       body: safeMsg,
       linkUrl: "/",
       severity: "urgent",
-      targets: [
-        { role: "hr" },
-        { role: "mentor_supervisor" },
-        { role: "executive" },
-      ],
+      targets: TICKET_HANDLER_ROLES.map((role) => ({ role })),
       webhookLines: [
         `困惑分类：${category}`,
-        "详情仅限 HRBP / 导师主管 / 管理者登录平台保密查看，请及时跟进",
+        "详情仅限招聘主管 / 导师主管 / 教管经理 / 总监登录平台保密查看，请及时跟进",
       ],
     });
 
@@ -147,8 +143,8 @@ export async function PATCH(req: NextRequest) {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
-    if (!userHasRole(user, "hr", "mentor_supervisor", "executive")) {
-      return NextResponse.json({ error: "仅 HRBP、导师主管或管理者可处理求助工单" }, { status: 403 });
+    if (!userHasPermission(user, "handle_support_tickets")) {
+      return NextResponse.json({ error: "仅招聘主管、导师主管、教管经理或总监可处理求助工单" }, { status: 403 });
     }
 
     const body = await req.json();

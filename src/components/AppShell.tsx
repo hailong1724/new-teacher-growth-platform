@@ -23,16 +23,18 @@ import {
   X,
   Settings,
   Shield,
+  Flame,
   KeyRound,
   Sliders,
   Database,
   FileSearch,
   Lock,
+  ShieldCheck,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { PermissionKey } from "@/lib/rbac";
-import { ROLES, RoleKey } from "@/lib/domain";
+import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
 import { ModalPortal } from "./ui/MotionPrimitives";
 
 interface NavItem {
@@ -91,29 +93,14 @@ const NAV_ITEMS: NavItem[] = [
     href: "/",
     label: "工作台",
     icon: LayoutDashboard,
-    isVisible: (_u, _can, hasRole) =>
-      hasRole(
-        "executive",
-        "project_supervisor",
-        "mentor_supervisor",
-        "training_ops",
-        "trainer",
-        "hr"
-      ),
+    isVisible: (_u, _can, hasRole) => hasRole(...WORKBENCH_ROLES),
   },
   {
     href: "/teachers",
     label: "新师档案",
     icon: Users,
     isVisible: (_u, can, hasRole) =>
-      hasRole(
-        "executive",
-        "project_supervisor",
-        "mentor_supervisor",
-        "training_ops",
-        "trainer",
-        "hr"
-      ) || can("manage_teachers"),
+      hasRole(...WORKBENCH_ROLES) || can("manage_teachers"),
   },
   {
     href: "/preservice",
@@ -122,7 +109,8 @@ const NAV_ITEMS: NavItem[] = [
     isVisible: (_u, can, hasRole) =>
       can("score_preservice") ||
       can("manage_cohorts") ||
-      hasRole("executive", "training_ops", "trainer", "hr"),
+      can("manage_preservice_templates") ||
+      hasRole("director", "teaching_center_mgr", "training_lead", "training_specialist", "trainer", "hr_lead", "hr_specialist"),
   },
   {
     href: "/final-exam",
@@ -131,21 +119,40 @@ const NAV_ITEMS: NavItem[] = [
     isVisible: (_u, can, hasRole) =>
       can("judge_final_exam") ||
       can("draw_final_exam") ||
-      can("approve_probation") ||
-      hasRole("executive", "project_supervisor", "mentor_supervisor", "training_ops", "trainer"),
+      can("decide_final_exam") ||
+      hasRole("principal", "director", "teaching_center_mgr", "project_manager", "project_supervisor", "mentor_supervisor", "training_lead", "training_specialist", "trainer"),
+  },
+  {
+    href: "/admissions",
+    label: "录用审批",
+    icon: ShieldCheck,
+    isVisible: (_u, can, hasRole) =>
+      can("decide_final_exam") ||
+      can("approve_admission_director") ||
+      can("submit_admission_hr") ||
+      can("approve_admission_principal") ||
+      hasRole("hr_specialist", "training_lead", "teaching_center_mgr", "project_manager", "project_supervisor"),
   },
   {
     href: "/mentors",
     label: "导师管理与分配",
     icon: UserCog,
     isVisible: (_u, can, hasRole) =>
-      can("manage_mentors") || hasRole("project_supervisor", "training_ops", "executive"),
+      can("manage_mentors") ||
+      hasRole("project_manager", "project_supervisor", "training_lead", "director", "teaching_center_mgr"),
   },
   {
     href: "/mentor",
     label: "导师带教",
     icon: HeartHandshake,
     isVisible: (_u, can, hasRole) => hasRole("mentor") || can("record_mentorship"),
+  },
+  {
+    href: "/onboarding-camp",
+    label: "岗前训练营",
+    icon: Flame,
+    isVisible: (_u, can, hasRole) =>
+      hasRole(...WORKBENCH_ROLES, "mentor", "new_teacher") || can("manage_onboarding_camp"),
   },
   {
     href: "/my-growth",

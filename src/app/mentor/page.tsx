@@ -7,8 +7,10 @@ import {
   CheckCircle2,
   HeartHandshake,
   MessageSquareReply,
+  Pencil,
   PlusCircle,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import {
@@ -19,7 +21,7 @@ import {
   getTeacherRiskBadges,
   parseStringListJson,
 } from "@/lib/domain";
-import { PageWrapper } from "@/components/ui/MotionPrimitives";
+import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 
 interface MentorTeacher {
   id: string;
@@ -68,13 +70,16 @@ interface MentorTeacher {
     mentorReplyAt?: string | null;
     authorName: string;
     logDate: string;
+    createdAt: string;
   }>;
 }
 
 export default function MentorWorkbenchPage() {
   const { user, can } = useAuth();
   const [teachers, setTeachers] = useState<MentorTeacher[]>([]);
-  const [stageGroup, setStageGroup] = useState<"全部" | "待入职" | "项目试用期" | "独立阶段">("全部");
+  const [stageGroup, setStageGroup] = useState<
+    "全部" | "待入职" | "岗前培训中" | "项目试用期" | "独立阶段"
+  >("全部");
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [pointsThreshold, setPointsThreshold] = useState(50);
@@ -91,6 +96,34 @@ export default function MentorWorkbenchPage() {
   });
   const [replyDraftMap, setReplyDraftMap] = useState<Record<string, string>>({});
   const [toast, setToast] = useState("");
+  const [err, setErr] = useState("");
+
+  // 带教日志 24 小时内本人修订 / 删除（或 unlock_locked_records 特权留痕处理）
+  const canUnlockLogs = can("unlock_locked_records");
+  const isLogEditable = (l: MentorTeacher["mentorshipLogs"][number]) => {
+    const within24h =
+      Boolean(l.createdAt) && Date.now() - new Date(l.createdAt).getTime() <= 24 * 3600 * 1000;
+    return Boolean(
+      (user?.name && l.authorName === user.name && within24h) || canUnlockLogs
+    );
+  };
+  const [editLogTarget, setEditLogTarget] = useState<{
+    log: MentorTeacher["mentorshipLogs"][number];
+    teacherName: string;
+  } | null>(null);
+  const [editLogForm, setEditLogForm] = useState({
+    courseLevel: "体验课",
+    score: "",
+    strengths: "",
+    improvements: "",
+    prevIssueImproved: "",
+    assistType: "",
+    logDate: "",
+  });
+  const [deleteLogTarget, setDeleteLogTarget] = useState<{
+    log: MentorTeacher["mentorshipLogs"][number];
+    teacherName: string;
+  } | null>(null);
 
   const load = () => {
     Promise.all([
@@ -98,7 +131,7 @@ export default function MentorWorkbenchPage() {
       fetch("/api/config").then((r) => r.json()),
     ]).then(([tRes, cRes]) => {
       const list = ((tRes.teachers || []) as MentorTeacher[]).filter((t) =>
-        ["待入职", "项目试用期", "独立阶段"].includes(t.stage)
+        ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage)
       );
       setTeachers(list);
       if ((!activeId || !list.some((t) => t.id === activeId)) && list[0]) {
@@ -159,6 +192,7 @@ export default function MentorWorkbenchPage() {
   const handleReplyCheckin = async (logId: string) => {
     const mentorReply = replyDraftMap[logId]?.trim();
     if (!mentorReply) return;
+    setErr("");
     const res = await fetch("/api/mentorship", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -172,13 +206,77 @@ export default function MentorWorkbenchPage() {
       setToast("已回复新师自打卡疑问");
       setReplyDraftMap((prev) => ({ ...prev, [logId]: "" }));
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr((data as { error?: string }).error || "回复打卡提问失败");
     }
+  };
+
+  const handleOpenEditLog = (
+    l: MentorTeacher["mentorshipLogs"][number],
+    teacherName: string
+  ) => {
+    setEditLogForm({
+      courseLevel: l.courseLevel || "体验课",
+      score: l.score != null ? String(l.score) : "",
+      strengths: l.strengths || "",
+      improvements: l.improvements || "",
+      prevIssueImproved: l.prevIssueImproved || "",
+      assistType: l.assistType || "",
+      logDate: l.logDate || new Date().toISOString().slice(0, 10),
+    });
+    setEditLogTarget({ log: l, teacherName });
+  };
+
+  const handleEditLogSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLogTarget) return;
+    const res = await fetch("/api/mentorship", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "edit_log",
+        id: editLogTarget.log.id,
+        courseLevel: editLogForm.courseLevel,
+        score: editLogForm.score,
+        strengths: editLogForm.strengths,
+        improvements: editLogForm.improvements,
+        prevIssueImproved: editLogForm.prevIssueImproved,
+        assistType: editLogForm.assistType,
+        logDate: editLogForm.logDate,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setToast(data.error || "修改带教记录失败");
+      return;
+    }
+    setEditLogTarget(null);
+    setToast(`已修订 ${editLogTarget.teacherName} 的「${editLogTarget.log.logType}」`);
+    load();
+  };
+
+  const handleDeleteLog = async () => {
+    if (!deleteLogTarget) return;
+    const res = await fetch(`/api/mentorship?id=${encodeURIComponent(deleteLogTarget.log.id)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setToast(data.error || "删除带教记录失败");
+      setDeleteLogTarget(null);
+      return;
+    }
+    setToast(`已删除 ${deleteLogTarget.teacherName} 的「${deleteLogTarget.log.logType}」`);
+    setDeleteLogTarget(null);
+    load();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetId = activeTeacher?.id;
     if (!targetId) return;
+    setErr("");
     const res = await fetch("/api/mentorship", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -197,6 +295,9 @@ export default function MentorWorkbenchPage() {
         assistType: "",
       });
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr((data as { error?: string }).error || "保存带教记录失败");
     }
   };
 
@@ -213,6 +314,10 @@ export default function MentorWorkbenchPage() {
             {
               k: "待入职",
               label: `待入职提前准备 (${teachers.filter((t) => t.stage === "待入职").length})`,
+            },
+            {
+              k: "岗前培训中",
+              label: `岗前培训中 (${teachers.filter((t) => t.stage === "岗前培训中").length})`,
             },
             {
               k: "项目试用期",
@@ -395,6 +500,11 @@ export default function MentorWorkbenchPage() {
                 {toast && (
                   <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0" /> {toast}
+                  </div>
+                )}
+                {err && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" /> {err}
                   </div>
                 )}
 
@@ -669,6 +779,26 @@ export default function MentorWorkbenchPage() {
                           )}
                         </span>
                       </div>
+                      <div className="flex justify-end gap-1.5">
+                        {isLogEditable(l) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditLog(l, activeTeacher.name)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" /> 修订
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteLogTarget({ log: l, teacherName: activeTeacher.name })}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" /> 删除
+                            </button>
+                          </>
+                        )}
+                      </div>
                       {l.strengths && <p className="text-slate-700">优势：{l.strengths}</p>}
                       {l.improvements && <p className="text-slate-700">改进/困惑：{l.improvements}</p>}
                       {l.mentorReply && (
@@ -704,6 +834,154 @@ export default function MentorWorkbenchPage() {
           )}
         </>
       )}
+      {/* 修订带教记录 Modal */}
+      <ModalPortal open={Boolean(editLogTarget)} onClose={() => setEditLogTarget(null)}>
+        {editLogTarget && (
+          <form onSubmit={handleEditLogSubmit} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              修订带教记录：{editLogTarget.teacherName}
+            </h2>
+            <div className="text-xs text-slate-500">
+              {editLogTarget.log.logType} · 原提交人：{editLogTarget.log.authorName} · {editLogTarget.log.logDate}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">课级</label>
+                <select
+                  value={editLogForm.courseLevel}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                >
+                  {["体验课", "S1", "S2", "L1", "常规课"].map((lv) => (
+                    <option key={lv} value={lv}>{lv}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">评分</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editLogForm.score}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, score: e.target.value })}
+                  className="input-refined w-full px-2 py-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">记录日期</label>
+                <input
+                  type="date"
+                  required
+                  value={editLogForm.logDate}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, logDate: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">上次重点问题跟进</label>
+                <select
+                  value={editLogForm.prevIssueImproved}
+                  onChange={(e) =>
+                    setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
+                  }
+                  className="input-refined w-full px-2 py-2"
+                >
+                  <option value="">首次记录 / 不适用</option>
+                  <option value="明显改善">明显改善</option>
+                  <option value="部分改善">部分改善</option>
+                  <option value="仍需跟进">仍需跟进</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">需要跨角色协助？</label>
+                <select
+                  value={editLogForm.assistType}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                >
+                  <option value="">无需协助（正常带教推进）</option>
+                  {MENTOR_ASSIST_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">优势亮点</label>
+              <textarea
+                rows={2}
+                required
+                value={editLogForm.strengths}
+                onChange={(e) => setEditLogForm({ ...editLogForm, strengths: e.target.value })}
+                className="input-refined w-full px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">待改进项</label>
+              <textarea
+                rows={2}
+                required
+                value={editLogForm.improvements}
+                onChange={(e) => setEditLogForm({ ...editLogForm, improvements: e.target.value })}
+                className="input-refined w-full px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditLogTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                保存修订
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* 删除带教记录确认 Modal */}
+      <ModalPortal
+        open={Boolean(deleteLogTarget)}
+        onClose={() => setDeleteLogTarget(null)}
+        maxWidth="max-w-md"
+      >
+        {deleteLogTarget && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">确认删除该带教记录？</h2>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              即将删除 {deleteLogTarget.teacherName} 的「{deleteLogTarget.log.logType}」
+              （{deleteLogTarget.log.logDate} · 提交人：{deleteLogTarget.log.authorName}），删除后将写入操作审计留痕，且不可恢复。
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteLogTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteLog}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
     </PageWrapper>
   );
 }

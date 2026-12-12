@@ -13,6 +13,7 @@ import {
   FileText,
   HeartHandshake,
   Lock,
+  Pencil,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -39,7 +40,10 @@ import {
   CAMPUSES,
   DRAW_GROUPS,
   LEAVE_REASON_TAXONOMY,
+  MENTOR_ASSIST_OPTIONS,
+  PROJECT_LEAD_ROLES,
   PROJECTS,
+  TRAINING_OPS_ROLES,
   calcRecommendedBusinessScore,
   getTeacherRiskBadges,
 } from "@/lib/domain";
@@ -133,6 +137,7 @@ interface FullTeacher {
   } | null;
   finalExams: Array<{
     id: string;
+    round?: number;
     drawGroup: string;
     drawOrder: number;
     judgeName: string;
@@ -145,6 +150,24 @@ interface FullTeacher {
     transferProject: string | null;
     strengths: string;
     improvements: string;
+  }>;
+  admissionApprovals?: Array<{
+    id: string;
+    round: number;
+    gate: string;
+    decision: string;
+    comment: string;
+    suggestedTransferProject?: string;
+    actorName: string;
+    actorRole: string;
+    createdAt: string;
+  }>;
+  enrollments?: Array<{
+    id: string;
+    round: number;
+    status: string;
+    totalPoints: number;
+    cohort?: { name: string } | null;
   }>;
   mentorshipLogs: Array<{
     id: string;
@@ -166,6 +189,7 @@ interface FullTeacher {
     mentorReplyAt?: string | null;
     authorName: string;
     logDate: string;
+    createdAt: string;
   }>;
   teachingMetrics: Array<{
     id: string;
@@ -208,6 +232,20 @@ interface FullTeacher {
     leaveReasonSecondary: string;
     rawReason: string;
     notes: string;
+    onboardDate?: string;
+    tenureDays?: number;
+    churnWindow?: string;
+  } | null;
+  onboardingSummary?: {
+    campId: string;
+    campName: string;
+    teamName: string;
+    hasPassCard: boolean;
+    totalEarned: number;
+    availablePoints: number;
+    confirmedObservations: number;
+    contestAvgScore: number | null;
+    contestAwards: string[];
   } | null;
 }
 
@@ -416,6 +454,38 @@ export default function TeacherDossierPage() {
     parentFeedback: "",
   });
 
+  // 月度业务数据误录删除
+  const [deleteMetricsTarget, setDeleteMetricsTarget] = useState<FullTeacher["teachingMetrics"][number] | null>(null);
+
+  // 带教日志 24 小时内本人修订 / 删除
+  const [editLogTarget, setEditLogTarget] = useState<FullTeacher["mentorshipLogs"][number] | null>(null);
+  const [editLogForm, setEditLogForm] = useState({
+    courseLevel: "体验课",
+    score: "",
+    strengths: "",
+    improvements: "",
+    prevIssueImproved: "",
+    assistType: "",
+    logDate: "",
+  });
+  const [deleteLogTarget, setDeleteLogTarget] = useState<FullTeacher["mentorshipLogs"][number] | null>(null);
+
+  // 离职记录修改与撤销
+  const [showUpdateChurn, setShowUpdateChurn] = useState(false);
+  const [updateChurnForm, setUpdateChurnForm] = useState({
+    leaveDate: new Date().toISOString().slice(0, 10),
+    leaveCategory: "主动离职",
+    leaveReasonPrimary: primaryReasonKeys[0],
+    leaveReasonSecondary: LEAVE_REASON_TAXONOMY[primaryReasonKeys[0]][0],
+    rawReason: "",
+    notes: "",
+  });
+  const [showRevertChurn, setShowRevertChurn] = useState(false);
+  const [revertChurnForm, setRevertChurnForm] = useState({
+    restoreStage: "项目试用期",
+    reason: "",
+  });
+
   const load = () => {
     Promise.all([
       fetch(`/api/teachers/${id}`).then((r) => r.json()),
@@ -547,12 +617,17 @@ export default function TeacherDossierPage() {
       setTab(urlTab);
       return;
     }
-    if (hasRole("training_ops", "trainer")) {
+    if (hasRole(...TRAINING_OPS_ROLES, "trainer")) {
       setTab("preservice");
     } else if (hasRole("mentor")) {
       setTab("mentor");
-    } else if (hasRole("project_supervisor")) {
-      setTab(teacher.probationReview?.status === "待主管审批" ? "probation" : "mentor");
+    } else if (hasRole(...PROJECT_LEAD_ROLES)) {
+      setTab(
+        teacher.probationReview?.status === "待主管审批" ||
+          teacher.probationReview?.status === "待复核"
+          ? "probation"
+          : "mentor"
+      );
     } else {
       setTab("profile");
     }
@@ -581,6 +656,9 @@ export default function TeacherDossierPage() {
   const isLocked = probStatus === "已锁定";
   const canMentorSubmit = can("submit_probation") && !isLocked;
   const canSupervisorApprove = can("approve_probation") && probStatus === "待主管审批";
+  const isManagerActor = hasRole("project_manager", "teaching_center_mgr", "director");
+  const canManagerReview = can("approve_probation") && isManagerActor && probStatus === "待复核";
+  const canApproveOrReview = canSupervisorApprove || canManagerReview;
 
   const radarData =
     showSensitive && teacher.assessment
@@ -619,12 +697,13 @@ export default function TeacherDossierPage() {
     e.preventDefault();
     setMsg("");
     setErr("");
+    const stepName = probStatus === "待复核" ? "manager_review" : "supervisor_approve";
     const res = await fetch("/api/probation", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         teacherId: teacher.id,
-        step: "supervisor_approve",
+        step: stepName,
         ...supForm,
       }),
     });
@@ -633,11 +712,15 @@ export default function TeacherDossierPage() {
       setErr(data.error || "审批失败");
       return;
     }
-    setMsg(
-      supForm.supervisorDecision === "延期"
-        ? `已设为延期观察 ${supForm.extendDays} 天，导师可继续跟进提交下一轮评估`
-        : "转正终审已完成并锁定"
-    );
+    if (data.review?.status === "待复核") {
+      setMsg("已保存主管初审意见并自动升级至「待复核」（需项目经理或教管中心经理最终复核锁定）");
+    } else {
+      setMsg(
+        supForm.supervisorDecision === "延期"
+          ? `已设为延期观察 ${supForm.extendDays} 天，导师可继续跟进提交下一轮评估`
+          : "转正终审已完成并锁定"
+      );
+    }
     load();
   };
 
@@ -737,11 +820,17 @@ export default function TeacherDossierPage() {
 
   const handleOnboard = async (e: React.FormEvent) => {
     e.preventDefault();
-    await fetch(`/api/teachers/${teacher.id}`, {
+    setErr("");
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "onboard", ...onboardForm }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "办理入职失败");
+      return;
+    }
     setShowOnboard(false);
     setMsg("已办理入职，状态更新为「项目试用期」");
     load();
@@ -762,6 +851,9 @@ export default function TeacherDossierPage() {
       setShowChurn(false);
       setMsg("已登记离职并同步归档（对应新师登录账号已停用）");
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "登记离职失败");
     }
   };
 
@@ -873,6 +965,9 @@ export default function TeacherDossierPage() {
       setShowAssessModal(false);
       setMsg("GPI 测评全维明细与原件信息已更新");
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "保存 GPI 测评信息失败");
     }
   };
 
@@ -887,7 +982,183 @@ export default function TeacherDossierPage() {
       setShowMetricsModal(false);
       setMsg(`已保存 ${metricsForm.period} 月度带班与转化数据`);
       load();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "保存月度业务数据失败");
     }
+  };
+
+  const handleEditMonthMetrics = (m: FullTeacher["teachingMetrics"][number]) => {
+    setMsg("");
+    setErr("");
+    setMetricsForm({
+      period: m.period,
+      s1Students: m.s1Students,
+      s2Students: m.s2Students,
+      l1Students: m.l1Students,
+      attendanceRate: m.attendanceRate,
+      trialConversionRate: m.trialConversionRate,
+      renewalRate: m.renewalRate,
+      refundRate: m.refundRate,
+      teachingComplaints: m.teachingComplaints ?? 0,
+      serviceComplaints: m.serviceComplaints ?? 0,
+      complaintSummary: m.complaintSummary || "",
+      parentFeedback: m.parentFeedback,
+    });
+    setShowMetricsModal(true);
+  };
+
+  const handleDeleteMetrics = async () => {
+    if (!deleteMetricsTarget) return;
+    setMsg("");
+    setErr("");
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_metrics", metricsId: deleteMetricsTarget.id }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "删除月度数据失败");
+      setDeleteMetricsTarget(null);
+      return;
+    }
+    setMsg(`已删除 ${deleteMetricsTarget.period} 月度带班与转化数据（操作已留痕）`);
+    setDeleteMetricsTarget(null);
+    load();
+  };
+
+  const isLogEditable = (l: FullTeacher["mentorshipLogs"][number]) => {
+    const canUnlock = can("unlock_locked_records");
+    const within24h =
+      Boolean(l.createdAt) && Date.now() - new Date(l.createdAt).getTime() <= 24 * 3600 * 1000;
+    return Boolean((user?.name && l.authorName === user.name && within24h) || canUnlock);
+  };
+
+  const handleOpenEditLog = (l: FullTeacher["mentorshipLogs"][number]) => {
+    setMsg("");
+    setErr("");
+    setEditLogForm({
+      courseLevel: l.courseLevel || "体验课",
+      score: l.score != null ? String(l.score) : "",
+      strengths: l.strengths || "",
+      improvements: l.improvements || "",
+      prevIssueImproved: l.prevIssueImproved || "",
+      assistType: l.assistType || "",
+      logDate: l.logDate || new Date().toISOString().slice(0, 10),
+    });
+    setEditLogTarget(l);
+  };
+
+  const handleEditLogSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLogTarget) return;
+    setMsg("");
+    setErr("");
+    const res = await fetch("/api/mentorship", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "edit_log",
+        id: editLogTarget.id,
+        courseLevel: editLogForm.courseLevel,
+        score: editLogForm.score,
+        strengths: editLogForm.strengths,
+        improvements: editLogForm.improvements,
+        prevIssueImproved: editLogForm.prevIssueImproved,
+        assistType: editLogForm.assistType,
+        logDate: editLogForm.logDate,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "修订带教记录失败");
+      return;
+    }
+    setEditLogTarget(null);
+    setMsg(`已修订「${editLogTarget.logType}」带教记录`);
+    load();
+  };
+
+  const handleDeleteLog = async () => {
+    if (!deleteLogTarget) return;
+    setMsg("");
+    setErr("");
+    const res = await fetch(`/api/mentorship?id=${encodeURIComponent(deleteLogTarget.id)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "删除带教记录失败");
+      setDeleteLogTarget(null);
+      return;
+    }
+    setMsg(`已删除「${deleteLogTarget.logType}」带教记录（操作已留痕）`);
+    setDeleteLogTarget(null);
+    load();
+  };
+
+  const handleOpenUpdateChurn = () => {
+    const c = teacher.churnRecord;
+    setMsg("");
+    setErr("");
+    setUpdateChurnForm({
+      leaveDate: c?.leaveDate || new Date().toISOString().slice(0, 10),
+      leaveCategory: c?.leaveCategory || "主动离职",
+      leaveReasonPrimary: c?.leaveReasonPrimary || primaryReasonKeys[0],
+      leaveReasonSecondary:
+        c?.leaveReasonSecondary ||
+        (LEAVE_REASON_TAXONOMY[c?.leaveReasonPrimary || primaryReasonKeys[0]] || ["其他"])[0],
+      rawReason: c?.rawReason || "",
+      notes: c?.notes || "",
+    });
+    setShowUpdateChurn(true);
+  };
+
+  const handleUpdateChurn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg("");
+    setErr("");
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "update_churn",
+        ...updateChurnForm,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "修改离职记录失败");
+      return;
+    }
+    setShowUpdateChurn(false);
+    setMsg(`已修改离职归档并联动更新阶段为「${data.stage}」（司龄 ${data.tenureDays} 天）`);
+    load();
+  };
+
+  const handleRevertChurn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg("");
+    setErr("");
+    const res = await fetch(`/api/teachers/${teacher.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "revert_churn",
+        restoreStage: revertChurnForm.restoreStage,
+        reason: revertChurnForm.reason,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setErr(data.error || "撤销离职失败");
+      return;
+    }
+    setShowRevertChurn(false);
+    setRevertChurnForm({ restoreStage: "项目试用期", reason: "" });
+    setMsg("已撤销离职归档并恢复新师登录账号");
+    load();
   };
 
   return (
@@ -928,7 +1199,7 @@ export default function TeacherDossierPage() {
               <UserPlus className="w-3.5 h-3.5" /> 办理入职
             </button>
           )}
-          {(can("manage_teachers") || can("approve_probation")) &&
+          {(can("process_churn") || can("approve_probation")) &&
             ["项目试用期", "独立阶段"].includes(teacher.stage) && (
               <button
                 onClick={() => setShowChurn(true)}
@@ -1051,7 +1322,8 @@ export default function TeacherDossierPage() {
           transition={{ duration: 0.18 }}
         >
           {tab === "profile" && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="card-surface p-6 space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="font-bold text-slate-900">基本背景与原件附件</h2>
@@ -1195,6 +1467,88 @@ export default function TeacherDossierPage() {
                   )}
                 </div>
               )}
+              </div>
+
+              {/* 离职归档编辑卡（人力主管 / 解锁权限角色可见） */}
+              {teacher.churnRecord &&
+                (can("process_churn") || can("unlock_locked_records")) && (() => {
+                  const c = teacher.churnRecord!;
+                  return (
+                    <div className="card-surface p-6 space-y-4 border-rose-200/70">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
+                          <UserMinus className="w-4 h-4 text-rose-600" /> 离职归档记录（可修改 / 可撤销）
+                        </h2>
+                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                          {teacher.stage}
+                          {c.churnWindow ? ` · ${c.churnWindow}` : ""}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                        <div className="p-3 rounded-xl bg-slate-50">
+                          <div className="text-slate-400">离职日期</div>
+                          <div className="font-bold text-slate-800 mt-0.5">{c.leaveDate}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50">
+                          <div className="text-slate-400">离职类别</div>
+                          <div className="font-bold text-slate-800 mt-0.5">{c.leaveCategory}</div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50">
+                          <div className="text-slate-400">司龄</div>
+                          <div className="font-bold text-slate-800 mt-0.5">
+                            {c.tenureDays != null ? `${c.tenureDays} 天` : "-"}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-slate-50">
+                          <div className="text-slate-400">入职日期</div>
+                          <div className="font-bold text-slate-800 mt-0.5">
+                            {c.onboardDate || teacher.onboardDate || "-"}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="space-y-1.5 text-xs">
+                        <div className="text-slate-700">
+                          <span className="text-slate-400 font-semibold">标准归因：</span>
+                          {c.leaveReasonPrimary}
+                          {c.leaveReasonSecondary ? ` / ${c.leaveReasonSecondary}` : ""}
+                        </div>
+                        {c.rawReason && (
+                          <div className="text-slate-700">
+                            <span className="text-slate-400 font-semibold">具体原因：</span>
+                            {c.rawReason}
+                          </div>
+                        )}
+                        {c.notes && (
+                          <div className="text-slate-700">
+                            <span className="text-slate-400 font-semibold">访谈备注：</span>
+                            {c.notes}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleOpenUpdateChurn}
+                          className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> 修改离职原因/日期
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMsg("");
+                            setErr("");
+                            setRevertChurnForm({ restoreStage: "项目试用期", reason: "" });
+                            setShowRevertChurn(true);
+                          }}
+                          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> 撤销离职并恢复账号
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
             </div>
           )}
 
@@ -1250,7 +1604,9 @@ export default function TeacherDossierPage() {
                     {teacher.finalExams.map((ex) => (
                       <div key={ex.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 text-xs space-y-1.5">
                         <div className="flex justify-between">
-                          <strong>评委：{ex.judgeName}（{ex.examRole}）</strong>
+                          <strong>
+                            {ex.round ? `第${ex.round}轮 · ` : ""}评委：{ex.judgeName}（{ex.examRole}）
+                          </strong>
                           <span className="font-bold text-indigo-700">
                             等级 {ex.grade} · {ex.result}
                           </span>
@@ -1265,6 +1621,40 @@ export default function TeacherDossierPage() {
                   </div>
                 )}
               </div>
+
+              {(teacher.admissionApprovals?.length ?? 0) > 0 && (
+                <div className="card-surface p-6 space-y-3">
+                  <h2 className="font-bold text-slate-900 text-sm">四级录用审批留痕</h2>
+                  <div className="space-y-2 text-xs">
+                    {teacher.admissionApprovals!.map((ap) => {
+                      const gateMap: Record<string, string> = {
+                        trainer: "Gate 1 培训师",
+                        director: "Gate 2 总监",
+                        hr: "Gate 3 人力",
+                        principal: "Gate 4 校长",
+                      };
+                      return (
+                        <div
+                          key={ap.id}
+                          className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div>
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 font-bold mr-2">
+                              第{ap.round}轮 · {gateMap[ap.gate] || ap.gate}
+                            </span>
+                            <strong className="text-slate-900">{ap.actorName}</strong>
+                            <span className="text-slate-500 ml-1">({ap.actorRole})</span>
+                            {ap.comment && <span className="text-slate-700 ml-2">— {ap.comment}</span>}
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full font-bold bg-white border border-slate-200">
+                            {ap.decision}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1364,6 +1754,61 @@ export default function TeacherDossierPage() {
                         </div>
                       </div>
                     )}
+                    <div className="pt-3 border-t border-slate-100 space-y-1.5">
+                      <div className="text-xs font-bold text-slate-700">
+                        历史月度数据（{teacher.teachingMetrics.length} 个周期）
+                      </div>
+                      {teacher.teachingMetrics.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-bold text-slate-800">{m.period}</span>
+                            <span className="text-slate-500">
+                              转化 <strong className="text-indigo-700">{m.trialConversionRate}%</strong>
+                            </span>
+                            <span className="text-slate-500">
+                              续班 <strong className="text-emerald-700">{m.renewalRate}%</strong>
+                            </span>
+                            <span className="text-slate-500">
+                              客诉{" "}
+                              <strong
+                                className={
+                                  (m.teachingComplaints ?? 0) + (m.serviceComplaints ?? 0) > 0
+                                    ? "text-rose-700"
+                                    : "text-emerald-700"
+                                }
+                              >
+                                {(m.teachingComplaints ?? 0) + (m.serviceComplaints ?? 0)} 次
+                              </strong>
+                            </span>
+                          </div>
+                          {can("manage_metrics") && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleEditMonthMetrics(m)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" /> 编辑此月
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMsg("");
+                                  setErr("");
+                                  setDeleteMetricsTarget(m);
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" /> 删除
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   <div className="py-8 text-center text-sm text-slate-400">暂无带班转化数据</div>
@@ -1423,6 +1868,28 @@ export default function TeacherDossierPage() {
                           {l.score != null && <strong className="ml-2 text-indigo-700">{l.score}分</strong>}
                         </span>
                       </div>
+                      {isLogEditable(l) && (
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditLog(l)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" /> 修订
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMsg("");
+                              setErr("");
+                              setDeleteLogTarget(l);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" /> 删除
+                          </button>
+                        </div>
+                      )}
                       {l.strengths && <div className="text-slate-700">优势：{l.strengths}</div>}
                       {l.improvements && <div className="text-amber-800">待改进：{l.improvements}</div>}
                       {l.mentorReply && (
@@ -1543,13 +2010,13 @@ export default function TeacherDossierPage() {
                     <div className="text-xs text-slate-500">
                       权重：导师 {config.mentorWeight}% / 转化 {config.businessWeight}% / 日常 {config.dailyWeight}%
                     </div>
-                    {isLocked && hasRole("executive", "sys_admin") && (
+                    {isLocked && can("unlock_locked_records") && (
                       <button
                         type="button"
                         onClick={handleAdminUnlock}
                         className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Unlock className="w-3 h-3" /> 管理员解锁重审
+                        <Unlock className="w-3 h-3" /> 管理者留痕解锁重审
                       </button>
                     )}
                   </div>
@@ -1683,11 +2150,78 @@ export default function TeacherDossierPage() {
                   </div>
                 )}
 
+                {/* 岗前训练营表现参考卡：供主管核定项目日常分时旁侧参考 */}
+                {teacher.onboardingSummary && (
+                  <div className="card-surface p-4 space-y-2.5 border border-amber-200/80 bg-amber-50/30">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <Award className="w-4 h-4 text-amber-500" />
+                        岗前训练营表现参考 · {teacher.onboardingSummary.campName}
+                        <span className="text-slate-400 font-semibold">
+                          （{teacher.onboardingSummary.teamName}）
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        核定「项目日常分」时可参考营期表现
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
+                        <div className="text-slate-400">PASS 卡</div>
+                        <div
+                          className={`font-extrabold mt-0.5 ${
+                            teacher.onboardingSummary.hasPassCard
+                              ? "text-emerald-700"
+                              : "text-rose-600"
+                          }`}
+                        >
+                          {teacher.onboardingSummary.hasPassCard ? "已持有 ✓" : "未兑换"}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
+                        <div className="text-slate-400">累计积分</div>
+                        <div className="font-extrabold text-indigo-700 mt-0.5">
+                          {teacher.onboardingSummary.totalEarned} 分
+                          <span className="text-[10px] text-slate-400 font-semibold ml-1">
+                            (余 {teacher.onboardingSummary.availablePoints})
+                          </span>
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
+                        <div className="text-slate-400">已确认听课</div>
+                        <div className="font-extrabold text-slate-900 mt-0.5">
+                          {teacher.onboardingSummary.confirmedObservations} 次
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
+                        <div className="text-slate-400">结营赛课均分</div>
+                        <div className="font-extrabold text-slate-900 mt-0.5">
+                          {teacher.onboardingSummary.contestAvgScore ?? "待评"}
+                        </div>
+                      </div>
+                    </div>
+                    {teacher.onboardingSummary.contestAwards.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {teacher.onboardingSummary.contestAwards.map((a) => (
+                          <span
+                            key={a}
+                            className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold"
+                          >
+                            🏅 {a}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Step 2: Project Supervisor Approval & Lock */}
                 <form onSubmit={handleSupervisorApprove} className="card-surface p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="font-bold text-slate-900 text-sm">
-                      第二步：项目主管终审并锁定
+                      {probStatus === "待复核"
+                        ? "第三步：争议 / 延期 / 含客诉转正 · 项目经理/教管复核锁定"
+                        : "第二步：项目主管终审并锁定"}
                     </h2>
                     {isLocked && (
                       <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
@@ -1704,13 +2238,21 @@ export default function TeacherDossierPage() {
                     </div>
                   ) : (
                     <>
+                      {probStatus === "待复核" && (
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                          该新师转正结论为「延期/终止试用」或当月存在客诉记录，已触发复核升级；
+                          {isManagerActor
+                            ? "请您（项目经理/教管中心/总监）确认复核结论后最终锁定。"
+                            : "当前等待项目经理、教学管理中心经理或总监最终复核锁定。"}
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
                         <div>
                           <div className="flex items-center justify-between mb-1">
                             <label className="text-xs font-semibold text-slate-600">
                               授课转化分 ({config.businessWeight}%)
                             </label>
-                            {canSupervisorApprove && recommendedBiz !== null && (
+                            {canApproveOrReview && recommendedBiz !== null && (
                               <button
                                 type="button"
                                 onClick={() => setSupForm({ ...supForm, businessScore: recommendedBiz })}
@@ -1724,7 +2266,7 @@ export default function TeacherDossierPage() {
                             type="number"
                             min={0}
                             max={100}
-                            disabled={!canSupervisorApprove}
+                            disabled={!canApproveOrReview}
                             value={supForm.businessScore}
                             onChange={(e) =>
                               setSupForm({ ...supForm, businessScore: Number(e.target.value) })
@@ -1740,7 +2282,7 @@ export default function TeacherDossierPage() {
                             type="number"
                             min={0}
                             max={100}
-                            disabled={!canSupervisorApprove}
+                            disabled={!canApproveOrReview}
                             value={supForm.dailyScore}
                             onChange={(e) =>
                               setSupForm({ ...supForm, dailyScore: Number(e.target.value) })
@@ -1753,7 +2295,7 @@ export default function TeacherDossierPage() {
                             终审结论
                           </label>
                           <select
-                            disabled={!canSupervisorApprove}
+                            disabled={!canApproveOrReview}
                             value={supForm.supervisorDecision}
                             onChange={(e) =>
                               setSupForm({ ...supForm, supervisorDecision: e.target.value })
@@ -1776,7 +2318,7 @@ export default function TeacherDossierPage() {
                             type="number"
                             min={7}
                             max={90}
-                            disabled={!canSupervisorApprove}
+                            disabled={!canApproveOrReview}
                             value={supForm.extendDays}
                             onChange={(e) =>
                               setSupForm({ ...supForm, extendDays: Number(e.target.value) })
@@ -1789,7 +2331,7 @@ export default function TeacherDossierPage() {
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见（退回重评时必填）</label>
                         <input
-                          disabled={!canSupervisorApprove}
+                          disabled={!canApproveOrReview}
                           value={supForm.supervisorComment}
                           onChange={(e) =>
                             setSupForm({ ...supForm, supervisorComment: e.target.value })
@@ -1801,7 +2343,7 @@ export default function TeacherDossierPage() {
                       <label className="flex items-center gap-2 text-xs text-slate-700">
                         <input
                           type="checkbox"
-                          disabled={!canSupervisorApprove}
+                          disabled={!canApproveOrReview}
                           checked={supForm.isExcellent}
                           onChange={(e) =>
                             setSupForm({ ...supForm, isExcellent: e.target.checked })
@@ -1810,7 +2352,7 @@ export default function TeacherDossierPage() {
                         <span>标记为优秀新师</span>
                       </label>
 
-                      {canSupervisorApprove && (
+                      {canApproveOrReview && (
                         <div className="flex flex-wrap justify-end gap-2">
                           <button
                             type="button"
@@ -1824,7 +2366,11 @@ export default function TeacherDossierPage() {
                             className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                           >
                             <CheckCircle2 className="w-4 h-4" />{" "}
-                            {supForm.supervisorDecision === "延期" ? "确认延期观察" : "确认终审并锁定"}
+                            {canManagerReview
+                              ? "复核通过并锁定"
+                              : supForm.supervisorDecision === "延期"
+                                ? "确认延期观察"
+                                : "确认终审并锁定"}
                           </button>
                         </div>
                       )}
@@ -2621,6 +3167,347 @@ export default function TeacherDossierPage() {
               className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
             >
               保存月度数据
+            </button>
+          </div>
+        </form>
+      </ModalPortal>
+
+      {/* 删除误录月度数据确认 Modal */}
+      <ModalPortal
+        open={Boolean(deleteMetricsTarget)}
+        onClose={() => setDeleteMetricsTarget(null)}
+        maxWidth="max-w-md"
+      >
+        {deleteMetricsTarget && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">确认删除月度业务数据？</h2>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              即将删除 {teacher.name} 的 <strong>{deleteMetricsTarget.period}</strong> 月度数据
+              （体验转化 {deleteMetricsTarget.trialConversionRate}% · 续班 {deleteMetricsTarget.renewalRate}% ·
+              客诉 {(deleteMetricsTarget.teachingComplaints ?? 0) + (deleteMetricsTarget.serviceComplaints ?? 0)} 次）。
+              该操作仅用于误录删除，将写入操作审计留痕且不可恢复。
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteMetricsTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteMetrics}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* 修订带教记录 Modal */}
+      <ModalPortal open={Boolean(editLogTarget)} onClose={() => setEditLogTarget(null)}>
+        {editLogTarget && (
+          <form onSubmit={handleEditLogSubmit} className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">修订带教记录：{teacher.name}</h2>
+            <div className="text-xs text-slate-500">
+              {editLogTarget.logType} · 原提交人：{editLogTarget.authorName} · {editLogTarget.logDate}
+              （本人提交后 24 小时内可自行修订，超时需总监/教管经理留痕处理）
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">课级</label>
+                <select
+                  value={editLogForm.courseLevel}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                >
+                  {["体验课", "S1", "S2", "L1", "常规课"].map((lv) => (
+                    <option key={lv} value={lv}>{lv}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">评分</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editLogForm.score}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, score: e.target.value })}
+                  className="input-refined w-full px-2 py-2 font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">记录日期</label>
+                <input
+                  type="date"
+                  required
+                  value={editLogForm.logDate}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, logDate: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">上次重点问题跟进</label>
+                <select
+                  value={editLogForm.prevIssueImproved}
+                  onChange={(e) =>
+                    setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
+                  }
+                  className="input-refined w-full px-2 py-2"
+                >
+                  <option value="">首次记录 / 不适用</option>
+                  <option value="明显改善">明显改善</option>
+                  <option value="部分改善">部分改善</option>
+                  <option value="仍需跟进">仍需跟进</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">需要跨角色协助？</label>
+                <select
+                  value={editLogForm.assistType}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
+                  className="input-refined w-full px-2 py-2"
+                >
+                  <option value="">无需协助（正常带教推进）</option>
+                  {MENTOR_ASSIST_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">优势亮点</label>
+              <textarea
+                rows={2}
+                required
+                value={editLogForm.strengths}
+                onChange={(e) => setEditLogForm({ ...editLogForm, strengths: e.target.value })}
+                className="input-refined w-full px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">待改进项</label>
+              <textarea
+                rows={2}
+                required
+                value={editLogForm.improvements}
+                onChange={(e) => setEditLogForm({ ...editLogForm, improvements: e.target.value })}
+                className="input-refined w-full px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditLogTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              >
+                保存修订
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalPortal>
+
+      {/* 删除带教记录确认 Modal */}
+      <ModalPortal
+        open={Boolean(deleteLogTarget)}
+        onClose={() => setDeleteLogTarget(null)}
+        maxWidth="max-w-md"
+      >
+        {deleteLogTarget && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold text-slate-900">确认删除该带教记录？</h2>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              即将删除 {teacher.name} 的「{deleteLogTarget.logType}」
+              （{deleteLogTarget.logDate} · 提交人：{deleteLogTarget.authorName}），删除后将写入操作审计留痕，且不可恢复。
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteLogTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteLog}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* 修改离职原因/日期 Modal */}
+      <ModalPortal open={showUpdateChurn} onClose={() => setShowUpdateChurn(false)}>
+        <form onSubmit={handleUpdateChurn} className="space-y-4">
+          <h2 className="text-lg font-extrabold text-slate-900">修改离职归档：{teacher.name}</h2>
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">离职日期</label>
+              <input
+                type="date"
+                required
+                value={updateChurnForm.leaveDate}
+                onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, leaveDate: e.target.value })}
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">离职类别</label>
+              <select
+                value={updateChurnForm.leaveCategory}
+                onChange={(e) =>
+                  setUpdateChurnForm({ ...updateChurnForm, leaveCategory: e.target.value })
+                }
+                className="input-refined w-full px-3 py-2"
+              >
+                <option value="主动离职">主动离职</option>
+                <option value="被动离职">被动离职</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">一级标准归因</label>
+              <select
+                value={updateChurnForm.leaveReasonPrimary}
+                onChange={(e) => {
+                  const p = e.target.value;
+                  const subs = LEAVE_REASON_TAXONOMY[p] || ["其他"];
+                  setUpdateChurnForm({
+                    ...updateChurnForm,
+                    leaveReasonPrimary: p,
+                    leaveReasonSecondary: subs[0],
+                  });
+                }}
+                className="input-refined w-full px-3 py-2"
+              >
+                {Object.keys(LEAVE_REASON_TAXONOMY).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">二级标准原因</label>
+              <select
+                value={updateChurnForm.leaveReasonSecondary}
+                onChange={(e) =>
+                  setUpdateChurnForm({
+                    ...updateChurnForm,
+                    leaveReasonSecondary: e.target.value,
+                  })
+                }
+                className="input-refined w-full px-3 py-2"
+              >
+                {(LEAVE_REASON_TAXONOMY[updateChurnForm.leaveReasonPrimary] || ["其他"]).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">补充具体原因（可选）</label>
+            <input
+              value={updateChurnForm.rawReason}
+              onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, rawReason: e.target.value })}
+              className="input-refined w-full px-3 py-2 text-sm"
+              placeholder="如：回老家发展 / 通勤超 1.5 小时"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">访谈备注</label>
+            <textarea
+              rows={2}
+              value={updateChurnForm.notes}
+              onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, notes: e.target.value })}
+              className="input-refined w-full px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+            保存后将按新离职日期重算司龄、离职窗口并联动更新新师当前阶段（如 短期离职 / 常规离职 / 试用期淘汰）。
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowUpdateChurn(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+            >
+              保存修改
+            </button>
+          </div>
+        </form>
+      </ModalPortal>
+
+      {/* 撤销离职并恢复账号 Modal */}
+      <ModalPortal open={showRevertChurn} onClose={() => setShowRevertChurn(false)} maxWidth="max-w-md">
+        <form onSubmit={handleRevertChurn} className="space-y-4">
+          <h2 className="text-lg font-extrabold text-slate-900">撤销离职并恢复账号：{teacher.name}</h2>
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            将删除该新师的离职归档记录、恢复其阶段，并重新启用关联的新师登录账号。此操作为留痕纠错，请谨慎执行。
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">恢复至阶段 *</label>
+            <select
+              value={revertChurnForm.restoreStage}
+              onChange={(e) =>
+                setRevertChurnForm({ ...revertChurnForm, restoreStage: e.target.value })
+              }
+              className="input-refined w-full px-3 py-2 text-sm"
+            >
+              <option value="项目试用期">项目试用期（继续带教观察）</option>
+              <option value="独立阶段">独立阶段（已转正状态）</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">撤销原因 *（必填留痕）</label>
+            <textarea
+              rows={3}
+              required
+              value={revertChurnForm.reason}
+              onChange={(e) => setRevertChurnForm({ ...revertChurnForm, reason: e.target.value })}
+              className="input-refined w-full px-3 py-2 text-sm"
+              placeholder="如：离职登记误操作 / 当事人撤回离职申请并返岗..."
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowRevertChurn(false)}
+              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+            >
+              确认撤销离职
             </button>
           </div>
         </form>
