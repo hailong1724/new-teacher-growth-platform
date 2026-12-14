@@ -58,6 +58,7 @@ const CLASS_ROLES = ["主班", "配班", "待定"];
 import { businessDate } from "@/lib/retention";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { PageWrapper, ScoreRing, ModalPortal } from "@/components/ui/MotionPrimitives";
+import { SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
 
 interface FullTeacher {
   id: string;
@@ -601,8 +602,8 @@ export default function TeacherDossierPage() {
   if (err && !teacher) {
     return (
       <div className="card-surface p-8 text-center space-y-3">
-        <div className="text-rose-600 font-bold">{err}</div>
-        <Link href="/teachers" className="text-xs text-indigo-600 underline">
+        <div className="surface-danger-soft rounded-xl border p-3 font-bold">{err}</div>
+        <Link href="/teachers" className="text-xs text-brand underline">
           返回档案列表
         </Link>
       </div>
@@ -610,7 +611,7 @@ export default function TeacherDossierPage() {
   }
 
   if (!teacher || !user) {
-    return <div className="py-12 text-center text-sm text-slate-500">加载档案中...</div>;
+    return <div className="py-12 text-center text-sm text-secondary">加载档案中...</div>;
   }
 
   const showSensitive = can("view_sensitive_gpi");
@@ -1125,7 +1126,7 @@ export default function TeacherDossierPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           href="/teachers"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-600"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-secondary hover:text-brand"
         >
           <ArrowLeft className="w-3.5 h-3.5" /> 返回档案列表
         </Link>
@@ -1137,7 +1138,7 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowEditProfile(true)}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
             >
               <Edit3 className="w-3.5 h-3.5" /> 编辑基础信息
             </button>
@@ -1146,7 +1147,7 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={handleDeleteTeacher}
-              className="px-3 py-1.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" /> 删除档案
             </button>
@@ -1154,7 +1155,7 @@ export default function TeacherDossierPage() {
           {can("manage_teachers") && (teacher.stage === "待入职" || (teacher.stage === "岗前培训中" && !teacher.onboardDate)) && (
             <button
               onClick={() => {setOnboardForm({...onboardForm,graduateStatus:"",confirmBackground:false});setErr("");setShowOnboard(true);}}
-              className="px-3.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" /> 办理入职
             </button>
@@ -1163,7 +1164,7 @@ export default function TeacherDossierPage() {
             ["项目试用期", "独立阶段", "岗前培训中"].includes(teacher.stage) && teacher.onboardDate && (
               <button
                 onClick={() => setShowChurn(true)}
-                className="px-3.5 py-1.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="surface-danger-soft px-3.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <UserMinus className="w-3.5 h-3.5" /> 登记离职
               </button>
@@ -1172,12 +1173,12 @@ export default function TeacherDossierPage() {
       </div>
 
       {msg && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {msg}
         </div>
       )}
       {err && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+        <div className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {err}
         </div>
       )}
@@ -1186,48 +1187,46 @@ export default function TeacherDossierPage() {
       <div className="card-surface p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">
           <div className="flex items-start gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-600 to-teal-500 text-white font-extrabold text-xl flex items-center justify-center shrink-0">
+            <div
+              className="w-14 h-14 rounded-2xl font-extrabold text-xl flex items-center justify-center shrink-0 bg-linear-to-br from-(--brand-color) to-(--growth-color) text-white"
+              aria-hidden="true"
+            >
               {teacher.name.slice(0, 1)}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl font-extrabold text-slate-900">{teacher.name}</h1>
-                <span className="text-xs font-mono text-slate-400">{teacher.candidateCode}</span>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
-                  {teacher.stage}
-                </span>
+                <h1 className="text-2xl font-extrabold text-(--page-text)">{teacher.name}</h1>
+                <span className="text-xs font-mono text-muted">{teacher.candidateCode}</span>
+                <StatusBadge tone="brand" label={teacher.stage} />
                 {teacher.isExcellent && (
-                  <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900">
+                  <span className="surface-warm-soft px-2.5 py-0.5 rounded-full border text-xs font-bold">
                     ★ 优秀新师
                   </span>
                 )}
               </div>
-              <div className="text-sm text-slate-600 mt-1">
+              <div className="text-sm text-secondary mt-1">
                 {teacher.project}（{teacher.classRole} · {teacher.contractType}） · {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear ? teacher.graduationYear+"届" : "毕业年待补录"}
               </div>
-              <div className="text-xs text-slate-500 mt-1">
+              <div className="text-xs text-secondary mt-1">
                 带教导师：<strong>{teacher.mentorName || "待分配"}</strong> · 培训师：{teacher.trainerName || "-"} · 入职日期：{teacher.onboardDate || "未入职"}
               </div>
               {risks.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                  <span className="text-xs font-semibold text-secondary">成长关注提示：</span>
                   {risks.map((r, i) => (
-                    <span
+                    <StatusBadge
                       key={i}
-                      className={`inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full font-semibold ${
-                        r.severity === "high"
-                          ? "bg-rose-50 text-rose-700 border border-rose-200"
-                          : r.severity === "positive"
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                            : "bg-amber-50 text-amber-800 border border-amber-200"
-                      }`}
-                    >
-                      {r.severity === "positive" ? (
-                        <Sparkles className="w-3 h-3" />
-                      ) : (
-                        <AlertTriangle className="w-3 h-3" />
-                      )}{" "}
-                      {r.label}
-                    </span>
+                      tone={r.severity === "positive" ? "success" : r.severity === "high" ? "danger" : "warm"}
+                      label={r.label}
+                      className="!py-0.5 !text-xs"
+                      icon={
+                        r.severity === "positive" ? (
+                          <Sparkles className="w-3 h-3" />
+                        ) : (
+                          <AlertTriangle className="w-3 h-3" />
+                        )
+                      }
+                    />
                   ))}
                 </div>
               )}
@@ -1235,12 +1234,12 @@ export default function TeacherDossierPage() {
           </div>
 
           {teacher.preService?.first4WeeksFocus && (
-            <div className="max-w-md rounded-2xl bg-amber-50 border border-amber-200 p-4">
-              <div className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5 mb-1">
-                <Sparkles className="w-4 h-4 text-amber-600" />
+            <div className="surface-warm-soft max-w-md rounded-2xl border p-4">
+              <div className="text-xs font-extrabold flex items-center gap-1.5 mb-1">
+                <Sparkles className="w-4 h-4" />
                 前 4 周带教重点
               </div>
-              <p className="text-xs text-amber-950 leading-relaxed">
+              <p className="text-xs leading-relaxed">
                 {teacher.preService.first4WeeksFocus}
               </p>
             </div>
@@ -1248,28 +1247,13 @@ export default function TeacherDossierPage() {
         </div>
 
         {/* Segmented Tabs */}
-        <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/70 mt-5">
-          {TABS.map((t) => {
-            const active = tab === t.key;
-            return (
-              <button
-                key={t.key}
-                onClick={() => setTab(t.key)}
-                className={`relative px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer ${
-                  active ? "text-indigo-950" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="dossier-tab-pill"
-                    transition={{ type: "spring", stiffness: 400, damping: 32 }}
-                    className="absolute inset-0 rounded-lg bg-white shadow-xs"
-                  />
-                )}
-                <span className="relative z-10">{t.label}</span>
-              </button>
-            );
-          })}
+        <div className="mt-5">
+          <SegmentedTabs
+            ariaLabel="档案分区切换"
+            value={tab}
+            onChange={(key) => setTab(key)}
+            options={TABS.map((t) => ({ value: t.key, label: t.label }))}
+          />
         </div>
       </div>
 
@@ -1286,12 +1270,12 @@ export default function TeacherDossierPage() {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="card-surface p-6 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900">基本背景与原件附件</h2>
+                  <h2 className="font-bold text-(--page-text)">基本背景与原件附件</h2>
                   {can("manage_teachers") && (
                     <button
                       type="button"
                       onClick={() => setShowAssessModal(true)}
-                      className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs px-2.5 py-1 rounded-lg border border-(--border-subtle) hover:border-(--brand-color) text-secondary font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Edit3 className="w-3 h-3" /> 补录/更新 GPI 与原件
                     </button>
@@ -1306,85 +1290,85 @@ export default function TeacherDossierPage() {
                     { k: "招聘渠道 / 期望薪资", v: `${teacher.channel} · ${teacher.expectedSalary}` },
                     { k: "进修意向", v: teacher.hasCivilServicePlan ? "有考公/考研计划" : "无" },
                   ].map((item) => (
-                    <div key={item.k} className="p-3 rounded-xl bg-slate-50 border border-slate-200/60">
-                      <div className="text-xs text-slate-400">{item.k}</div>
-                      <div className="font-semibold text-slate-800 mt-0.5 truncate" title={item.v}>{item.v}</div>
+                    <div key={item.k} className="p-3 rounded-xl surface-subtle border border-(--border-subtle)">
+                      <div className="text-xs text-muted">{item.k}</div>
+                      <div className="font-semibold text-(--page-text) mt-0.5 truncate" title={item.v}>{item.v}</div>
                     </div>
                   ))}
                 </div>
                 {(teacher.priorBackground || teacher.commStyleSummary) && (
-                  <div className="p-3.5 rounded-xl border border-amber-200/70 bg-amber-50/40 space-y-1.5 text-xs">
-                    <div className="font-bold text-amber-950">跨阶段带教交接摘要（供导师/主管参考）</div>
+                  <div className="p-3.5 rounded-xl border surface-warm-soft space-y-1.5 text-xs">
+                    <div className="font-bold text-(--warm-text)">跨阶段带教交接摘要（供导师/主管参考）</div>
                     {teacher.priorBackground && (
-                      <div className="text-slate-700">
-                        <span className="text-slate-500 font-semibold">过往经历与专业特长：</span>
+                      <div className="text-secondary">
+                        <span className="text-secondary font-semibold">过往经历与专业特长：</span>
                         {teacher.priorBackground}
                       </div>
                     )}
                     {teacher.commStyleSummary && (
-                      <div className="text-indigo-900">
-                        <span className="text-indigo-600 font-semibold">沟通风格与性格适配建议：</span>
+                      <div className="text-(--brand-text)">
+                        <span className="text-brand font-semibold">沟通风格与性格适配建议：</span>
                         {teacher.commStyleSummary}
                       </div>
                     )}
                   </div>
                 )}
                 {showSensitive && teacher.assessment && (
-                  <div className="p-4 rounded-xl border border-indigo-100 bg-indigo-50/40 space-y-2 text-xs">
-                    <div className="font-bold text-indigo-950">
+                  <div className="surface-brand-soft p-4 rounded-xl border space-y-2 text-xs">
+                    <div className="font-bold text-(--page-text)">
                       初试（{teacher.assessment.firstInterviewer}）· 复试（{teacher.assessment.secondInterviewer}）
                     </div>
-                    <div className="text-slate-600">{teacher.assessment.firstInterviewNotes}</div>
+                    <div className="text-secondary">{teacher.assessment.firstInterviewNotes}</div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       {teacher.assessment.gpiPdfName && (
-                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
-                          <FileText className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) text-secondary font-medium">
+                          <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
                           <span>{teacher.assessment.gpiPdfName}</span>
                           {teacher.assessment.gpiPdfKey ? (
-                            <span className="inline-flex items-center gap-1.5 border-l border-slate-200 pl-2">
+                            <span className="inline-flex items-center gap-1.5 border-l border-(--border-subtle) pl-2">
                               <a
                                 href={`/api/files?teacherId=${teacher.id}&kind=gpi`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-indigo-600 hover:underline font-semibold"
+                                className="text-brand hover:underline font-semibold"
                               >
                                 预览
                               </a>
                               <a
                                 href={`/api/files?teacherId=${teacher.id}&kind=gpi&download=1`}
-                                className="text-slate-600 hover:text-slate-900 font-semibold"
+                                className="text-secondary hover:text-(--page-text) font-semibold"
                               >
                                 下载
                               </a>
                             </span>
                           ) : (
-                            <span className="text-[10px] text-slate-400">(仅文件名)</span>
+                            <span className="text-[10px] text-muted">(仅文件名)</span>
                           )}
                         </div>
                       )}
                       {teacher.assessment.interviewPdfName && (
-                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium">
-                          <FileText className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) text-secondary font-medium">
+                          <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
                           <span>{teacher.assessment.interviewPdfName}</span>
                           {teacher.assessment.interviewPdfKey ? (
-                            <span className="inline-flex items-center gap-1.5 border-l border-slate-200 pl-2">
+                            <span className="inline-flex items-center gap-1.5 border-l border-(--border-subtle) pl-2">
                               <a
                                 href={`/api/files?teacherId=${teacher.id}&kind=interview`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-teal-700 hover:underline font-semibold"
+                                className="text-(--growth-text) hover:underline font-semibold"
                               >
                                 预览
                               </a>
                               <a
                                 href={`/api/files?teacherId=${teacher.id}&kind=interview&download=1`}
-                                className="text-slate-600 hover:text-slate-900 font-semibold"
+                                className="text-secondary hover:text-(--page-text) font-semibold"
                               >
                                 下载
                               </a>
                             </span>
                           ) : (
-                            <span className="text-[10px] text-slate-400">(仅文件名)</span>
+                            <span className="text-[10px] text-muted">(仅文件名)</span>
                           )}
                         </div>
                       )}
@@ -1396,9 +1380,9 @@ export default function TeacherDossierPage() {
               {showSensitive && (
                 <div className="card-surface p-6">
                   <div className="flex items-center justify-between mb-2">
-                    <h2 className="font-bold text-slate-900">北森 GPI 关键维度</h2>
+                    <h2 className="font-bold text-(--page-text)">北森 GPI 关键维度</h2>
                     {teacher.assessment && (
-                      <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 font-bold border border-emerald-200">
+                      <span className="text-xs px-2.5 py-0.5 rounded-full surface-growth-soft border font-bold">
                         {teacher.assessment.gpiRecommendation} · 心理风险：{teacher.assessment.gpiRiskLevel}
                       </span>
                     )}
@@ -1407,15 +1391,15 @@ export default function TeacherDossierPage() {
                     <div className="h-64">
                       <ResponsiveContainer width="100%" height="100%">
                         <RadarChart data={radarData} outerRadius="68%">
-                          <PolarGrid stroke="#e2e8f0" />
-                          <PolarAngleAxis dataKey="subject" tick={{ fontSize: 12, fill: "#334155", fontWeight: 600 }} />
+                          <PolarGrid stroke="var(--border-subtle)" />
+                          <PolarAngleAxis dataKey="subject" tick={{ fontSize: 12, fill: "var(--text-secondary)", fontWeight: 600 }} />
                           <PolarRadiusAxis angle={30} domain={[0, 10]} tick={{ fontSize: 10 }} />
                           <Radar
                             name="GPI 得分"
                             dataKey="score"
-                            stroke="#4f46e5"
+                            stroke="var(--chart-primary)"
                             strokeWidth={2}
-                            fill="#6366f1"
+                            fill="var(--chart-primary)"
                             fillOpacity={0.3}
                           />
                           <Tooltip />
@@ -1423,7 +1407,7 @@ export default function TeacherDossierPage() {
                       </ResponsiveContainer>
                     </div>
                   ) : (
-                    <div className="py-16 text-center text-sm text-slate-400">暂未录入 GPI 报告</div>
+                    <div className="py-16 text-center text-sm text-muted">暂未录入 GPI 报告</div>
                   )}
                 </div>
               )}
@@ -1434,53 +1418,53 @@ export default function TeacherDossierPage() {
                 (can("process_churn") || can("unlock_locked_records")) && (() => {
                   const c = teacher.churnRecord!;
                   return (
-                    <div className="card-surface p-6 space-y-4 border-rose-200/70">
+                    <div className="card-surface p-6 space-y-4 border-(--danger-border)">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
-                          <UserMinus className="w-4 h-4 text-rose-600" /> 离职归档记录（可修改 / 可撤销）
+                        <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-sm">
+                          <UserMinus className="w-4 h-4 text-(--danger-text)" /> 离职归档记录（可修改 / 可撤销）
                         </h2>
-                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">
+                        <span className="text-xs px-2.5 py-0.5 rounded-full surface-danger-soft border font-bold">
                           {teacher.stage}
                           {c.churnWindow ? ` · ${c.churnWindow}` : ""}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                        <div className="p-3 rounded-xl bg-slate-50">
-                          <div className="text-slate-400">离职日期</div>
-                          <div className="font-bold text-slate-800 mt-0.5">{c.leaveDate}</div>
+                        <div className="p-3 rounded-xl surface-subtle border">
+                          <div className="text-muted">离职日期</div>
+                          <div className="font-bold text-(--page-text) mt-0.5">{c.leaveDate}</div>
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-50">
-                          <div className="text-slate-400">离职类别</div>
-                          <div className="font-bold text-slate-800 mt-0.5">{c.leaveCategory}</div>
+                        <div className="p-3 rounded-xl surface-subtle border">
+                          <div className="text-muted">离职类别</div>
+                          <div className="font-bold text-(--page-text) mt-0.5">{c.leaveCategory}</div>
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-50">
-                          <div className="text-slate-400">司龄</div>
-                          <div className="font-bold text-slate-800 mt-0.5">
+                        <div className="p-3 rounded-xl surface-subtle border">
+                          <div className="text-muted">司龄</div>
+                          <div className="font-bold text-(--page-text) mt-0.5">
                             {c.tenureDays != null ? `${c.tenureDays} 天` : "-"}
                           </div>
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-50">
-                          <div className="text-slate-400">入职日期</div>
-                          <div className="font-bold text-slate-800 mt-0.5">
+                        <div className="p-3 rounded-xl surface-subtle border">
+                          <div className="text-muted">入职日期</div>
+                          <div className="font-bold text-(--page-text) mt-0.5">
                             {c.onboardDate || teacher.onboardDate || "-"}
                           </div>
                         </div>
                       </div>
                       <div className="space-y-1.5 text-xs">
-                        <div className="text-slate-700">
-                          <span className="text-slate-400 font-semibold">标准归因：</span>
+                        <div className="text-secondary">
+                          <span className="text-muted font-semibold">标准归因：</span>
                           {c.leaveReasonPrimary}
                           {c.leaveReasonSecondary ? ` / ${c.leaveReasonSecondary}` : ""}
                         </div>
                         {c.rawReason && (
-                          <div className="text-slate-700">
-                            <span className="text-slate-400 font-semibold">具体原因：</span>
+                          <div className="text-secondary">
+                            <span className="text-muted font-semibold">具体原因：</span>
                             {c.rawReason}
                           </div>
                         )}
                         {c.notes && (
-                          <div className="text-slate-700">
-                            <span className="text-slate-400 font-semibold">访谈备注：</span>
+                          <div className="text-secondary">
+                            <span className="text-muted font-semibold">访谈备注：</span>
                             {c.notes}
                           </div>
                         )}
@@ -1489,7 +1473,7 @@ export default function TeacherDossierPage() {
                         <button
                           type="button"
                           onClick={handleOpenUpdateChurn}
-                          className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-xl border border-(--border-subtle) bg-(--surface-card) hover:border-(--brand-color) text-secondary text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" /> 修改离职原因/日期
                         </button>
@@ -1503,7 +1487,7 @@ export default function TeacherDossierPage() {
                             setRevertChurnForm({ restoreStage: approved ? "独立阶段" : "项目试用期", reason: "" });
                             setShowRevertChurn(true);
                           }}
-                          className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="px-3.5 py-1.5 rounded-xl btn-primary-glow text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" /> 撤销离职并恢复账号
                         </button>
@@ -1519,35 +1503,35 @@ export default function TeacherDossierPage() {
               {teacher.preService && (
                 <div className="card-surface p-6">
                   <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
-                    <h2 className="font-bold text-slate-900">职前 3 日积分（满分 55）</h2>
+                    <h2 className="font-bold text-(--page-text)">职前 3 日积分（满分 55）</h2>
                     <ScoreRing
                       value={teacher.preService.totalPoints}
                       max={55}
                       size={52}
                       strokeWidth={5}
-                      color={teacher.preService.totalPoints >= threshold ? "#10b981" : "#f43f5e"}
+                      color={teacher.preService.totalPoints >= threshold ? "var(--growth-color)" : "var(--warm-color)"}
                     />
                   </div>
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-slate-50">
-                      <div className="text-slate-500">Day1</div>
-                      <div className="font-bold text-slate-900 mt-1">
+                    <div className="p-3 rounded-xl surface-subtle border">
+                      <div className="text-secondary">Day1</div>
+                      <div className="font-bold text-(--page-text) mt-1">
                         {teacher.preService.day1Attendance} / {teacher.preService.day1Task} / {teacher.preService.day1Video}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-slate-50">
-                      <div className="text-slate-500">Day2</div>
-                      <div className="font-bold text-slate-900 mt-1">
+                    <div className="p-3 rounded-xl surface-subtle border">
+                      <div className="text-secondary">Day2</div>
+                      <div className="font-bold text-(--page-text) mt-1">
                         {teacher.preService.day2Attendance} / {teacher.preService.day2Task} / {teacher.preService.day2Practice} / {teacher.preService.day2Video}
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-slate-50">
-                      <div className="text-slate-500">Day3 考勤</div>
-                      <div className="font-bold text-slate-900 mt-1">{teacher.preService.day3Attendance} / 5</div>
+                    <div className="p-3 rounded-xl surface-subtle border">
+                      <div className="text-secondary">Day3 考勤</div>
+                      <div className="font-bold text-(--page-text) mt-1">{teacher.preService.day3Attendance} / 5</div>
                     </div>
-                    <div className="p-3 rounded-xl bg-indigo-50">
-                      <div className="text-indigo-700 font-semibold">功底测</div>
-                      <div className="font-bold text-indigo-950 mt-1">
+                    <div className="p-3 rounded-xl surface-brand-soft border">
+                      <div className="text-(--brand-text) font-semibold">功底测</div>
+                      <div className="font-bold text-(--page-text) mt-1">
                         {teacher.preService.subjectTestScore ?? "-"} 分
                       </div>
                     </div>
@@ -1556,28 +1540,28 @@ export default function TeacherDossierPage() {
               )}
 
               <div className="card-surface p-6">
-                <h2 className="font-bold text-slate-900 mb-3 flex items-center gap-2">
-                  <Award className="w-4 h-4 text-indigo-600" /> 终试评委打分记录
+                <h2 className="font-bold text-(--page-text) mb-3 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-brand" /> 终试评委打分记录
                 </h2>
                 {teacher.finalExams.length === 0 ? (
-                  <div className="text-sm text-slate-400 py-6 text-center">暂无终试记录</div>
+                  <div className="text-sm text-muted py-6 text-center">暂无终试记录</div>
                 ) : (
                   <div className="space-y-3">
                     {teacher.finalExams.map((ex) => (
-                      <div key={ex.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 text-xs space-y-1.5">
+                      <div key={ex.id} className="p-4 rounded-xl surface-subtle border border-(--border-subtle) text-xs space-y-1.5">
                         <div className="flex justify-between">
                           <strong>
                             {ex.round ? `第${ex.round}轮 · ` : ""}评委：{ex.judgeName}（{ex.examRole}）
                           </strong>
-                          <span className="font-bold text-indigo-700">
+                          <span className="font-bold text-(--brand-text)">
                             等级 {ex.grade} · {ex.result}
                           </span>
                         </div>
-                        <div className="text-slate-600">
+                        <div className="text-secondary">
                           内容 {ex.teachingContent} · 形式 {ex.teachingForm} · 状态 {ex.teachingState}
                         </div>
-                        {ex.strengths && <div className="text-emerald-800">优点：{ex.strengths}</div>}
-                        {ex.improvements && <div className="text-amber-800">待改进：{ex.improvements}</div>}
+                        {ex.strengths && <div className="text-(--growth-text)">优点：{ex.strengths}</div>}
+                        {ex.improvements && <div className="text-(--warm-text)">待改进：{ex.improvements}</div>}
                       </div>
                     ))}
                   </div>
@@ -1586,29 +1570,29 @@ export default function TeacherDossierPage() {
 
               {(teacher.admissionApprovals?.length ?? 0) > 0 && (
                 <div className="card-surface p-6 space-y-3">
-                  <h2 className="font-bold text-slate-900 text-sm">四级录用审批留痕</h2>
+                  <h2 className="font-bold text-(--page-text) text-sm">四级录用审批留痕</h2>
                   <div className="space-y-2 text-xs">
                     {teacher.admissionApprovals!.map((ap) => {
                       const gateMap: Record<string, string> = {
-                        trainer: "Gate 1 培训师",
-                        director: "Gate 2 总监",
-                        hr: "Gate 3 人力",
-                        principal: "Gate 4 校长",
+                        trainer: "培训师初判",
+                        director: "总监把关",
+                        hr: "人力核验",
+                        principal: "校长终审",
                       };
                       return (
                         <div
                           key={ap.id}
-                          className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2"
+                          className="p-3 rounded-xl surface-subtle border border-(--border-subtle) flex flex-wrap items-center justify-between gap-2"
                         >
                           <div>
-                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 font-bold mr-2">
+                            <span className="px-2 py-0.5 rounded surface-brand-soft border font-bold mr-2">
                               第{ap.round}轮 · {gateMap[ap.gate] || ap.gate}
                             </span>
-                            <strong className="text-slate-900">{ap.actorName}</strong>
-                            <span className="text-slate-500 ml-1">({ap.actorRole})</span>
-                            {ap.comment && <span className="text-slate-700 ml-2">— {ap.comment}</span>}
+                            <strong className="text-(--page-text)">{ap.actorName}</strong>
+                            <span className="text-secondary ml-1">({ap.actorRole})</span>
+                            {ap.comment && <span className="text-secondary ml-2">— {ap.comment}</span>}
                           </div>
-                          <span className="px-2 py-0.5 rounded-full font-bold bg-white border border-slate-200">
+                          <span className="px-2 py-0.5 rounded-full font-bold bg-(--surface-card) border border-(--border-subtle)">
                             {ap.decision}
                           </span>
                         </div>
@@ -1626,7 +1610,7 @@ export default function TeacherDossierPage() {
                 refreshKey={teacher.mentorshipLogs.length} className="lg:col-span-3"/>
               <div className="card-surface p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-bold text-slate-900 whitespace-nowrap">带班与转化数据</h2>
+                  <h2 className="font-bold text-(--page-text) whitespace-nowrap">带班与转化数据</h2>
                   {can("manage_metrics") && (
                     <button
                       type="button"
@@ -1635,7 +1619,7 @@ export default function TeacherDossierPage() {
                         setMetricsForm(monthForm(period,teacher.teachingMetrics.find(m=>m.period===period)));
                         setErr(""); setShowMetricsModal(true);
                       }}
-                      className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="text-xs px-2.5 py-1 rounded-lg border border-(--border-subtle) hover:border-(--brand-color) text-secondary font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Edit3 className="w-3 h-3" /> 录入/更新月度数据
                     </button>
@@ -1644,49 +1628,49 @@ export default function TeacherDossierPage() {
                 {latestMetrics ? (
                   <div className="space-y-3 text-sm">
                     <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="p-2.5 rounded-xl bg-indigo-50">
-                        <div className="text-xs text-indigo-600">S1</div>
-                        <div className="font-extrabold text-indigo-950">{latestMetrics.s1Students ?? "—"}</div>
+                      <div className="p-2.5 rounded-xl surface-brand-soft border">
+                        <div className="text-xs text-brand">S1</div>
+                        <div className="font-extrabold text-(--page-text)">{latestMetrics.s1Students ?? "—"}</div>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-sky-50">
-                        <div className="text-xs text-sky-600">S2</div>
-                        <div className="font-extrabold text-sky-950">{latestMetrics.s2Students ?? "—"}</div>
+                      <div className="p-2.5 rounded-xl surface-brand-soft border">
+                        <div className="text-xs text-brand">S2</div>
+                        <div className="font-extrabold">{latestMetrics.s2Students ?? "—"}</div>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-teal-50">
-                        <div className="text-xs text-teal-600">L1</div>
-                        <div className="font-extrabold text-teal-950">{latestMetrics.l1Students ?? "—"}</div>
+                      <div className="p-2.5 rounded-xl surface-brand-soft border">
+                        <div className="text-xs text-brand">L1</div>
+                        <div className="font-extrabold">{latestMetrics.l1Students ?? "—"}</div>
                       </div>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100">
-                      <span className="text-slate-500">体验课转化率</span>
-                      <strong className="text-indigo-700">{displayRate(latestMetrics,measures[0])}</strong>
+                    <div className="flex justify-between py-1 border-b border-(--border-subtle)">
+                      <span className="text-secondary">体验课转化率</span>
+                      <strong className="text-(--brand-text)">{displayRate(latestMetrics,measures[0])}</strong>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100">
-                      <span className="text-slate-500">续班率</span>
-                      <strong className="text-emerald-700">{displayRate(latestMetrics,measures[1])}</strong>
+                    <div className="flex justify-between py-1 border-b border-(--border-subtle)">
+                      <span className="text-secondary">续班率</span>
+                      <strong className="text-(--growth-text)">{displayRate(latestMetrics,measures[1])}</strong>
                     </div>
-                    <div className="flex justify-between py-1 border-b border-slate-100">
-                      <span className="text-slate-500">退班率</span>
+                    <div className="flex justify-between py-1 border-b border-(--border-subtle)">
+                      <span className="text-secondary">退班率</span>
                       <strong>{displayRate(latestMetrics,measures[2])}</strong>
                     </div>
                     <div className="flex justify-between py-1">
-                      <span className="text-slate-500">最新月报客诉（教学 / 服务）</span>
+                      <span className="text-secondary">最新月报客诉（教学 / 服务）</span>
                       <strong
                         className={
-                          complaintStatus(latestMetrics).positive ? "text-rose-700" : !complaintStatus(latestMetrics).complete ? "text-amber-800" : "text-emerald-700"
+                          complaintStatus(latestMetrics).positive ? "text-(--danger-text)" : !complaintStatus(latestMetrics).complete ? "text-(--warm-text)" : "text-(--growth-text)"
                         }
                       >
                         {latestMetrics.teachingComplaints ?? "—"} 次教学 / {latestMetrics.serviceComplaints ?? "—"} 次服务
                       </strong>
                     </div>
                     {latestMetrics.complaintSummary && (
-                      <div className="p-2.5 rounded-lg bg-amber-50/80 border border-amber-200/70 text-xs text-amber-900">
+                      <div className="p-2.5 rounded-lg surface-warm-soft border text-xs">
                         客诉/家长反馈摘要：{latestMetrics.complaintSummary}
                       </div>
                     )}
                     {teacher.teachingMetrics.length >= 2 && (
-                      <div className="pt-3 border-t border-slate-100">
-                        <div className="text-xs font-bold text-slate-700 mb-2">
+                      <div className="pt-3 border-t border-(--border-subtle)">
+                        <div className="text-xs font-bold text-secondary mb-2">
                           月度转化 / 续班走势（{teacher.teachingMetrics.length} 个周期）
                         </div>
                         <div className="h-44 w-full">
@@ -1695,7 +1679,7 @@ export default function TeacherDossierPage() {
                               data={[...teacher.teachingMetrics].reverse()}
                               margin={{ top: 5, right: 8, left: -18, bottom: 0 }}
                             >
-                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
                               <XAxis dataKey="period" tick={{ fontSize: 10 }} />
                               <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
                               <Tooltip />
@@ -1703,7 +1687,7 @@ export default function TeacherDossierPage() {
                                 type="monotone"
                                 dataKey="trialConversionRate"
                                 name="体验转化%"
-                                stroke="#4f46e5"
+                                stroke="var(--chart-primary)"
                                 strokeWidth={2}
                                 dot={{ r: 3 }}
                               />
@@ -1711,7 +1695,7 @@ export default function TeacherDossierPage() {
                                 type="monotone"
                                 dataKey="renewalRate"
                                 name="续班率%"
-                                stroke="#0d9488"
+                                stroke="var(--chart-primary-light)"
                                 strokeWidth={2}
                                 dot={{ r: 3 }}
                               />
@@ -1720,28 +1704,28 @@ export default function TeacherDossierPage() {
                         </div>
                       </div>
                     )}
-                    <div className="pt-3 border-t border-slate-100 space-y-1.5">
-                      <div className="text-xs font-bold text-slate-700">
+                    <div className="pt-3 border-t border-(--border-subtle) space-y-1.5">
+                      <div className="text-xs font-bold text-secondary">
                         历史月度数据（{teacher.teachingMetrics.length} 个周期）
                       </div>
                       {teacher.teachingMetrics.map((m) => (
                         <div
                           key={m.id}
-                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg surface-subtle border border-(--border-subtle) text-xs"
                         >
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            <span className="font-bold text-slate-800">{m.period}</span>
-                            <span className="text-slate-500">
-                              转化 <strong className="text-indigo-700">{displayRate(m,measures[0])}</strong>
+                            <span className="font-bold text-(--page-text)">{m.period}</span>
+                            <span className="text-secondary">
+                              转化 <strong className="text-(--brand-text)">{displayRate(m,measures[0])}</strong>
                             </span>
-                            <span className="text-slate-500">
-                              续班 <strong className="text-emerald-700">{displayRate(m,measures[1])}</strong>
+                            <span className="text-secondary">
+                              续班 <strong className="text-(--growth-text)">{displayRate(m,measures[1])}</strong>
                             </span>
-                            <span className="text-slate-500">
+                            <span className="text-secondary">
                               客诉{" "}
                               <strong
                                 className={
-                                  complaintStatus(m).positive ? "text-rose-700" : !complaintStatus(m).complete ? "text-amber-800" : "text-emerald-700"
+                                  complaintStatus(m).positive ? "text-(--danger-text)" : !complaintStatus(m).complete ? "text-(--warm-text)" : "text-(--growth-text)"
                                 }
                               >
                                 {m.teachingComplaints ?? "—"} 教学 / {m.serviceComplaints ?? "—"} 服务
@@ -1753,7 +1737,7 @@ export default function TeacherDossierPage() {
                               <button
                                 type="button"
                                 onClick={() => handleEditMonthMetrics(m)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-(--border-subtle) bg-(--surface-card) hover:border-(--brand-color) text-secondary text-[11px] font-semibold cursor-pointer"
                               >
                                 <Pencil className="w-3 h-3" /> 编辑此月
                               </button>
@@ -1764,7 +1748,7 @@ export default function TeacherDossierPage() {
                                   setErr("");
                                   setDeleteMetricsTarget(m);
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border surface-danger-soft text-[11px] font-semibold cursor-pointer"
                               >
                                 <Trash2 className="w-3 h-3" /> 删除
                               </button>
@@ -1775,43 +1759,43 @@ export default function TeacherDossierPage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="py-8 text-center text-sm text-slate-400">暂无带班转化数据</div>
+                  <div className="py-8 text-center text-sm text-muted">暂无带班转化数据</div>
                 )}
               </div>
 
               <div className="lg:col-span-2 card-surface p-6 space-y-3">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <HeartHandshake className="w-4 h-4 text-amber-600" /> 带教与打卡记录
+                <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                  <HeartHandshake className="w-4 h-4 text-(--warm-color)" /> 带教与打卡记录
                 </h2>
                 {teacher.mentorshipLogs.length === 0 ? (
-                  <div className="py-8 text-center text-sm text-slate-400">暂无记录</div>
+                  <div className="py-8 text-center text-sm text-muted">暂无记录</div>
                 ) : (
                   teacher.mentorshipLogs.map((l) => (
                     <div
                       key={l.id}
                       className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
                         l.isAlert && l.alertStatus === "待处理"
-                          ? "border-rose-300 bg-rose-50/40"
-                          : "border-slate-200"
+                          ? "border surface-danger-soft"
+                          : "border-(--border-subtle)"
                       }`}
                     >
-                      <div className="flex flex-wrap justify-between gap-2 text-slate-400">
+                      <div className="flex flex-wrap justify-between gap-2 text-muted">
                         <div className="flex items-center gap-2">
-                          <strong className="text-slate-900">
+                          <strong className="text-(--page-text)">
                             {l.logType} · {l.courseLevel}
                           </strong>
                           {l.prevIssueImproved && (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-full surface-subtle border text-secondary text-[11px]">
                               上次问题：{l.prevIssueImproved}
                             </span>
                           )}
                           {l.assistType && (
-                            <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px] font-semibold">
+                            <span className="px-2 py-0.5 rounded-full surface-brand-soft border text-[11px] font-semibold">
                               需协助：{l.assistType}
                             </span>
                           )}
                           {l.autoAlertReason && (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-semibold">
+                            <span className="px-2 py-0.5 rounded-full surface-warm-soft border text-[11px] font-semibold">
                               自动亮灯：{l.autoAlertReason}
                             </span>
                           )}
@@ -1819,8 +1803,8 @@ export default function TeacherDossierPage() {
                             <span
                               className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                                 l.alertStatus === "已解除"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-amber-100 text-amber-800"
+                                  ? "surface-growth-soft border"
+                                  : "surface-warm-soft border"
                               }`}
                             >
                               {l.alertStatus === "已解除" ? "✓ 已协助跟进" : "💡 需协助/亮灯跟进中"}
@@ -1829,7 +1813,7 @@ export default function TeacherDossierPage() {
                         </div>
                         <span>
                           {l.authorName} · {l.logDate}
-                          {l.score != null && <strong className="ml-2 text-indigo-700">{l.score}分</strong>}
+                          {l.score != null && <strong className="ml-2 text-(--brand-text)">{l.score}分</strong>}
                         </span>
                       </div>
                       {isLogEditable(l) && (
@@ -1837,7 +1821,7 @@ export default function TeacherDossierPage() {
                           <button
                             type="button"
                             onClick={() => handleOpenEditLog(l)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-(--border-subtle) bg-(--surface-card) hover:border-(--brand-color) text-secondary text-[11px] font-semibold cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" /> 修订
                           </button>
@@ -1848,21 +1832,21 @@ export default function TeacherDossierPage() {
                               setErr("");
                               setDeleteLogTarget(l);
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border surface-danger-soft text-[11px] font-semibold cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" /> 删除
                           </button>
                         </div>
                       )}
-                      {l.strengths && <div className="text-slate-700">优势：{l.strengths}</div>}
-                      {l.improvements && <div className="text-amber-800">待改进：{l.improvements}</div>}
+                      {l.strengths && <div className="text-secondary">优势：{l.strengths}</div>}
+                      {l.improvements && <div className="text-(--warm-text)">待改进：{l.improvements}</div>}
                       {l.mentorReply && (
-                        <div className="p-2 rounded-lg bg-indigo-50 text-indigo-900">
+                        <div className="p-2 rounded-lg surface-brand-soft border">
                           导师回应（{l.mentorReplyAt || ""}）：{l.mentorReply}
                         </div>
                       )}
                       {l.alertActionNote && (
-                        <div className="p-2 rounded-lg bg-emerald-50 text-emerald-900">
+                        <div className="p-2 rounded-lg surface-growth-soft border">
                           协助跟进（{l.alertResolvedBy}）：{l.alertActionNote}
                         </div>
                       )}
@@ -1881,7 +1865,7 @@ export default function TeacherDossierPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleResolveAlert(l.id)}
-                                  className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                  className="px-3 py-1 rounded-lg btn-primary-glow font-semibold cursor-pointer"
                                 >
                                   确认完成跟进
                                 </button>
@@ -1891,7 +1875,7 @@ export default function TeacherDossierPage() {
                                     setResolvingAlertId(null);
                                     setAlertNote("");
                                   }}
-                                  className="px-2 py-1 text-slate-500 cursor-pointer"
+                                  className="px-2 py-1 text-secondary cursor-pointer"
                                 >
                                   取消
                                 </button>
@@ -1901,7 +1885,7 @@ export default function TeacherDossierPage() {
                                 <button
                                   type="button"
                                   onClick={() => handleResolveAlert(l.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg btn-primary-glow font-semibold cursor-pointer"
                                 >
                                   一键标记已跟进
                                 </button>
@@ -1911,7 +1895,7 @@ export default function TeacherDossierPage() {
                                     setResolvingAlertId(l.id);
                                     setAlertNote("");
                                   }}
-                                  className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 font-semibold cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg border surface-warm-soft font-semibold cursor-pointer"
                                 >
                                   填写协助记录后消除
                                 </button>
@@ -1955,33 +1939,33 @@ export default function TeacherDossierPage() {
               <div className="space-y-5 max-w-3xl">
                 {/* Status Banner */}
                 <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2.5 text-sm font-bold text-slate-900">
+                  <div className="flex flex-wrap items-center gap-2.5 text-sm font-bold text-(--page-text)">
                     {isLocked ? (
-                      <Lock className="w-4 h-4 text-emerald-600" />
+                      <Lock className="w-4 h-4 text-(--growth-color)" />
                     ) : (
-                      <UserCheck className="w-4 h-4 text-indigo-600" />
+                      <UserCheck className="w-4 h-4 text-brand" />
                     )}
                     <span>当前审批状态：{probStatus}</span>
                     {teacher.probationReview?.round && teacher.probationReview.round > 1 && (
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                      <span className="text-xs px-2 py-0.5 rounded-full surface-warm-soft border">
                         第 {teacher.probationReview.round} 轮评估
                       </span>
                     )}
                     {teacher.probationReview?.extendUntil && probStatus === "延期观察中" && (
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                      <span className="text-xs px-2 py-0.5 rounded-full surface-brand-soft border">
                         延期截止：{teacher.probationReview.extendUntil}
                       </span>
                     )}
                   </div>
                   <div className="flex items-center gap-3">
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-secondary">
                       权重：导师 {config.mentorWeight}% / 转化 {config.businessWeight}% / 日常 {config.dailyWeight}%
                     </div>
                     {isLocked && !teacher.churnRecord && can("unlock_locked_records") && (
                       <button
                         type="button"
                         onClick={handleAdminUnlock}
-                        className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg border surface-warm-soft text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Unlock className="w-3 h-3" /> 管理者留痕解锁重审
                       </button>
@@ -1990,7 +1974,7 @@ export default function TeacherDossierPage() {
                 </div>
 
                 {probStatus === "已退回重评" && teacher.probationReview?.supervisorComment && (
-                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                  <div className="p-3.5 rounded-xl surface-warm-soft border text-xs">
                     <strong>主管退回重评说明：</strong>
                     {teacher.probationReview.supervisorComment}
                   </div>
@@ -1999,11 +1983,11 @@ export default function TeacherDossierPage() {
                 {/* Step 1: Mentor Section */}
                 <form onSubmit={handleMentorSubmit} className="card-surface p-6 space-y-4">
                   <div className="flex items-center justify-between">
-                    <h2 className="font-bold text-slate-900 text-sm">
+                    <h2 className="font-bold text-(--page-text) text-sm">
                       第一步：带教导师提交评估（权重 {config.mentorWeight}%）
                     </h2>
                     {teacher.probationReview?.mentorSubmittedAt && (
-                      <span className="text-xs text-emerald-700 font-semibold">
+                      <span className="text-xs text-(--growth-text) font-semibold">
                         已提交（{teacher.probationReview.mentorSubmittedAt}）
                       </span>
                     )}
@@ -2011,7 +1995,7 @@ export default function TeacherDossierPage() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      <label className="block text-xs font-semibold text-secondary mb-1">
                         导师带教评分 (0-100)
                       </label>
                       <input
@@ -2027,7 +2011,7 @@ export default function TeacherDossierPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-600 mb-1">
+                      <label className="block text-xs font-semibold text-secondary mb-1">
                         导师推荐意见
                       </label>
                       <select
@@ -2036,7 +2020,7 @@ export default function TeacherDossierPage() {
                         onChange={(e) =>
                           setMentorForm({ ...mentorForm, mentorRecommend: e.target.value })
                         }
-                        className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                        className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
                       >
                         <option value="强烈推荐转正">强烈推荐转正</option>
                         <option value="建议转正">建议转正</option>
@@ -2047,7 +2031,7 @@ export default function TeacherDossierPage() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1">导师评语</label>
+                    <label className="block text-xs font-semibold text-secondary mb-1">导师评语</label>
                     <textarea
                       rows={2}
                       disabled={!canMentorSubmit}
@@ -2055,7 +2039,7 @@ export default function TeacherDossierPage() {
                       onChange={(e) =>
                         setMentorForm({ ...mentorForm, mentorComment: e.target.value })
                       }
-                      className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
+                      className="input-refined w-full px-3 py-2 text-sm disabled:bg-(--surface-subtle)"
                     />
                   </div>
 
@@ -2073,18 +2057,18 @@ export default function TeacherDossierPage() {
 
                 <section className="card-surface space-y-3 p-4 text-xs">
                   <h3 className="text-sm font-bold">转正月报核查 · {quality.period}</h3>
-                  <p className="leading-5 text-slate-600">取初审前一个自然月，复核沿用初审月份。后续已登记客诉一并核实。空白项不按零处理。</p>
-                  <p className={quality.needsReview?"font-semibold text-amber-800":"text-teal-800"}>{qualityText(quality)}</p>
+                  <p className="leading-5 text-secondary">取初审前一个自然月，复核沿用初审月份。后续已登记客诉一并核实。空白项不按零处理。</p>
+                  <p className={quality.needsReview?"font-semibold text-(--warm-text)":"text-(--growth-text)"}>{qualityText(quality)}</p>
                   <div className="grid gap-2 sm:grid-cols-3">
                     {[0,1,2].map(i=>{
                       const period=monthBefore(quality.period,i);
                       const m=teacher.teachingMetrics.find(row=>row.period===period);
                       const active=teacher.onboardDate && teacher.onboardDate.slice(0,7)<=period;
                       const status=complaintStatus(m);
-                      return <div key={period} className="rounded-xl bg-slate-50 p-3 leading-5">
+                      return <div key={period} className="rounded-xl surface-subtle border p-3 leading-5">
                         <strong>{period}</strong>
                         {active ? <>
-                          <p className={status.positive?"text-rose-700":status.complete?"text-teal-700":"text-amber-800"}>{status.label}</p>
+                          <p className={status.positive?"text-(--danger-text)":status.complete?"text-(--growth-text)":"text-(--warm-text)"}>{status.label}</p>
                           <p>教学 {m?.teachingComplaints??"—"} · 服务 {m?.serviceComplaints??"—"}</p>
                           {m?.complaintSummary && <p className="break-words">{m.complaintSummary}</p>}
                         </> : <p>不在入职范围</p>}
@@ -2092,58 +2076,58 @@ export default function TeacherDossierPage() {
                     })}
                   </div>
                   {teacher.teachingMetrics.filter(m=>quality.later.includes(m.period)).map(m=>
-                    <p key={m.period} className="break-words text-rose-700">{m.period} 教学 {m.teachingComplaints??"—"} · 服务 {m.serviceComplaints??"—"} {m.complaintSummary}</p>)}
+                    <p key={m.period} className="break-words text-(--danger-text)">{m.period} 教学 {m.teachingComplaints??"—"} · 服务 {m.serviceComplaints??"—"} {m.complaintSummary}</p>)}
                   {reference && <p className="leading-5">{quality.period} · {quality.rates.join(" · ")}</p>}
                   {recommendedBiz===null && <p>四项比例未齐或暂无业务机会，不生成业务参考分。</p>}
-                  {quality.needsReview && !isLocked && <p className="leading-5 text-amber-800">主管提交后由项目经理、教管经理或总监核实。可先补录月报，已进入复核时可退回重评。</p>}
+                  {quality.needsReview && !isLocked && <p className="leading-5 text-(--warm-text)">主管提交后由项目经理、教管经理或总监核实。可先补录月报，已进入复核时可退回重评。</p>}
                 </section>
 
                 {/* 岗前训练营表现参考卡：供主管核定项目日常分时旁侧参考 */}
                 {teacher.onboardingSummary && (
-                  <div className="card-surface p-4 space-y-2.5 border border-amber-200/80 bg-amber-50/30">
+                  <div className="card-surface p-4 space-y-2.5 border-(--warm-border)">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                        <Award className="w-4 h-4 text-amber-500" />
+                      <span className="text-xs font-bold text-(--page-text) flex items-center gap-1.5">
+                        <Award className="w-4 h-4 text-(--warm-color)" />
                         岗前训练营表现参考 · {teacher.onboardingSummary.campName}
-                        <span className="text-slate-400 font-semibold">
+                        <span className="text-muted font-semibold">
                           （{teacher.onboardingSummary.teamName}）
                         </span>
                       </span>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-muted">
                         核定「项目日常分」时可参考营期表现
                       </span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
-                        <div className="text-slate-400">PASS 卡</div>
+                      <div className="p-2.5 rounded-xl bg-(--surface-card) border border-(--border-subtle) text-center">
+                        <div className="text-muted">PASS 卡</div>
                         <div
                           className={`font-extrabold mt-0.5 ${
                             teacher.onboardingSummary.hasPassCard
-                              ? "text-emerald-700"
-                              : "text-rose-600"
+                              ? "text-(--growth-text)"
+                              : "text-(--danger-text)"
                           }`}
                         >
                           {teacher.onboardingSummary.hasPassCard ? "已持有 ✓" : "未兑换"}
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
-                        <div className="text-slate-400">累计积分</div>
-                        <div className="font-extrabold text-indigo-700 mt-0.5">
+                      <div className="p-2.5 rounded-xl bg-(--surface-card) border border-(--border-subtle) text-center">
+                        <div className="text-muted">累计积分</div>
+                        <div className="font-extrabold text-(--brand-text) mt-0.5">
                           {teacher.onboardingSummary.totalEarned} 分
-                          <span className="text-[10px] text-slate-400 font-semibold ml-1">
+                          <span className="text-[10px] text-muted font-semibold ml-1">
                             (余 {teacher.onboardingSummary.availablePoints})
                           </span>
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
-                        <div className="text-slate-400">已确认听课</div>
-                        <div className="font-extrabold text-slate-900 mt-0.5">
+                      <div className="p-2.5 rounded-xl bg-(--surface-card) border border-(--border-subtle) text-center">
+                        <div className="text-muted">已确认听课</div>
+                        <div className="font-extrabold text-(--page-text) mt-0.5">
                           {teacher.onboardingSummary.confirmedObservations} 次
                         </div>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-white border border-slate-200/70 text-center">
-                        <div className="text-slate-400">结营赛课均分</div>
-                        <div className="font-extrabold text-slate-900 mt-0.5">
+                      <div className="p-2.5 rounded-xl bg-(--surface-card) border border-(--border-subtle) text-center">
+                        <div className="text-muted">结营赛课均分</div>
+                        <div className="font-extrabold text-(--page-text) mt-0.5">
                           {teacher.onboardingSummary.contestAvgScore ?? "待评"}
                         </div>
                       </div>
@@ -2153,7 +2137,7 @@ export default function TeacherDossierPage() {
                         {teacher.onboardingSummary.contestAwards.map((a) => (
                           <span
                             key={a}
-                            className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold"
+                            className="px-2 py-0.5 rounded-full surface-warm-soft border text-[11px] font-bold"
                           >
                             🏅 {a}
                           </span>
@@ -2166,20 +2150,20 @@ export default function TeacherDossierPage() {
                 {/* Step 2: Project Supervisor Approval & Lock */}
                 <form onSubmit={handleSupervisorApprove} className="card-surface p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-bold text-slate-900 text-sm">
+                    <h2 className="font-bold text-(--page-text) text-sm">
                       {probStatus === "待复核"
                         ? "第三步：争议 / 延期 / 含客诉转正 · 项目经理/教管复核锁定"
                         : "第二步：项目主管终审并锁定"}
                     </h2>
                     {isLocked && (
-                      <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                      <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full surface-growth-soft border font-bold">
                         <Lock className="w-3 h-3" /> 已由 {teacher.probationReview?.approvedBy} 锁定
                       </span>
                     )}
                   </div>
 
                   {probStatus === "草稿" || probStatus === "已退回重评" ? (
-                    <div className="text-xs text-slate-400 py-4 text-center">
+                    <div className="text-xs text-muted py-4 text-center">
                       {probStatus === "已退回重评"
                         ? "已退回给带教导师补充修改，等待导师重新提交"
                         : "等待带教导师完成第一步提交后开启审批"}
@@ -2187,7 +2171,7 @@ export default function TeacherDossierPage() {
                   ) : (
                     <>
                       {probStatus === "待复核" && (
-                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        <div className="p-3 rounded-xl surface-warm-soft border text-xs">
                           {quality.needsReview ? qualityText(quality) : "延期或终止试用需复核"}。
                           {isManagerActor
                             ? "请您（项目经理/教管中心/总监）确认复核结论后最终锁定。"
@@ -2197,7 +2181,7 @@ export default function TeacherDossierPage() {
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
                         <div>
                           <div className="flex items-center justify-between mb-1">
-                            <label className="text-xs font-semibold text-slate-600">
+                            <label className="text-xs font-semibold text-secondary">
                               授课转化分 ({config.businessWeight}%)
                             </label>
                             {canApproveOrReview && recommendedBiz !== null && (
@@ -2224,7 +2208,7 @@ export default function TeacherDossierPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          <label className="block text-xs font-semibold text-secondary mb-1">
                             项目日常分 ({config.dailyWeight}%)
                           </label>
                           <input
@@ -2241,7 +2225,7 @@ export default function TeacherDossierPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          <label className="block text-xs font-semibold text-secondary mb-1">
                             终审结论
                           </label>
                           <select
@@ -2250,18 +2234,25 @@ export default function TeacherDossierPage() {
                             onChange={(e) =>
                               setSupForm({ ...supForm, supervisorDecision: e.target.value })
                             }
-                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-(--surface-subtle)"
                           >
                             <option value="同意转正">同意转正</option>
                             <option value="延期">延期观察</option>
                             <option value="终止试用">终止试用</option>
                           </select>
+                          <p className="mt-1.5 text-[11px] leading-relaxed text-secondary">
+                            {supForm.supervisorDecision === "同意转正"
+                              ? "提交通过后，新师将正式进入「独立阶段」，并在成长页点亮「绽放」里程碑"
+                              : supForm.supervisorDecision === "延期"
+                                ? "延长观察期期间将继续保留导师带教与支持记录"
+                                : "终止后档案将归入离职记录并停用日常跟进"}
+                          </p>
                         </div>
                       </div>
 
                       {supForm.supervisorDecision === "延期" && (
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          <label className="block text-xs font-semibold text-secondary mb-1">
                             延期观察天数（如 14 / 30 天）
                           </label>
                           <input
@@ -2279,7 +2270,7 @@ export default function TeacherDossierPage() {
                       )}
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见（退回重评时必填）{isManagerActor && quality.needsReview && " · 请填写核实依据"}</label>
+                        <label className="block text-xs font-semibold text-secondary mb-1">审批意见（退回重评时必填）{isManagerActor && quality.needsReview && " · 请填写核实依据"}</label>
                         <input
                           disabled={!canApproveOrReview}
                           required={isManagerActor && quality.needsReview}
@@ -2287,11 +2278,11 @@ export default function TeacherDossierPage() {
                           onChange={(e) =>
                             setSupForm({ ...supForm, supervisorComment: e.target.value })
                           }
-                          className="input-refined w-full px-3 py-2 text-sm disabled:bg-slate-100"
+                          className="input-refined w-full px-3 py-2 text-sm disabled:bg-(--surface-subtle)"
                         />
                       </div>
 
-                      <label className="flex items-center gap-2 text-xs text-slate-700">
+                      <label className="flex items-center gap-2 text-xs text-secondary">
                         <input
                           type="checkbox"
                           disabled={!canApproveOrReview}
@@ -2308,7 +2299,7 @@ export default function TeacherDossierPage() {
                           <button
                             type="button"
                             onClick={handleSupervisorReturn}
-                            className="px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            className="px-4 py-2 rounded-xl border surface-warm-soft text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                           >
                             <RotateCcw className="w-3.5 h-3.5" /> 退回导师重评
                           </button>
@@ -2331,27 +2322,27 @@ export default function TeacherDossierPage() {
 
                 {historyList.length > 0 && (
                   <div className="card-surface p-5 space-y-2.5">
-                    <h3 className="text-xs font-bold text-slate-700">审批流转轨迹</h3>
+                    <h3 className="text-xs font-bold text-secondary">审批流转轨迹</h3>
                     <div className="space-y-1.5 text-xs">
                       {historyList.map((h, idx) => (
-                        <div key={idx} className="flex flex-wrap items-start gap-2 text-slate-600">
-                          <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                        <div key={idx} className="flex flex-wrap items-start gap-2 text-secondary">
+                          <span className="font-mono text-[11px] text-muted shrink-0">
                             {h.at}
                           </span>
-                          <strong className="text-slate-800 shrink-0">
+                          <strong className="text-(--page-text) shrink-0">
                             {h.actor}（{h.actorRole}）
                           </strong>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold shrink-0">
+                          <span className="px-1.5 py-0.5 rounded surface-subtle border text-secondary font-semibold shrink-0">
                             第{h.round}轮 · {h.step}
                           </span>
                           {h.decision && (
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-semibold shrink-0">
+                            <span className="px-1.5 py-0.5 rounded surface-brand-soft border font-semibold shrink-0">
                               {h.decision}
                               {h.extendDays ? ` (${h.extendDays}天)` : ""}
                             </span>
                           )}
-                          {h.quality && <span className="w-full text-teal-800">{qualityText(h.quality)} {h.quality.rates?.join(" · ")}</span>}
-                          {h.comment && <span className="text-slate-600">{h.comment}</span>}
+                          {h.quality && <span className="w-full text-(--growth-text)">{qualityText(h.quality)} {h.quality.rates?.join(" · ")}</span>}
+                          {h.comment && <span className="text-secondary">{h.comment}</span>}
                         </div>
                       ))}
                     </div>
@@ -2366,11 +2357,14 @@ export default function TeacherDossierPage() {
       {/* HR Onboard Modal */}
       <ModalPortal open={showOnboard} onClose={() => setShowOnboard(false)}>
         <form onSubmit={handleOnboard} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">办理入职：{teacher.name}</h2>
-          <p className="text-xs text-slate-600">已排入进行中岗前营的新师将进入岗前培训，其余新师直接进入项目试用期。</p>
+          <h2 className="text-lg font-extrabold text-(--page-text)">办理入职：{teacher.name}</h2>
+          <p className="text-xs text-secondary">已排入进行中岗前营的新师将进入岗前培训，其余新师直接进入项目试用期。</p>
+          <div className="surface-brand-soft rounded-xl border p-2.5 text-xs font-medium leading-relaxed">
+            入职日期即试用第 1 天：确认后将按该日期起算试用期，并为新师解锁个人成长计划与「我的成长」档案。
+          </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">入职日期</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">入职日期</label>
               <input
                 type="date"
                 required
@@ -2381,7 +2375,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">合同类型</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">合同类型</label>
               <select
                 value={onboardForm.contractType}
                 onChange={(e) => setOnboardForm({ ...onboardForm, contractType: e.target.value })}
@@ -2392,7 +2386,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
           </div>
-          <div className="space-y-3 rounded-xl bg-slate-50 p-3 text-sm">
+          <div className="space-y-3 rounded-xl surface-subtle border p-3 text-sm">
             <label className="block font-semibold">入职时毕业身份
               <select aria-label="入职时毕业身份" value={onboardForm.graduateStatus}
                 onChange={e=>setOnboardForm({...onboardForm,graduateStatus:e.target.value})}
@@ -2408,14 +2402,14 @@ export default function TeacherDossierPage() {
                 onChange={e=>setOnboardForm({...onboardForm,confirmBackground:e.target.checked})}/>
               已核实以上档案中有值的项目
             </label>
-            <p className="text-xs leading-5 text-slate-600">毕业身份单独记录。未核实的资料可留空，不影响入职。首次入职记录不随后续改档变化。</p>
+            <p className="text-xs leading-5 text-secondary">毕业身份单独记录。未核实的资料可留空，不影响入职。首次入职记录不随后续改档变化。</p>
           </div>
-          {err && <p role="alert" className="text-sm text-rose-700">{err}</p>}
+          {err && <p role="alert" className="text-sm text-(--danger-text)">{err}</p>}
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setShowOnboard(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
@@ -2432,10 +2426,16 @@ export default function TeacherDossierPage() {
       {/* HR Churn Modal */}
       <ModalPortal open={showChurn} onClose={() => setShowChurn(false)}>
         <form onSubmit={handleChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">登记离职：{teacher.name}</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">记录离职信息 · 完整留存成长足迹</h2>
+          <p className="text-xs text-secondary">
+            {teacher.name} · 登记后成长档案将完整留存，日常跟进同步停止。
+          </p>
+          <div className="surface-warm-soft rounded-xl border p-2.5 text-xs font-medium leading-relaxed">
+            建议提前与导师和项目做好班级与学员交接沟通，让交接更平稳。
+          </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">离职日期</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">离职日期</label>
               <input
                 type="date"
                 required
@@ -2447,7 +2447,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">离职类别</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">离职类别</label>
               <select
                 value={churnForm.leaveCategory}
                 onChange={(e) => setChurnForm({ ...churnForm, leaveCategory: e.target.value })}
@@ -2458,7 +2458,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">一级标准归因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">一级标准归因</label>
               <select
                 value={churnForm.leaveReasonPrimary}
                 onChange={(e) => {
@@ -2480,7 +2480,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">二级标准原因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">二级标准原因</label>
               <select
                 value={churnForm.leaveReasonSecondary}
                 onChange={(e) =>
@@ -2497,7 +2497,7 @@ export default function TeacherDossierPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">补充具体原因（可选，默认取二级标准原因）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">补充具体原因（可选，默认取二级标准原因）</label>
             <input
               value={churnForm.rawReason}
               onChange={(e) => setChurnForm({ ...churnForm, rawReason: e.target.value })}
@@ -2506,7 +2506,7 @@ export default function TeacherDossierPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">访谈备注</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">访谈备注</label>
             <textarea
               rows={2}
               value={churnForm.notes}
@@ -2518,13 +2518,13 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowChurn(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-(--danger-color) text-white text-sm font-semibold cursor-pointer"
             >
               确认归档离职
             </button>
@@ -2535,10 +2535,10 @@ export default function TeacherDossierPage() {
       {/* Edit Basic Profile Modal */}
       <ModalPortal open={showEditProfile} onClose={() => setShowEditProfile(false)} maxWidth="max-w-2xl">
         <form onSubmit={handleUpdateProfile} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">编辑候选人基础档案：{teacher.name}</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">编辑候选人基础档案：{teacher.name}</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">姓名</label>
+              <label className="block font-semibold text-secondary mb-1">姓名</label>
               <input
                 required
                 value={profileForm.name}
@@ -2547,7 +2547,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">性别</label>
+              <label className="block font-semibold text-secondary mb-1">性别</label>
               <select
                 value={profileForm.gender}
                 onChange={(e) => setProfileForm({ ...profileForm, gender: e.target.value })}
@@ -2558,7 +2558,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">年龄</label>
+              <label className="block font-semibold text-secondary mb-1">年龄</label>
               <input
                 type="number"
                 value={profileForm.age}
@@ -2567,7 +2567,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">手机号</label>
+              <label className="block font-semibold text-secondary mb-1">手机号</label>
               <input
                 value={profileForm.phone}
                 onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
@@ -2575,7 +2575,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">邮箱</label>
+              <label className="block font-semibold text-secondary mb-1">邮箱</label>
               <input
                 value={profileForm.email}
                 onChange={(e) => setProfileForm({ ...profileForm, email: e.target.value })}
@@ -2583,7 +2583,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">户籍地</label>
+              <label className="block font-semibold text-secondary mb-1">户籍地</label>
               <input
                 value={profileForm.hometown}
                 onChange={(e) => setProfileForm({ ...profileForm, hometown: e.target.value })}
@@ -2591,7 +2591,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">现居住区域</label>
+              <label className="block font-semibold text-secondary mb-1">现居住区域</label>
               <input
                 value={profileForm.residenceArea}
                 onChange={(e) => setProfileForm({ ...profileForm, residenceArea: e.target.value })}
@@ -2600,7 +2600,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">意向校区</label>
+              <label className="block font-semibold text-secondary mb-1">意向校区</label>
               <select
                 value={profileForm.targetCampus}
                 onChange={(e) => setProfileForm({ ...profileForm, targetCampus: e.target.value })}
@@ -2615,7 +2615,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">终试抽签组别</label>
+              <label className="block font-semibold text-secondary mb-1">终试抽签组别</label>
               <select
                 value={profileForm.drawGroup}
                 onChange={(e) => setProfileForm({ ...profileForm, drawGroup: e.target.value })}
@@ -2629,7 +2629,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">毕业院校</label>
+              <label className="block font-semibold text-secondary mb-1">毕业院校</label>
               <input
                 value={profileForm.university}
                 onChange={(e) => setProfileForm({ ...profileForm, university: e.target.value })}
@@ -2637,7 +2637,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">院校层次</label>
+              <label className="block font-semibold text-secondary mb-1">院校层次</label>
               <select
                 value={profileForm.schoolTag}
                 onChange={(e) => setProfileForm({ ...profileForm, schoolTag: e.target.value })}
@@ -2662,7 +2662,7 @@ export default function TeacherDossierPage() {
                 onChange={e=>setProfileForm({...profileForm,graduationYear:Number(e.target.value)})}/>
             </label>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">意向项目</label>
+              <label className="block font-semibold text-secondary mb-1">意向项目</label>
               <select
                 value={profileForm.project}
                 onChange={(e) => setProfileForm({ ...profileForm, project: e.target.value })}
@@ -2676,7 +2676,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">班型定位</label>
+              <label className="block font-semibold text-secondary mb-1">班型定位</label>
               <select
                 value={profileForm.classRole}
                 onChange={(e) => setProfileForm({ ...profileForm, classRole: e.target.value })}
@@ -2690,7 +2690,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">教师资格证</label>
+              <label className="block font-semibold text-secondary mb-1">教师资格证</label>
               <input
                 value={profileForm.certStatus}
                 onChange={(e) => setProfileForm({ ...profileForm, certStatus: e.target.value })}
@@ -2710,7 +2710,7 @@ export default function TeacherDossierPage() {
               </label>
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label className="block font-semibold text-secondary mb-1">
                 过往教学/实践经历与专业特长（交接给导师参考）
               </label>
               <input
@@ -2721,7 +2721,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label className="block font-semibold text-secondary mb-1">
                 沟通风格与性格适配建议（脱敏版，新师不可见）
               </label>
               <input
@@ -2736,7 +2736,7 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowEditProfile(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
@@ -2753,8 +2753,8 @@ export default function TeacherDossierPage() {
       {/* HR/Training Ops: Update GPI Assessment Modal */}
       <ModalPortal open={showAssessModal} onClose={() => setShowAssessModal(false)} maxWidth="max-w-2xl">
         <form onSubmit={handleSaveAssessment} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">补录/更新 GPI 与测评原件：{teacher.name}</h2>
-          <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-xl text-xs">
+          <h2 className="text-lg font-extrabold text-(--page-text)">补录/更新 GPI 与测评原件：{teacher.name}</h2>
+          <div className="flex flex-wrap gap-1.5 surface-subtle border p-1 rounded-xl text-xs">
             {[
               { key: "core", label: "核心与原件" },
               { key: "risk", label: "风险项明细 (10)" },
@@ -2767,8 +2767,8 @@ export default function TeacherDossierPage() {
                 onClick={() => setAssessSubTab(t.key as typeof assessSubTab)}
                 className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-all ${
                   assessSubTab === t.key
-                    ? "bg-white text-indigo-900 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-(--surface-card) text-brand shadow-xs"
+                    : "text-secondary hover:text-(--page-text)"
                 }`}
               >
                 {t.label}
@@ -2779,18 +2779,18 @@ export default function TeacherDossierPage() {
           {assessSubTab === "core" && (
             <div className="space-y-3">
               {assessErr && (
-                <div className="p-2 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">
+                <div className="surface-danger-soft p-2 rounded-lg border text-xs font-semibold">
                   {assessErr}
                 </div>
               )}
               {gpiParseNotice && (
-                <div className="p-2 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                <div className="surface-growth-soft p-2 rounded-lg border text-xs font-semibold">
                   {gpiParseNotice}
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">
+                  <label className="block font-semibold text-secondary mb-1">
                     GPI 报告 PDF（上传后自动识别填充）
                   </label>
                   <input
@@ -2800,17 +2800,17 @@ export default function TeacherDossierPage() {
                     className="w-full"
                   />
                   {uploadingPdf === "gpi" && (
-                    <div className="text-[11px] text-indigo-600 mt-0.5">正在上传并解析北森报告...</div>
+                    <div className="text-[11px] text-brand mt-0.5">正在上传并解析北森报告...</div>
                   )}
                   {assessForm.gpiPdfName && (
-                    <div className="text-[11px] text-indigo-600 mt-0.5 truncate">
+                    <div className="text-[11px] text-brand mt-0.5 truncate">
                       {assessForm.gpiPdfKey ? "✓ 已存储：" : ""}
                       {assessForm.gpiPdfName}
                     </div>
                   )}
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">初复试评价 PDF</label>
+                  <label className="block font-semibold text-secondary mb-1">初复试评价 PDF</label>
                   <input
                     type="file"
                     accept=".pdf"
@@ -2818,17 +2818,17 @@ export default function TeacherDossierPage() {
                     className="w-full"
                   />
                   {uploadingPdf === "interview" && (
-                    <div className="text-[11px] text-teal-600 mt-0.5">正在上传 PDF...</div>
+                    <div className="text-[11px] text-brand mt-0.5">正在上传 PDF...</div>
                   )}
                   {assessForm.interviewPdfName && (
-                    <div className="text-[11px] text-teal-600 mt-0.5 truncate">
+                    <div className="text-[11px] text-brand mt-0.5 truncate">
                       {assessForm.interviewPdfKey ? "✓ 已存储：" : ""}
                       {assessForm.interviewPdfName}
                     </div>
                   )}
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">推荐等级</label>
+                  <label className="block font-semibold text-secondary mb-1">推荐等级</label>
                   <select
                     value={assessForm.gpiRecommendation}
                     onChange={(e) => setAssessForm({ ...assessForm, gpiRecommendation: e.target.value })}
@@ -2841,7 +2841,7 @@ export default function TeacherDossierPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">心理风险等级</label>
+                  <label className="block font-semibold text-secondary mb-1">心理风险等级</label>
                   <select
                     value={assessForm.gpiRiskLevel}
                     onChange={(e) => setAssessForm({ ...assessForm, gpiRiskLevel: e.target.value })}
@@ -2853,7 +2853,7 @@ export default function TeacherDossierPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">教师基础分 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">教师基础分 (0-10)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2866,7 +2866,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">抗压性 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">抗压性 (0-10)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2879,7 +2879,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">意志力 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">意志力 (0-10)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2892,7 +2892,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">同理心 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">同理心 (0-10)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2905,7 +2905,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-semibold text-slate-600 mb-1">敏锐学习 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">敏锐学习 (0-10)</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2919,7 +2919,7 @@ export default function TeacherDossierPage() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">初复试关键备注</label>
+                <label className="block text-xs font-semibold text-secondary mb-1">初复试关键备注</label>
                 <textarea
                   rows={2}
                   value={assessForm.firstInterviewNotes}
@@ -2934,7 +2934,7 @@ export default function TeacherDossierPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1 text-xs">
               {Object.keys(assessRiskMap).map((k) => (
                 <div key={k}>
-                  <label className="block font-semibold text-slate-600 mb-1">{k}</label>
+                  <label className="block font-semibold text-secondary mb-1">{k}</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2954,7 +2954,7 @@ export default function TeacherDossierPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1 text-xs">
               {Object.keys(assessCompMap).map((k) => (
                 <div key={k}>
-                  <label className="block font-semibold text-slate-600 mb-1">{k}</label>
+                  <label className="block font-semibold text-secondary mb-1">{k}</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2974,7 +2974,7 @@ export default function TeacherDossierPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1 text-xs">
               {Object.keys(assessValuesMap).map((k) => (
                 <div key={k}>
-                  <label className="block font-semibold text-slate-600 mb-1">{k}</label>
+                  <label className="block font-semibold text-secondary mb-1">{k}</label>
                   <input
                     type="number"
                     step="0.1"
@@ -2994,7 +2994,7 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowAssessModal(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
@@ -3011,10 +3011,10 @@ export default function TeacherDossierPage() {
       {/* Supervisor/Mentor: Upsert Teaching Metrics Modal */}
       <ModalPortal open={showMetricsModal} onClose={() => setShowMetricsModal(false)} maxWidth="max-w-lg">
         <form onSubmit={handleSaveMetrics} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">录入/更新月度带班与转化：{teacher.name}</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">录入/更新月度带班与转化：{teacher.name}</h2>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">统计月份 (YYYY-MM)</label>
+              <label className="block font-semibold text-secondary mb-1">统计月份 (YYYY-MM)</label>
               <input
                 required
                 type="month" aria-label="统计月份" value={metricsForm.period}
@@ -3027,7 +3027,7 @@ export default function TeacherDossierPage() {
                 value={metricsForm[key]} onChange={e=>setMetricsForm({...metricsForm,[key]:e.target.value})}/>
             </label>)}
           </div>
-          <p className="text-xs leading-5 text-slate-600">空白为未知，机会数填 0 表示无机会。填写人数后自动计算比例。只有百分比时可单填，无法用于跨月研究。切换月份将载入该月已保存的数据。</p>
+          <p className="text-xs leading-5 text-secondary">空白为未知，机会数填 0 表示无机会。填写人数后自动计算比例。只有百分比时可单填，无法用于跨月研究。切换月份将载入该月已保存的数据。</p>
           {measures.map(d=>{
             const hasPair=metricsForm[d.base]!=="" || metricsForm[d.count]!=="";
             const rate=Number(metricsForm[d.base])>0 && metricsForm[d.count]!=="" ? String(Number((100*Number(metricsForm[d.count])/Number(metricsForm[d.base])).toFixed(2))) : "";
@@ -3043,9 +3043,9 @@ export default function TeacherDossierPage() {
               })}
             </fieldset>;
           })}
-          {err && <p role="alert" className="text-xs text-rose-700">{err}</p>}
+          {err && <p role="alert" className="text-xs text-(--danger-text)">{err}</p>}
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">客诉具体情况摘要（有客诉时必填）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">客诉具体情况摘要（有客诉时必填）</label>
             <input
               value={metricsForm.complaintSummary}
               onChange={(e) => setMetricsForm({ ...metricsForm, complaintSummary: e.target.value })}
@@ -3054,7 +3054,7 @@ export default function TeacherDossierPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">家长 / 店长反馈摘要</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">家长 / 店长反馈摘要</label>
             <textarea
               rows={2}
               value={metricsForm.parentFeedback}
@@ -3066,7 +3066,7 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowMetricsModal(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
@@ -3088,8 +3088,8 @@ export default function TeacherDossierPage() {
       >
         {deleteMetricsTarget && (
           <div className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">确认删除月度业务数据？</h2>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            <h2 className="text-lg font-extrabold text-(--page-text)">确认删除月度业务数据？</h2>
+            <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) text-xs text-secondary">
               即将删除 {teacher.name} 的 <strong>{deleteMetricsTarget.period}</strong> 月度数据
               （体验转化 {displayRate(deleteMetricsTarget,measures[0])} · 续班 {displayRate(deleteMetricsTarget,measures[1])} ·
               客诉 {deleteMetricsTarget.teachingComplaints ?? "—"} 教学 / {deleteMetricsTarget.serviceComplaints ?? "—"} 服务）。
@@ -3099,14 +3099,14 @@ export default function TeacherDossierPage() {
               <button
                 type="button"
                 onClick={() => setDeleteMetricsTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
                 onClick={handleDeleteMetrics}
-                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+                className="px-5 py-2 rounded-xl bg-(--danger-color) hover:opacity-90 text-white text-sm font-semibold cursor-pointer"
               >
                 确认删除
               </button>
@@ -3119,14 +3119,14 @@ export default function TeacherDossierPage() {
       <ModalPortal open={Boolean(editLogTarget)} onClose={() => setEditLogTarget(null)}>
         {editLogTarget && (
           <form onSubmit={handleEditLogSubmit} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">修订带教记录：{teacher.name}</h2>
-            <div className="text-xs text-slate-500">
+            <h2 className="text-lg font-extrabold text-(--page-text)">修订带教记录：{teacher.name}</h2>
+            <div className="text-xs text-secondary">
               {editLogTarget.logType} · 原提交人：{editLogTarget.authorName} · {editLogTarget.logDate}
               （本人提交后 24 小时内可自行修订，超时需总监/教管经理留痕处理）
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">课级</label>
+                <label className="block font-semibold text-secondary mb-1">课级</label>
                 <select
                   value={editLogForm.courseLevel}
                   onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
@@ -3138,7 +3138,7 @@ export default function TeacherDossierPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">评分</label>
+                <label className="block font-semibold text-secondary mb-1">评分</label>
                 <input
                   type="number"
                   min={0}
@@ -3149,7 +3149,7 @@ export default function TeacherDossierPage() {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">记录日期</label>
+                <label className="block font-semibold text-secondary mb-1">记录日期</label>
                 <input
                   type="date"
                   required
@@ -3161,7 +3161,7 @@ export default function TeacherDossierPage() {
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">上次重点问题跟进</label>
+                <label className="block font-semibold text-secondary mb-1">上次重点问题跟进</label>
                 <select
                   value={editLogForm.prevIssueImproved}
                   onChange={(e) =>
@@ -3176,7 +3176,7 @@ export default function TeacherDossierPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">需要跨角色协助？</label>
+                <label className="block font-semibold text-secondary mb-1">需要跨角色协助？</label>
                 <select
                   value={editLogForm.assistType}
                   onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
@@ -3192,7 +3192,7 @@ export default function TeacherDossierPage() {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">优势亮点</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">优势亮点</label>
               <textarea
                 rows={2}
                 required
@@ -3202,7 +3202,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">待改进项</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">待改进项</label>
               <textarea
                 rows={2}
                 required
@@ -3215,7 +3215,7 @@ export default function TeacherDossierPage() {
               <button
                 type="button"
                 onClick={() => setEditLogTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
               >
                 取消
               </button>
@@ -3238,8 +3238,8 @@ export default function TeacherDossierPage() {
       >
         {deleteLogTarget && (
           <div className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">确认删除该带教记录？</h2>
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+            <h2 className="text-lg font-extrabold text-(--page-text)">确认删除该带教记录？</h2>
+            <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) text-xs text-secondary">
               即将删除 {teacher.name} 的「{deleteLogTarget.logType}」
               （{deleteLogTarget.logDate} · 提交人：{deleteLogTarget.authorName}），删除后将写入操作审计留痕，且不可恢复。
             </div>
@@ -3247,14 +3247,14 @@ export default function TeacherDossierPage() {
               <button
                 type="button"
                 onClick={() => setDeleteLogTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
                 onClick={handleDeleteLog}
-                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+                className="px-5 py-2 rounded-xl bg-(--danger-color) hover:opacity-90 text-white text-sm font-semibold cursor-pointer"
               >
                 确认删除
               </button>
@@ -3266,10 +3266,10 @@ export default function TeacherDossierPage() {
       {/* 修改离职原因/日期 Modal */}
       <ModalPortal open={showUpdateChurn} onClose={() => setShowUpdateChurn(false)}>
         <form onSubmit={handleUpdateChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">修改离职归档：{teacher.name}</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">修改离职归档：{teacher.name}</h2>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">离职日期</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">离职日期</label>
               <input
                 type="date"
                 required
@@ -3281,7 +3281,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">离职类别</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">离职类别</label>
               <select
                 value={updateChurnForm.leaveCategory}
                 onChange={(e) =>
@@ -3294,7 +3294,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">一级标准归因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">一级标准归因</label>
               <select
                 value={updateChurnForm.leaveReasonPrimary}
                 onChange={(e) => {
@@ -3316,7 +3316,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">二级标准原因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">二级标准原因</label>
               <select
                 value={updateChurnForm.leaveReasonSecondary}
                 onChange={(e) =>
@@ -3336,7 +3336,7 @@ export default function TeacherDossierPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">补充具体原因（可选）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">补充具体原因（可选）</label>
             <input
               value={updateChurnForm.rawReason}
               onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, rawReason: e.target.value })}
@@ -3345,7 +3345,7 @@ export default function TeacherDossierPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">访谈备注</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">访谈备注</label>
             <textarea
               rows={2}
               value={updateChurnForm.notes}
@@ -3353,14 +3353,14 @@ export default function TeacherDossierPage() {
               className="input-refined w-full px-3 py-2 text-sm"
             />
           </div>
-          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+          <div className="p-2.5 rounded-xl surface-warm-soft border text-xs">
             保存后将按新离职日期重算司龄、离职窗口并联动更新新师当前阶段（如 短期离职 / 常规离职 / 试用期淘汰）。
           </div>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={() => setShowUpdateChurn(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
@@ -3377,12 +3377,12 @@ export default function TeacherDossierPage() {
       {/* 撤销离职并恢复账号 Modal */}
       <ModalPortal open={showRevertChurn} onClose={() => setShowRevertChurn(false)} maxWidth="max-w-md">
         <form onSubmit={handleRevertChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">撤销离职并恢复账号：{teacher.name}</h2>
-          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          <h2 className="text-lg font-extrabold text-(--page-text)">撤销离职并恢复账号：{teacher.name}</h2>
+          <div className="p-3 rounded-xl surface-warm-soft border text-xs">
             将删除该新师的离职归档记录、恢复其阶段，并重新启用关联的新师登录账号。此操作为留痕纠错，请谨慎执行。
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">恢复至阶段 *</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">恢复至阶段 *</label>
             <select
               value={revertChurnForm.restoreStage}
               onChange={(e) =>
@@ -3396,7 +3396,7 @@ export default function TeacherDossierPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">撤销原因 *（必填留痕）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">撤销原因 *（必填留痕）</label>
             <textarea
               rows={3}
               required
@@ -3410,13 +3410,13 @@ export default function TeacherDossierPage() {
             <button
               type="button"
               onClick={() => setShowRevertChurn(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+              className="px-5 py-2 rounded-xl btn-primary-glow text-sm font-semibold cursor-pointer"
             >
               确认撤销离职
             </button>

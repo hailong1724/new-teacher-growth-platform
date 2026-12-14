@@ -24,6 +24,12 @@ import {
 } from "@/lib/domain";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal, ScoreRing } from "@/components/ui/MotionPrimitives";
+import {
+  BentoCard,
+  EmptyState,
+  SelectField,
+  StatusBadge,
+} from "@/components/ui/Primitives";
 
 interface TeacherRow {
   id: string;
@@ -57,21 +63,21 @@ interface CohortOption {
   status: string;
 }
 
-const STAGE_STYLES: Record<string, string> = {
-  待入营: "bg-slate-100 text-slate-700 border-slate-200",
-  职前培训中: "bg-sky-50 text-sky-800 border-sky-200",
-  二培待分班: "bg-amber-50 text-amber-800 border-amber-200",
-  待总监审批: "bg-violet-50 text-violet-800 border-violet-200",
-  待人力核验: "bg-teal-50 text-teal-800 border-teal-200",
-  待校长终审: "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200",
-  职前淘汰: "bg-zinc-100 text-zinc-600 border-zinc-200",
-  待入职: "bg-cyan-50 text-cyan-800 border-cyan-200",
-  岗前培训中: "bg-blue-50 text-blue-800 border-blue-200",
-  项目试用期: "bg-indigo-50 text-indigo-800 border-indigo-200",
-  独立阶段: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  短期离职: "bg-rose-50 text-rose-800 border-rose-200",
-  常规离职: "bg-slate-100 text-slate-700 border-slate-200",
-  试用期淘汰: "bg-rose-100 text-rose-900 border-rose-300",
+const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "danger"> = {
+  待入营: "neutral",
+  职前培训中: "brand",
+  二培待分班: "warm",
+  待总监审批: "brand",
+  待人力核验: "brand",
+  待校长终审: "brand",
+  职前淘汰: "neutral",
+  待入职: "brand",
+  岗前培训中: "brand",
+  项目试用期: "brand",
+  独立阶段: "success",
+  短期离职: "danger",
+  常规离职: "neutral",
+  试用期淘汰: "danger",
 };
 
 const INITIAL_FORM = {
@@ -290,9 +296,14 @@ export default function TeachersRosterPage() {
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-          新师档案库
-        </h1>
+        <div>
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+            新师档案库
+          </h1>
+          <p className="text-xs text-secondary mt-1">
+            统一查看与检索每位新师的成长阶段、带教导师与关键里程碑。
+          </p>
+        </div>
         {canCreate && (
           <button
             onClick={() => {
@@ -308,12 +319,12 @@ export default function TeachersRosterPage() {
       </div>
 
       {createdBanner && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between">
+        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between">
           <span>{createdBanner}</span>
           <button
             type="button"
             onClick={() => setCreatedBanner("")}
-            className="text-emerald-700 hover:underline cursor-pointer"
+            className="hover:underline cursor-pointer"
           >
             关闭
           </button>
@@ -322,7 +333,7 @@ export default function TeachersRosterPage() {
 
       <div className="card-surface p-4 flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-2.5" />
+          <Search className="w-4 h-4 text-muted absolute left-3.5 top-2.5" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -332,44 +343,46 @@ export default function TeachersRosterPage() {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Filter className="w-4 h-4 text-slate-400" />
-          <select
+          <Filter className="w-4 h-4 text-muted" />
+          <SelectField
+            aria-label="筛选阶段"
             value={stage}
             onChange={(e) => setStage(e.target.value)}
-            className="input-refined text-sm px-3 py-2"
+            className="text-sm !w-auto px-3 py-2"
           >
             <option value="全部">全部阶段</option>
             {STAGES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
-          </select>
+          </SelectField>
           {isScopedSupervisor && scopedProjects.length <= 1 ? (
-            <span className="text-xs px-3 py-2 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold whitespace-nowrap">
+            <span className="surface-brand-soft text-xs px-3 py-2 rounded-xl border font-semibold whitespace-nowrap">
               已自动锁定本项目：{scopedProjects[0] || "未分配"}
             </span>
           ) : (
-            <select
+            <SelectField
+              aria-label="筛选项目"
               value={project}
               onChange={(e) => setProject(e.target.value)}
-              className="input-refined text-sm px-3 py-2"
+              className="text-sm !w-auto px-3 py-2"
             >
               <option value="全部">{isScopedSupervisor ? "全部管辖项目" : "全部项目"}</option>
               {projectFilterOptions.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
-            </select>
+            </SelectField>
           )}
           <button
             onClick={load}
-            className="px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
+            className="btn-primary-glow px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
           >
             筛选
           </button>
         </div>
 
         {hasRole("hr_lead", "hr_specialist") && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-slate-100 w-full">
-            <span className="text-slate-500 font-semibold">HR 常用视角：</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-(--border-subtle) w-full">
+            <span className="text-secondary font-semibold">HR 常用视角：</span>
             {["全部", "待入营", "职前培训中", "待人力核验", "待校长终审", "待入职", "项目试用期"].map((s) => (
               <button
                 key={s}
@@ -377,8 +390,8 @@ export default function TeachersRosterPage() {
                 onClick={() => setStage(s)}
                 className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
                   stage === s
-                    ? "bg-indigo-600 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    ? "bg-(--brand-color) text-white"
+                    : "surface-subtle text-secondary hover:bg-(--surface-hover)"
                 }`}
               >
                 {s}
@@ -388,10 +401,17 @@ export default function TeachersRosterPage() {
         )}
       </div>
 
-      <div className="card-surface overflow-x-auto">
+      <BentoCard padding="none" className="overflow-x-auto">
+        {teachers.length === 0 ? (
+          <EmptyState
+            illustration="compass"
+            title="暂无符合当前筛选的新师档案"
+            description="调整筛选条件或新建候选人档案后即可在此查看。"
+          />
+        ) : (
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-slate-200/80 bg-slate-50/75 text-[11px] font-bold text-slate-500">
+            <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
               <th className="py-3.5 px-5">新师与学历</th>
               <th className="py-3.5 px-4">项目 / 校区 / 导师</th>
               <th className="py-3.5 px-4">当前阶段</th>
@@ -400,57 +420,55 @@ export default function TeachersRosterPage() {
               <th className="py-3.5 px-5 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-sm">
+          <tbody className="divide-y divide-(--border-subtle) text-sm">
             {teachers.map((t) => {
               const risks = getTeacherRiskBadges(t, user?.roles, showSensitive, pointsThreshold);
               const pts = t.preService?.totalPoints ?? 0;
               const threshold = t.cohort?.pointsThreshold ?? pointsThreshold;
               return (
-                <tr key={t.id} className="hover:bg-indigo-50/35 transition-colors group">
+                <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
                   <td className="py-4 px-5">
                     <div className="flex items-center gap-2">
                       <Link
                         href={`/teachers/${t.id}`}
-                        className="font-bold text-slate-900 group-hover:text-indigo-600"
+                        className="font-bold text-(--page-text) group-hover:text-(--brand-color)"
                       >
                         {t.name}
                       </Link>
-                      <span className="text-[11px] font-mono text-slate-400">{t.candidateCode}</span>
+                      <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
                       {t.isExcellent && (
-                        <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                        <span className="surface-warm-soft inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-bold">
                           <Sparkles className="w-2.5 h-2.5" /> 优秀
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-secondary mt-0.5">
                       {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear ? t.graduationYear+"届" : "毕业年待补录"}
                     </div>
                   </td>
 
                   <td className="py-4 px-4 whitespace-nowrap">
-                    <div className="font-semibold text-slate-800">
-                      {t.project} <span className="text-xs font-normal text-slate-500">({t.classRole})</span>
+                    <div className="font-semibold text-(--page-text)">
+                      {t.project} <span className="text-xs font-normal text-secondary">({t.classRole})</span>
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                    <div className="text-xs text-secondary mt-0.5">
                       {t.targetCampus ? `${t.targetCampus} · ` : ""}
-                      导师：<strong className="text-slate-700">{t.mentorName || "待分配"}</strong>
+                      导师：<strong className="text-(--page-text)">{t.mentorName || "待分配"}</strong>
                     </div>
                   </td>
 
                   <td className="py-4 px-4 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border whitespace-nowrap ${
-                        STAGE_STYLES[t.stage] || "bg-slate-100 text-slate-700 border-slate-200"
-                      }`}
-                    >
-                      {t.stage === "独立阶段" && <CheckCircle2 className="w-3 h-3" />}
-                      {t.stage}
-                    </span>
+                    <StatusBadge
+                      tone={STAGE_TONE[t.stage] || "neutral"}
+                      label={t.stage}
+                      icon={t.stage === "独立阶段" ? <CheckCircle2 className="w-3 h-3" /> : undefined}
+                      className="whitespace-nowrap"
+                    />
                     {t.stage === "项目试用期" && (
-                      <div className="text-[11px] text-indigo-600 font-medium mt-1 flex items-center gap-1.5">
+                      <div className="text-[11px] text-brand font-medium mt-1 flex items-center gap-1.5">
                         <span>入职第 {t.onboardWeeks} 周</span>
                         {t.probationReview?.status === "待主管审批" && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                          <span className="surface-warm-soft px-1.5 py-0.5 rounded-full border font-semibold">
                             待终审转正
                           </span>
                         )}
@@ -465,11 +483,11 @@ export default function TeachersRosterPage() {
                         max={55}
                         size={42}
                         strokeWidth={4}
-                        color={pts >= threshold ? "#10b981" : "#f43f5e"}
+                        color={pts >= threshold ? "var(--growth-color)" : "var(--warm-color)"}
                       />
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-secondary">
                         <div>功底测</div>
-                        <strong className="text-slate-800">
+                        <strong className="text-(--page-text)">
                           {t.preService?.subjectTestScore ?? "-"} 分
                         </strong>
                       </div>
@@ -478,29 +496,25 @@ export default function TeachersRosterPage() {
 
                   {showSensitive && (
                     <td className="py-4 px-4">
-                      <div className="text-xs text-slate-600">
+                      <div className="text-xs text-secondary">
                         基础 <strong>{t.assessment?.gpiBaseScore ?? "-"}</strong> · 抗压{" "}
                         <strong>{t.assessment?.gpiStressScore ?? "-"}</strong>
                       </div>
                       <div className="flex flex-wrap gap-1 mt-1">
                         {risks.slice(0, 3).map((r, i) => (
-                          <span
+                          <StatusBadge
                             key={i}
-                            className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                              r.severity === "high"
-                                ? "bg-rose-50 text-rose-700 border border-rose-200"
-                                : r.severity === "positive"
-                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                  : "bg-amber-50 text-amber-800 border border-amber-200"
-                            }`}
-                          >
-                            {r.severity === "positive" ? (
-                              <Sparkles className="w-2.5 h-2.5 shrink-0" />
-                            ) : (
-                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                            )}
-                            {r.label}
-                          </span>
+                            tone={r.severity === "positive" ? "success" : r.severity === "high" ? "danger" : "warm"}
+                            label={r.label}
+                            className="!px-2 !py-0.5 !text-[10px]"
+                            icon={
+                              r.severity === "positive" ? (
+                                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                              )
+                            }
+                          />
                         ))}
                       </div>
                     </td>
@@ -509,7 +523,7 @@ export default function TeachersRosterPage() {
                   <td className="py-4 px-5 text-right whitespace-nowrap">
                     <Link
                       href={`/teachers/${t.id}`}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 group-hover:bg-indigo-600 text-xs font-semibold text-slate-700 group-hover:text-white transition-all whitespace-nowrap"
+                      className="surface-subtle group-hover:bg-(--brand-color) inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold text-secondary group-hover:text-white transition-all whitespace-nowrap"
                     >
                       查看档案 <ChevronRight className="w-3.5 h-3.5" />
                     </Link>
@@ -519,15 +533,16 @@ export default function TeachersRosterPage() {
             })}
           </tbody>
         </table>
-      </div>
+        )}
+      </BentoCard>
 
       {/* HR New Candidate Modal with Full Fields + Auto GPI PDF Parser */}
       <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-3xl">
         <form onSubmit={handleCreate} className="space-y-4 max-h-[82vh] overflow-y-auto pr-1">
-          <h2 className="text-lg font-extrabold text-slate-900">新建新师候选人档案（初复试通过）</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">新建新师候选人档案（初复试通过）</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">姓名 *</label>
+              <label className="block font-semibold text-secondary mb-1">姓名 *</label>
               <input
                 required
                 value={form.name}
@@ -536,7 +551,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">建档流转阶段</label>
+              <label className="block font-semibold text-secondary mb-1">建档流转阶段</label>
               <select
                 value={form.stage}
                 onChange={(e) => setForm({ ...form, stage: e.target.value })}
@@ -547,7 +562,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">报考项目</label>
+              <label className="block font-semibold text-secondary mb-1">报考项目</label>
               <select
                 value={form.project}
                 onChange={(e) => setForm({ ...form, project: e.target.value })}
@@ -559,7 +574,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">性别 / 年龄</label>
+              <label className="block font-semibold text-secondary mb-1">性别 / 年龄</label>
               <div className="flex gap-1.5">
                 <select
                   value={form.gender}
@@ -580,7 +595,7 @@ export default function TeachersRosterPage() {
               </div>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">手机号</label>
+              <label className="block font-semibold text-secondary mb-1">手机号</label>
               <input
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -589,7 +604,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">户籍</label>
+              <label className="block font-semibold text-secondary mb-1">户籍</label>
               <input
                 value={form.hometown}
                 onChange={(e) => setForm({ ...form, hometown: e.target.value })}
@@ -598,7 +613,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">现居住区域（通勤评估）</label>
+              <label className="block font-semibold text-secondary mb-1">现居住区域（通勤评估）</label>
               <input
                 value={form.residenceArea}
                 onChange={(e) => setForm({ ...form, residenceArea: e.target.value })}
@@ -607,7 +622,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">目标授课校区</label>
+              <label className="block font-semibold text-secondary mb-1">目标授课校区</label>
               <select
                 value={form.targetCampus}
                 onChange={(e) => setForm({ ...form, targetCampus: e.target.value })}
@@ -620,7 +635,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">最高学历</label>
+              <label className="block font-semibold text-secondary mb-1">最高学历</label>
               <select
                 value={form.education}
                 onChange={(e) => setForm({ ...form, education: e.target.value })}
@@ -632,7 +647,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">毕业院校</label>
+              <label className="block font-semibold text-secondary mb-1">毕业院校</label>
               <input
                 value={form.university}
                 onChange={(e) => setForm({ ...form, university: e.target.value })}
@@ -640,7 +655,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">学校标签</label>
+              <label className="block font-semibold text-secondary mb-1">学校标签</label>
               <select
                 value={form.schoolTag}
                 onChange={(e) => setForm({ ...form, schoolTag: e.target.value })}
@@ -651,7 +666,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">专业</label>
+              <label className="block font-semibold text-secondary mb-1">专业</label>
               <input
                 value={form.major}
                 onChange={(e) => setForm({ ...form, major: e.target.value })}
@@ -659,7 +674,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">专业类别</label>
+              <label className="block font-semibold text-secondary mb-1">专业类别</label>
               <select aria-label="专业类别" className="input-refined w-full px-3 py-2" value={form.majorCategory}
                 onChange={e=>setForm({...form,majorCategory:e.target.value})}>
                 <option value="">待补录</option>
@@ -667,7 +682,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">毕业年份</label>
+              <label className="block font-semibold text-secondary mb-1">毕业年份</label>
               <input
                 type="number"
                 min={1900} max={2099} placeholder="待补录"
@@ -677,7 +692,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">教资状态</label>
+              <label className="block font-semibold text-secondary mb-1">教资状态</label>
               <select
                 value={form.certStatus}
                 onChange={(e) => setForm({ ...form, certStatus: e.target.value })}
@@ -689,7 +704,7 @@ export default function TeachersRosterPage() {
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">期望薪资 / 渠道</label>
+              <label className="block font-semibold text-secondary mb-1">期望薪资 / 渠道</label>
               <div className="flex gap-1.5">
                 <input
                   value={form.expectedSalary}
@@ -709,7 +724,7 @@ export default function TeachersRosterPage() {
             </div>
             {form.stage === "职前培训中" && (
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">归属期次</label>
+                <label className="block font-semibold text-secondary mb-1">归属期次</label>
                 <select
                   value={form.cohortId}
                   onChange={(e) => setForm({ ...form, cohortId: e.target.value })}
@@ -723,7 +738,7 @@ export default function TeachersRosterPage() {
               </div>
             )}
             <div className="col-span-2 flex items-end pb-1">
-              <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+              <label className="flex items-center gap-2 font-semibold text-(--page-text) cursor-pointer">
                 <input
                   type="checkbox"
                   checked={form.hasCivilServicePlan}
@@ -733,7 +748,7 @@ export default function TeachersRosterPage() {
               </label>
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label className="block font-semibold text-secondary mb-1">
                 过往工作 / 实习背景简述（导师与主管可见，辅助接手交接）
               </label>
               <input
@@ -744,7 +759,7 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label className="block font-semibold text-secondary mb-1">
                 脱敏沟通风格与抗压适配建议（对导师/主管可见，不含心理敏感原分）
               </label>
               <input
@@ -756,26 +771,26 @@ export default function TeachersRosterPage() {
             </div>
           </div>
 
-          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+          <div className="surface-subtle p-4 rounded-xl border space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <FileSearch className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="text-xs font-bold text-(--page-text) flex items-center gap-1.5">
+                <FileSearch className="w-3.5 h-3.5 text-brand" />
                 北森 GPI 测评与初复试原件（上传 GPI PDF 自动解析回填）
               </span>
             </div>
             {uploadErr && (
-              <div className="p-2 rounded-lg bg-rose-50 text-rose-700 text-xs font-semibold">
+              <div className="surface-danger-soft p-2 rounded-lg border text-xs font-semibold">
                 {uploadErr}
               </div>
             )}
             {parseTip && (
-              <div className="p-2 rounded-lg bg-indigo-50 text-indigo-800 text-xs font-semibold">
+              <div className="surface-brand-soft p-2 rounded-lg border text-xs font-semibold">
                 {parseTip}
               </div>
             )}
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block text-slate-600 mb-1">GPI 报告 PDF 原件（自动解析）</label>
+                <label className="block text-secondary mb-1">GPI 报告 PDF 原件（自动解析）</label>
                 <input
                   type="file"
                   accept=".pdf"
@@ -783,16 +798,16 @@ export default function TeachersRosterPage() {
                   className="text-xs w-full"
                 />
                 {uploadingKind === "gpi" && (
-                  <div className="text-[11px] text-indigo-600 mt-0.5">正在上传并解析 GPI 指标...</div>
+                  <div className="text-[11px] text-brand mt-0.5">正在上传并解析 GPI 指标...</div>
                 )}
                 {form.gpiPdfKey && (
-                  <div className="text-[11px] text-emerald-700 mt-0.5 truncate">
+                  <div className="text-[11px] text-(--growth-color) mt-0.5 truncate">
                     ✓ 已存储：{form.gpiPdfName}
                   </div>
                 )}
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">初复试评价 PDF 原件</label>
+                <label className="block text-secondary mb-1">初复试评价 PDF 原件</label>
                 <input
                   type="file"
                   accept=".pdf"
@@ -800,16 +815,16 @@ export default function TeachersRosterPage() {
                   className="text-xs w-full"
                 />
                 {uploadingKind === "interview" && (
-                  <div className="text-[11px] text-indigo-600 mt-0.5">正在上传 PDF...</div>
+                  <div className="text-[11px] text-brand mt-0.5">正在上传 PDF...</div>
                 )}
                 {form.interviewPdfKey && (
-                  <div className="text-[11px] text-emerald-700 mt-0.5 truncate">
+                  <div className="text-[11px] text-(--growth-color) mt-0.5 truncate">
                     ✓ 已存储：{form.interviewPdfName}
                   </div>
                 )}
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">GPI 推荐等级</label>
+                <label className="block text-secondary mb-1">GPI 推荐等级</label>
                 <select
                   value={form.gpiRecommendation}
                   onChange={(e) => setForm({ ...form, gpiRecommendation: e.target.value })}
@@ -822,7 +837,7 @@ export default function TeachersRosterPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">心理风险等级</label>
+                <label className="block text-secondary mb-1">心理风险等级</label>
                 <select
                   value={form.gpiRiskLevel}
                   onChange={(e) => setForm({ ...form, gpiRiskLevel: e.target.value })}
@@ -834,7 +849,7 @@ export default function TeachersRosterPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">教师基础分 (0-10)</label>
+                <label className="block text-secondary mb-1">教师基础分 (0-10)</label>
                 <input
                   type="number"
                   step="0.1"
@@ -847,7 +862,7 @@ export default function TeachersRosterPage() {
                 />
               </div>
               <div>
-                <label className="block text-slate-600 mb-1">抗压性得分 (0-10)</label>
+                <label className="block text-secondary mb-1">抗压性得分 (0-10)</label>
                 <input
                   type="number"
                   step="0.1"
@@ -861,7 +876,7 @@ export default function TeachersRosterPage() {
               </div>
             </div>
             <div>
-              <label className="block text-xs text-slate-600 mb-1">初复试关键摘要备注</label>
+              <label className="block text-xs text-secondary mb-1">初复试关键摘要备注</label>
               <input
                 value={form.firstInterviewNotes}
                 onChange={(e) => setForm({ ...form, firstInterviewNotes: e.target.value })}
@@ -875,7 +890,7 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               onClick={() => setShowAdd(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
             >
               取消
             </button>
