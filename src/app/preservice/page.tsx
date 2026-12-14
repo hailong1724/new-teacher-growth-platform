@@ -10,6 +10,7 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronRight,
   Edit3,
   Eraser,
   Hourglass,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserCheck,
   UserX,
@@ -30,7 +32,9 @@ import {
   EmptyState,
   InfoTip,
   SegmentedTabs,
+  ScoreStepper,
   SelectField,
+  SlideDrawer,
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
@@ -353,6 +357,21 @@ export default function PreServicePage() {
     );
   };
 
+  const fillFullPoints = (idx: number) => {
+    setRows((prev) =>
+      prev.map((r, i) => {
+        if (i !== idx) return r;
+        const nextScores: Record<string, number> = { ...r.scores };
+        for (const item of activeTemplateItems) nextScores[item.code] = item.maxScore;
+        return {
+          ...r,
+          scores: nextScores,
+          totalPoints: calcDynamicPreServicePoints(activeTemplateItems, nextScores),
+        };
+      })
+    );
+  };
+
   const updateRowField = (idx: number, key: keyof ScoreRow, val: unknown) => {
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, [key]: val } : r)));
   };
@@ -389,6 +408,43 @@ export default function PreServicePage() {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Scoring drawer state (index into `rows`)
+  const [drawerIdx, setDrawerIdx] = useState<number | null>(null);
+  const [drawerSaving, setDrawerSaving] = useState(false);
+  const activeRow = drawerIdx !== null ? rows[drawerIdx] ?? null : null;
+
+  const handleDrawerSave = async (opts?: { advance?: boolean }) => {
+    if (drawerIdx === null || !rows[drawerIdx]) return;
+    const row = rows[drawerIdx];
+    setSaving(true);
+    setDrawerSaving(true);
+    setMsg("");
+    setErr("");
+    try {
+      const res = await fetch("/api/preservice", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: [row] }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErr(data.error || "保存失败");
+        return;
+      }
+      setMsg(`已保存「${row.name}」的动态考核积分与带教关注点`);
+      if (opts?.advance && drawerIdx < rows.length - 1) {
+        setDrawerIdx(drawerIdx + 1);
+        load(cohortId);
+      } else {
+        setDrawerIdx(null);
+        load(cohortId);
+      }
+    } finally {
+      setSaving(false);
+      setDrawerSaving(false);
     }
   };
 
@@ -868,35 +924,27 @@ export default function PreServicePage() {
 
       {/* TAB 1: 动态评分看板 */}
       {activeTab === "scoring" && (
-        <div className="card-surface overflow-x-auto">
+        <div className="card-surface">
           {cohortId === "全部" && (
             <div className="surface-brand-soft px-4 py-2.5 border-b border-(--brand-soft-border) text-xs">
               提示：当前处于「全部期次」汇总视图，按默认标准列展示；选择具体期次（如「精简直通班」）可切换为该期次专属模板维度。
             </div>
           )}
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="w-full table-fixed text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                <th className="py-3 px-3 sticky left-0 surface-subtle z-10 min-w-[140px]">学员</th>
-                {activeTemplateItems.map((item) => (
-                  <th key={item.code} className="py-3 px-2.5 whitespace-nowrap">
-                    <div>{item.label}</div>
-                    <div className="text-[10px] font-normal text-muted">
-                      {item.day} · 满分 {item.maxScore}
-                    </div>
-                  </th>
-                ))}
-                <th className="py-3 px-2.5 whitespace-nowrap">总分 / 门槛</th>
-                <th className="py-3 px-2.5 whitespace-nowrap">功底测</th>
-                <th className="py-3 px-3 min-w-[230px]">重点关注标签 & 前4周建议</th>
-                <th className="py-3 px-3 min-w-[220px]">阶段观察（表现 / 态度 / 社交）</th>
-                <th className="py-3 px-3">操作</th>
+                <th className="py-3 px-3 w-[17%]">学员</th>
+                <th className="py-3 px-3 w-[16%]">积分 / 门槛</th>
+                <th className="py-3 px-3 w-[10%]">功底测</th>
+                <th className="py-3 px-3 w-[23%]">带教重点摘要</th>
+                <th className="py-3 px-3 w-[20%]">阶段观察</th>
+                <th className="py-3 px-3 w-[14%]">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-(--border-subtle)">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={activeTemplateItems.length + 5}>
+                  <td colSpan={6}>
                     <EmptyState
                       illustration="garden"
                       title="当前期次下暂无在营培训学员"
@@ -909,9 +957,15 @@ export default function PreServicePage() {
                   const rowCohort = cohorts.find(c => c.id === r.cohortId);
                   const direct = rowCohort?.template?.passMode === "none";
                   const passed = direct || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
+                  const threshold = rowCohort?.pointsThreshold ?? 0;
+                  const pct = direct
+                    ? 100
+                    : threshold > 0
+                      ? Math.min(100, Math.round((r.totalPoints / threshold) * 100))
+                      : 100;
                   return (
                     <tr key={r.teacherId} className="hover:bg-(--surface-hover)/60 align-top">
-                      <td className="py-3 px-3 sticky left-0 bg-(--surface-card) z-10 border-r border-(--border-subtle)">
+                      <td className="py-3 px-3">
                         <Link
                           href={`/teachers/${r.teacherId}?tab=preservice`}
                           className="font-bold hover:text-brand hover:underline"
@@ -926,143 +980,94 @@ export default function PreServicePage() {
                         )}
                       </td>
 
-                      {activeTemplateItems.map((item) => (
-                        <td key={item.code} className="py-3 px-2.5">
-                          <input
-                            type="number"
-                            min={0}
-                            max={item.maxScore}
-                            disabled={!canScore}
-                            value={r.scores[item.code] ?? 0}
-                            onChange={(e) =>
-                              updateRowScore(idx, item.code, Number(e.target.value), item.maxScore)
-                            }
-                            className="input-refined w-16 px-2 py-1 text-center font-bold"
+                      <td className="py-3 px-3">
+                        <StatusBadge
+                          tone={passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
+                          icon={
+                            passed ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                            )
+                          }
+                          label={
+                            direct
+                              ? `${r.totalPoints} 分 · 直通`
+                              : !rowCohort
+                                ? `${r.totalPoints} 分 · 待核期次`
+                                : !passed && r.specialExamOverride
+                                  ? `${r.totalPoints} / ${threshold} 分 · 特批`
+                                  : `${r.totalPoints} / ${threshold} 分`
+                          }
+                        />
+                        <div className="mt-1.5 h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-(--surface-subtle)">
+                          <div
+                            className={`h-full rounded-full ${passed ? "bg-(--growth-color)" : "bg-(--brand-color)"}`}
+                            style={{ width: `${pct}%` }}
                           />
-                        </td>
-                      ))}
+                        </div>
+                      </td>
 
-                      <td className="py-3 px-2.5 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-extrabold border ${
-                            passed
-                              ? "surface-growth-soft"
-                              : r.specialExamOverride
-                                ? "surface-brand-soft"
-                                : "surface-danger-soft"
-                          }`}
-                        >
-                          {passed ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          ) : (
-                            <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          )}
-                          {r.totalPoints}{direct ? "（直通）" : !rowCohort ? "（待核期次）" :
-                            !passed && r.specialExamOverride ? "（特批）" : !activeCohort ? " / " + rowCohort.pointsThreshold : ""}
+                      <td className="py-3 px-3">
+                        <span className="inline-flex items-center rounded-lg border border-(--border-subtle) surface-subtle px-2 py-1 font-bold tabular-nums whitespace-nowrap">
+                          {r.subjectTestScore !== "" ? `${r.subjectTestScore} 分` : "待录"}
                         </span>
                       </td>
 
-                      <td className="py-3 px-2.5">
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          disabled={!canScore}
-                          value={r.subjectTestScore}
-                          onChange={(e) =>
-                            updateRowField(
-                              idx,
-                              "subjectTestScore",
-                              e.target.value === "" ? "" : Number(e.target.value)
-                            )
+                      <td className="py-3 px-3">
+                        <div className="flex flex-wrap gap-1">
+                          {r.focusTags.slice(0, 2).map((tag) => (
+                            <span
+                              key={tag}
+                              className="surface-warm-soft border border-(--warm-border) rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                          {r.focusTags.length > 2 && (
+                            <span className="inline-flex items-center rounded-md border border-(--border-subtle) surface-subtle px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                              +{r.focusTags.length - 2}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 truncate text-[11px] text-secondary" title={r.first4WeeksFocus}>
+                          {r.first4WeeksFocus || "暂无重点建议"}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3">
+                        <StatusBadge
+                          tone={
+                            r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
+                              ? "success"
+                              : "neutral"
                           }
-                          placeholder="-"
-                          className="input-refined w-16 px-2 py-1 text-center font-semibold"
+                          label={
+                            r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
+                              ? "已填写"
+                              : "待补充"
+                          }
                         />
+                        <div className="mt-1 truncate text-[11px] text-secondary" title={r.trainerStageEval}>
+                          {r.trainerStageEval || "—"}
+                        </div>
                       </td>
 
                       <td className="py-3 px-3 space-y-1.5">
-                        <div className="flex flex-wrap gap-1">
-                          {PRESERVICE_FOCUS_TAGS.slice(0, 4).map((tag) => {
-                            const selected = r.focusTags.includes(tag);
-                            return (
-                              <button
-                                key={tag}
-                                type="button"
-                                disabled={!canScore}
-                                onClick={() => toggleRowTag(idx, tag)}
-                                className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer transition-colors ${
-                                  selected
-                                    ? "surface-warm-soft font-bold"
-                                    : "bg-(--surface-card) border-(--border-subtle) text-secondary hover:border-(--warm-border)"
-                                }`}
-                              >
-                                {tag}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <input
-                          disabled={!canScore}
-                          value={r.first4WeeksFocus}
-                          onChange={(e) => updateRowField(idx, "first4WeeksFocus", e.target.value)}
-                          placeholder="前4周带教重点建议..."
-                          className="input-refined w-full px-2 py-1 text-[11px]"
-                        />
-                      </td>
-
-                      <td className="py-3 px-3 space-y-1">
-                        <input
-                          disabled={!canScore}
-                          value={r.trainerStageEval}
-                          onChange={(e) => updateRowField(idx, "trainerStageEval", e.target.value)}
-                          placeholder="课堂/阶段表现"
-                          className="input-refined w-full px-2 py-1 text-[11px]"
-                        />
-                        <div className="grid grid-cols-2 gap-1">
-                          <input
-                            disabled={!canScore}
-                            value={r.trainerAttitudeEval}
-                            onChange={(e) => updateRowField(idx, "trainerAttitudeEval", e.target.value)}
-                            placeholder="态度/抗压"
-                            className="input-refined w-full px-2 py-1 text-[11px]"
-                          />
-                          <input
-                            disabled={!canScore}
-                            value={r.trainerSocialEval}
-                            onChange={(e) => updateRowField(idx, "trainerSocialEval", e.target.value)}
-                            placeholder="沟通融入"
-                            className="input-refined w-full px-2 py-1 text-[11px]"
-                          />
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-3 whitespace-nowrap space-y-1">
-                        {r.stage === "职前培训中" && <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />}
-                        {canScore && (
-                          <button
-                            type="button"
-                            onClick={() => handleClearScores(r)}
-                            className="btn-secondary block w-full px-2 py-1 text-[11px] font-semibold rounded"
-                          >
-                            <Eraser className="w-3 h-3 inline mr-1" /> 清空误录
-                          </button>
-                        )}
-                        {!passed && canException && r.stage === "职前培训中" && !r.specialExamOverride && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActionReason("");
-                              setActionModal({
-                                type: "override_exam_entry",
-                                teacherId: r.teacherId,
-                                name: r.name,
-                              });
-                            }}
-                            className="block w-full px-2 py-1 rounded text-[11px] font-semibold cursor-pointer surface-brand-soft border border-(--brand-soft-border)"
-                          >
-                            特批参试
-                          </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerIdx(idx)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                            canScore
+                              ? "btn-primary-glow"
+                              : "btn-secondary"
+                          }`}
+                        >
+                          {canScore ? "打分与评价" : "查看详情"}
+                          <ChevronRight className="w-3.5 h-3.5 inline ml-0.5" aria-hidden="true" />
+                        </button>
+                        {r.stage === "职前培训中" && (
+                          <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />
                         )}
                       </td>
                     </tr>
@@ -1072,6 +1077,246 @@ export default function PreServicePage() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {/* Spacious Scoring SlideDrawer */}
+      {activeRow && drawerIdx !== null && (
+        <SlideDrawer
+          open={activeRow != null}
+          onClose={() => setDrawerIdx(null)}
+          maxWidth="max-w-2xl"
+          title={
+            <span className="flex flex-wrap items-center gap-2">
+              {activeRow.name}
+              <StatusBadge
+                tone={
+                  (() => {
+                    const rc = cohorts.find(c => c.id === activeRow.cohortId);
+                    const direct = rc?.template?.passMode === "none";
+                    const passed = direct || (rc && activeRow.totalPoints >= rc.pointsThreshold);
+                    return passed ? "success" : activeRow.specialExamOverride ? "brand" : "danger";
+                  })()
+                }
+                label={`${activeRow.totalPoints} 分`}
+              />
+            </span>
+          }
+          subtitle={`${activeRow.project} · 第 ${activeRow.trainingRound} 轮 · ${activeRow.stage}`}
+          headerExtra={
+            canScore ? (
+              <button
+                type="button"
+                onClick={() => fillFullPoints(drawerIdx)}
+                className="btn-secondary border !py-1 !px-2.5 text-xs cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
+                一键全项满分
+              </button>
+            ) : undefined
+          }
+          footer={
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={drawerIdx === 0}
+                  onClick={() => setDrawerIdx((cur) => (cur === null ? null : cur - 1))}
+                  className="btn-secondary px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  ← 上一位
+                </button>
+                <span className="text-xs font-bold tabular-nums text-secondary">
+                  {drawerIdx + 1} / {rows.length}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDrawerIdx(null)}
+                  className="btn-secondary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                >
+                  关闭
+                </button>
+                {canScore && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={drawerSaving}
+                      onClick={() => handleDrawerSave()}
+                      className="btn-secondary border px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {drawerSaving ? "保存中..." : "保存并关闭"}
+                    </button>
+                    {drawerIdx < rows.length - 1 && (
+                      <button
+                        type="button"
+                        disabled={drawerSaving}
+                        onClick={() => handleDrawerSave({ advance: true })}
+                        className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        保存并切下一位 →
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          }
+        >
+          <div className="space-y-5">
+            {/* Section 1: 分项积分打分 */}
+            <section className="space-y-3">
+              <h3 className="text-sm font-extrabold">分项积分打分</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                {activeTemplateItems.map((item) => (
+                  <ScoreStepper
+                    key={item.code}
+                    value={activeRow.scores[item.code] ?? 0}
+                    onChange={(v) => updateRowScore(drawerIdx, item.code, v === "" ? 0 : v, item.maxScore)}
+                    min={0}
+                    max={item.maxScore}
+                    disabled={!canScore}
+                    label={item.label}
+                    hint={`${item.day} · 满分 ${item.maxScore}`}
+                    quickValues={[{ label: "0", value: 0 }, { label: "满分", value: item.maxScore }]}
+                  />
+                ))}
+              </div>
+            </section>
+
+            {/* Section 2: 学科功底测 */}
+            <section className="space-y-3 border-t border-(--border-subtle) pt-4">
+              <h3 className="text-sm font-extrabold">学科功底测</h3>
+              <ScoreStepper
+                value={activeRow.subjectTestScore}
+                onChange={(v) => updateRowField(drawerIdx, "subjectTestScore", v)}
+                min={0}
+                max={100}
+                allowEmpty
+                disabled={!canScore}
+                label="学科功底测成绩"
+                hint="0–100 分"
+                placeholder="未录入"
+                quickValues={[{ label: "60", value: 60 }, { label: "80", value: 80 }, { label: "90", value: 90 }]}
+              />
+            </section>
+
+            {/* Section 3: 重点关注标签 & 前 4 周带教建议 */}
+            <section className="space-y-3 border-t border-(--border-subtle) pt-4">
+              <h3 className="text-sm font-extrabold">重点关注标签 & 前 4 周带教建议</h3>
+              <div className="flex flex-wrap gap-2">
+                {PRESERVICE_FOCUS_TAGS.map((tag) => {
+                  const selected = activeRow.focusTags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      disabled={!canScore}
+                      onClick={() => toggleRowTag(drawerIdx, tag)}
+                      className={`px-3 py-1.5 rounded-lg text-xs border cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                        selected
+                          ? "surface-warm-soft border-(--warm-border) font-bold"
+                          : "bg-(--surface-card) border-(--border-subtle) text-secondary hover:border-(--warm-border)"
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+              <textarea
+                rows={3}
+                disabled={!canScore}
+                value={activeRow.first4WeeksFocus}
+                onChange={(e) => updateRowField(drawerIdx, "first4WeeksFocus", e.target.value)}
+                placeholder="前 4 周带教重点建议（如课堂节奏、家校沟通、板书规范...）"
+                className="input-refined w-full p-3 text-sm"
+              />
+            </section>
+
+            {/* Section 4: 阶段观察与评价 */}
+            <section className="space-y-3 border-t border-(--border-subtle) pt-4">
+              <h3 className="text-sm font-extrabold">阶段观察与评价</h3>
+              <div className="space-y-3">
+                <div>
+                  <label className="text-secondary mb-1 block text-xs font-semibold">课堂 / 阶段表现</label>
+                  <textarea
+                    rows={2}
+                    disabled={!canScore}
+                    value={activeRow.trainerStageEval}
+                    onChange={(e) => updateRowField(drawerIdx, "trainerStageEval", e.target.value)}
+                    placeholder="课堂/阶段表现观察..."
+                    className="input-refined w-full h-11 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-secondary mb-1 block text-xs font-semibold">态度与抗压能力</label>
+                  <input
+                    disabled={!canScore}
+                    value={activeRow.trainerAttitudeEval}
+                    onChange={(e) => updateRowField(drawerIdx, "trainerAttitudeEval", e.target.value)}
+                    placeholder="态度与抗压能力观察..."
+                    className="input-refined w-full h-11 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-secondary mb-1 block text-xs font-semibold">沟通与团队融入</label>
+                  <input
+                    disabled={!canScore}
+                    value={activeRow.trainerSocialEval}
+                    onChange={(e) => updateRowField(drawerIdx, "trainerSocialEval", e.target.value)}
+                    placeholder="沟通与团队融入观察..."
+                    className="input-refined w-full h-11 px-3 text-sm"
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* Section 5: 例外与清理 */}
+            {(canScore || canException) && (
+              <section className="space-y-3 border-t border-(--border-subtle) pt-4">
+                <h3 className="text-sm font-extrabold">例外与清理</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canScore && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearScores(activeRow)}
+                      className="btn-secondary border px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      <Eraser className="w-3 h-3 inline mr-1" aria-hidden="true" /> 清空误录
+                    </button>
+                  )}
+                  {(() => {
+                    const rc = cohorts.find(c => c.id === activeRow.cohortId);
+                    const direct = rc?.template?.passMode === "none";
+                    const passed = direct || (rc && activeRow.totalPoints >= rc.pointsThreshold);
+                    return (
+                      !passed &&
+                      canException &&
+                      activeRow.stage === "职前培训中" &&
+                      !activeRow.specialExamOverride
+                    );
+                  })() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionReason("");
+                        setActionModal({
+                          type: "override_exam_entry",
+                          teacherId: activeRow.teacherId,
+                          name: activeRow.name,
+                        });
+                      }}
+                      className="surface-brand-soft border border-(--brand-soft-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                    >
+                      特批参试
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        </SlideDrawer>
       )}
 
       {/* TAB 2: 分班与二培待入营池 */}
@@ -1690,7 +1935,7 @@ export default function PreServicePage() {
                 onChange={(e) =>
                   setCohortForm({ ...cohortForm, pointsThreshold: Number(e.target.value) })
                 }
-                className="input-refined w-full px-3 py-2"
+                className="input-refined w-full h-11 px-3 text-sm font-semibold"
               />
             </div>
             <div>
@@ -1805,7 +2050,7 @@ export default function PreServicePage() {
                 onChange={(e) =>
                   setTplForm({ ...tplForm, pointsThreshold: Number(e.target.value) })
                 }
-                className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
+                className="input-refined w-full h-11 px-3 text-sm font-semibold disabled:bg-(--surface-subtle)"
               />
             </div>
             <div className="pt-3">
@@ -1893,7 +2138,7 @@ export default function PreServicePage() {
                       })
                     }
                     title="满分"
-                    className="input-refined col-span-2 px-2 py-1 text-center"
+                    className="input-refined col-span-2 h-11 px-3 text-sm font-semibold text-center"
                   />
                   <input
                     type="number"
@@ -1908,7 +2153,7 @@ export default function PreServicePage() {
                       })
                     }
                     title="默认分"
-                    className="input-refined col-span-2 px-2 py-1 text-center"
+                    className="input-refined col-span-2 h-11 px-3 text-sm font-semibold text-center"
                   />
                   <button
                     type="button"

@@ -2023,7 +2023,7 @@ export default function TeacherDossierPage() {
                         onChange={(e) =>
                           setMentorForm({ ...mentorForm, mentorScore: Number(e.target.value) })
                         }
-                        className="input-refined w-full px-3 py-2 font-bold disabled:bg-slate-100"
+                        className="input-refined w-full h-11 px-3.5 text-base font-bold tabular-nums disabled:bg-(--surface-subtle)"
                       />
                     </div>
                     <div>
@@ -2204,7 +2204,7 @@ export default function TeacherDossierPage() {
                               <button
                                 type="button"
                                 onClick={() => setSupForm({ ...supForm, businessScore: String(recommendedBiz) })}
-                                className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
+                                className="text-[11px] surface-brand-soft rounded-full px-2.5 py-0.5 font-semibold cursor-pointer"
                               >
                                 测算参考：{recommendedBiz}分
                               </button>
@@ -2220,7 +2220,7 @@ export default function TeacherDossierPage() {
                             onChange={(e) =>
                               setSupForm({ ...supForm, businessScore: e.target.value })
                             }
-                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                            className="input-refined w-full h-11 px-3.5 text-base font-bold tabular-nums disabled:bg-(--surface-subtle)"
                           />
                         </div>
                         <div>
@@ -2237,7 +2237,7 @@ export default function TeacherDossierPage() {
                             onChange={(e) =>
                               setSupForm({ ...supForm, dailyScore: e.target.value })
                             }
-                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
+                            className="input-refined w-full h-11 px-3.5 text-base font-bold tabular-nums disabled:bg-(--surface-subtle)"
                           />
                         </div>
                         <div>
@@ -2273,7 +2273,7 @@ export default function TeacherDossierPage() {
                             onChange={(e) =>
                               setSupForm({ ...supForm, extendDays: Number(e.target.value) })
                             }
-                            className="input-refined w-40 px-3 py-2 text-sm disabled:bg-slate-100"
+                            className="input-refined w-40 h-11 px-3.5 text-base font-bold tabular-nums disabled:bg-(--surface-subtle)"
                           />
                         </div>
                       )}
@@ -3023,7 +3023,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             {counts.map(([key,label])=><label key={key}>{label}
-              <input className="input-refined mt-1 w-full px-2 py-2" type="number" min="0" placeholder="待补录"
+              <input className="input-refined mt-1 w-full h-11 px-3.5 text-base font-bold tabular-nums" type="number" min="0" placeholder="待补录"
                 value={metricsForm[key]} onChange={e=>setMetricsForm({...metricsForm,[key]:e.target.value})}/>
             </label>)}
           </div>
@@ -3036,7 +3036,7 @@ export default function TeacherDossierPage() {
                 const auto=key===d.rate && hasPair;
                 return <label key={key} className="min-w-0">{label}
                   <input type="number" min={0} step={key===d.rate?"any":1} max={key===d.rate?100:undefined}
-                    className="input-refined mt-1 w-full px-2 py-2 read-only:bg-slate-100" readOnly={auto}
+                    className="input-refined mt-1 w-full h-11 px-3.5 text-base font-bold tabular-nums read-only:bg-(--surface-subtle)" readOnly={auto}
                     aria-label={label} value={auto?rate:metricsForm[key]} placeholder={auto && metricsForm[d.base]==="0"?"无机会":"待补录"}
                     onChange={e=>setMetricsForm({...metricsForm,[d.rate]:"",[key]:e.target.value})}/>
                 </label>;
