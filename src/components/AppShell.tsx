@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Bell,
   CheckCheck,
@@ -14,7 +14,9 @@ import {
   HeartHandshake,
   Sparkles,
   BarChart3,
-  GraduationCap,
+  CircleAlert,
+  TriangleAlert,
+  Info,
   ChevronDown,
   ChevronRight,
   LogOut,
@@ -35,6 +37,8 @@ import { useAuth, AuthUser } from "./AuthContext";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { allowedImportKinds, PermissionKey } from "@/lib/rbac";
 import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
+import { CampusMark } from "./ui/Illustrations";
+import { EmptyState, StatusBadge } from "./ui/Primitives";
 import { ModalPortal } from "./ui/MotionPrimitives";
 
 interface NavItem {
@@ -179,6 +183,7 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const reduce = useReducedMotion();
   const pathname = usePathname();
   const router = useRouter();
   const { user, roleInfo, loading, can, hasRole, logout } = useAuth();
@@ -277,7 +282,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (loading || !user || !roleInfo) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+      <div className="min-h-screen flex items-center justify-center text-sm text-secondary">
         正在验证登录状态...
       </div>
     );
@@ -344,10 +349,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="w-full h-full rounded-[11px] flex items-center justify-center"
               style={{ background: "var(--sidebar-logo-inner)" }}
             >
-              <GraduationCap
-                className="w-5 h-5"
-                style={{ color: "var(--sidebar-logo-icon)" }}
-              />
+              <CampusMark className="size-7 text-(--sidebar-logo-icon)" />
             </div>
           </div>
           <div>
@@ -359,7 +361,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
             <div
               className="text-[11px] mt-0.5"
-              style={{ color: "var(--sidebar-sub)" }}
+              style={{ color: "color-mix(in oklab, var(--sidebar-sub) 80%, var(--sidebar-title))" }}
             >
               素质素养事业线
             </div>
@@ -368,7 +370,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1 opacity-70 hover:opacity-100"
+          className="lg:hidden p-1 hover:bg-(--sidebar-item-hover-bg)"
           style={{ color: "var(--sidebar-item-text)" }}
           aria-label="关闭菜单"
         >
@@ -387,21 +389,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Link
               key={item.href}
               href={item.href}
+              aria-current={active ? "page" : undefined}
               onClick={() => setMobileOpen(false)}
-              className={`relative flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors group ${
+              className={`relative flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm motion-safe:transition-colors group ${
                 active ? "sidebar-nav-active" : "sidebar-nav-item"
               }`}
             >
               {active && (
                 <motion.div
-                  layoutId="sidebar-active-pill"
+                  layoutId={reduce ? undefined : "sidebar-active-pill"}
                   transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                  className="absolute inset-0 rounded-xl sidebar-active-pill shadow-sm"
+                  className="absolute inset-0 rounded-xl sidebar-active-pill"
                 />
               )}
               <div className="relative z-10 flex items-center gap-3 min-w-0">
                 <div
-                  className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center motion-safe:transition-colors"
                   style={{
                     background: active
                       ? "var(--sidebar-active-icon-bg)"
@@ -418,7 +421,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <ChevronRight
-                className={`relative z-10 w-3.5 h-3.5 transition-transform ${
+                className={`relative z-10 w-3.5 h-3.5 motion-safe:transition-transform ${
                   active ? "opacity-80" : "opacity-0 group-hover:opacity-60"
                 }`}
               />
@@ -432,13 +435,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={() => setSettingsOpen((prev) => !prev)}
               aria-expanded={settingsOpen}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors group cursor-pointer ${
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm motion-safe:transition-colors group cursor-pointer ${
                 isSettingsActive ? "sidebar-group-active" : "sidebar-nav-item"
               }`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div
-                  className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center motion-safe:transition-colors"
                   style={{
                     background: isSettingsActive
                       ? "var(--sidebar-active-icon-bg)"
@@ -453,7 +456,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="truncate font-semibold text-[13px]">系统管理</span>
               </div>
               <ChevronDown
-                className={`w-4 h-4 opacity-70 transition-transform duration-200 ${
+                className={`w-4 h-4 opacity-70 motion-safe:transition-transform motion-safe:duration-200 ${
                   settingsOpen ? "rotate-180" : ""
                 }`}
               />
@@ -465,7 +468,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.2, ease: "easeInOut" }}
+                  transition={{ duration: reduce ? 0 : 0.2, ease: "easeInOut" }}
                   className="overflow-hidden"
                 >
                   <div
@@ -480,16 +483,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         <Link
                           key={sub.href}
                           href={sub.href}
+                          aria-current={active ? "page" : undefined}
                           onClick={() => setMobileOpen(false)}
-                          className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm transition-colors group ${
+                          className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
                             active ? "sidebar-nav-active" : "sidebar-nav-item"
                           }`}
                         >
                           {active && (
                             <motion.div
-                              layoutId="sidebar-active-pill"
+                              layoutId={reduce ? undefined : "sidebar-active-pill"}
                               transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                              className="absolute inset-0 rounded-xl sidebar-active-pill shadow-sm"
+                              className="absolute inset-0 rounded-xl sidebar-active-pill"
                             />
                           )}
                           <div className="relative z-10 flex items-center gap-2.5 min-w-0">
@@ -499,7 +503,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             </span>
                           </div>
                           <ChevronRight
-                            className={`relative z-10 w-3 h-3 transition-transform ${
+                            className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
                               active ? "opacity-80" : "opacity-0 group-hover:opacity-60"
                             }`}
                           />
@@ -524,7 +528,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-2.5">
           <div
             className="w-8 h-8 rounded-full text-white font-bold text-xs flex items-center justify-center shrink-0"
-            style={{ background: "var(--sidebar-user-avatar)" }}
+            style={{ background: "var(--sidebar-user-avatar)", boxShadow: "inset 0 0 0 2rem rgb(0 0 0 / 22%)" }}
           >
             {user.name.slice(0, 1)}
           </div>
@@ -548,16 +552,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex text-slate-900">
+    <div className="min-h-screen flex text-(--page-text)">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-64 shrink-0 sidebar-obsidian flex-col border-r sticky top-0 h-screen transition-colors duration-200">
+      <aside className="hidden lg:flex w-64 shrink-0 sidebar-obsidian flex-col border-r sticky top-0 h-screen motion-safe:transition-colors motion-safe:duration-200">
         {sidebarBody}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs lg:hidden flex"
+          className="fixed inset-0 z-50 bg-(--scrim) backdrop-blur-xs lg:hidden flex"
           onClick={() => setMobileOpen(false)}
         >
           <aside
@@ -571,32 +575,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-4 lg:px-6 py-3 flex items-center justify-between gap-3 transition-colors duration-200">
+        <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-2 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 motion-safe:transition-colors motion-safe:duration-200">
           <div className="flex min-w-0 items-center gap-2 md:flex-wrap">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden shrink-0 p-1.5 rounded-lg border border-slate-200 text-slate-600"
+              className="btn-secondary size-9 shrink-0 p-0 lg:hidden"
               aria-label="打开菜单"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="truncate text-xs font-bold text-slate-700 md:hidden">{user.name}</span>
-            {userRoles.map((rk) => {
-              const r = ROLES[rk];
-              return (
-                <span
-                  key={rk}
-                  className={`hidden md:inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${
-                    r?.badgeColor || roleInfo.badgeColor
-                  }`}
-                >
-                  {r?.label || rk}
-                </span>
-              );
-            })}
+            <span className="truncate text-xs font-bold text-secondary max-[360px]:sr-only md:hidden">{user.name}</span>
+            <div className="hidden flex-wrap gap-2 md:flex">
+              {userRoles.map((rk) => (
+                <StatusBadge key={rk} label={ROLES[rk]?.label || rk} />
+              ))}
+            </div>
             {userProjects.length > 0 && (
-              <span className="hidden md:inline text-xs text-slate-500 font-medium">
+              <span className="hidden md:inline wrap-anywhere text-xs text-secondary font-medium">
                 管辖项目：{userProjects.join("、")}
               </span>
             )}
@@ -610,17 +606,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 setShowNotifModal(true);
               }}
               aria-label="待办与通知中心"
-              className="relative inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 bg-white/80 text-slate-600 hover:text-indigo-700 hover:border-indigo-200 transition-colors cursor-pointer"
+              className="btn-secondary relative size-9 p-0"
             >
               <Bell className="w-4 h-4" />
               {notifData.badgeCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs">
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-(--danger-text) text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs">
                   {notifData.badgeCount > 99 ? "99+" : notifData.badgeCount}
                 </span>
               )}
             </button>
             <ThemeSwitcher />
-            <span className="text-xs font-semibold text-slate-700 hidden md:inline">
+            <span className="hidden max-w-28 truncate text-xs font-semibold text-secondary md:inline">
               {user.name}
             </span>
             {user.authSource !== "sso" && (
@@ -631,7 +627,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   setPwdErr("");
                   setShowPwdModal(true);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white/80 text-xs font-semibold text-slate-600 hover:text-indigo-700 hover:border-indigo-200 transition-colors cursor-pointer"
+                className="btn-secondary size-9 p-0 text-xs font-semibold sm:w-auto sm:px-2.5"
               >
                 <Lock className="w-3.5 h-3.5" /><span className="sr-only sm:not-sr-only">改密</span>
               </button>
@@ -639,7 +635,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={logout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white/80 text-xs font-semibold text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50/50 transition-colors cursor-pointer"
+              className="btn-secondary size-9 p-0 text-xs font-semibold hover:border-(--danger-border) hover:bg-(--danger-soft) hover:text-(--danger-text) sm:w-auto sm:px-3"
             >
               <LogOut className="w-3.5 h-3.5" /><span className="sr-only sm:not-sr-only">退出登录</span>
             </button>
@@ -654,21 +650,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* 自助修改密码弹窗 */}
       <ModalPortal open={showPwdModal} onClose={() => setShowPwdModal(false)} maxWidth="max-w-sm">
         <form onSubmit={handleChangePassword} className="space-y-4">
-          <h2 className="text-base font-extrabold text-slate-900">修改登录密码</h2>
+          <h2 className="text-base font-extrabold text-(--page-text)">修改登录密码</h2>
           {pwdErr && (
-            <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+            <div role="alert" className="p-2.5 rounded-xl surface-danger-soft text-xs font-semibold">
               {pwdErr}
             </div>
           )}
           {pwdMsg && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold">
+            <div role="status" className="p-2.5 rounded-xl surface-growth-soft text-xs font-semibold">
               {pwdMsg}
             </div>
           )}
           <div className="space-y-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">原密码</label>
+              <label htmlFor="oldPassword" className="block font-semibold text-secondary mb-1">原密码</label>
               <input
+                id="oldPassword"
+                autoComplete="current-password"
                 required
                 type="password"
                 value={pwdForm.oldPassword}
@@ -677,10 +675,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label htmlFor="newPassword" className="block font-semibold text-secondary mb-1">
                 {hasRole("new_teacher") ? "新密码（8 至 128 位，需含字母与数字）" : "新密码（至少 6 位）"}
               </label>
               <input
+                id="newPassword"
+                autoComplete="new-password"
                 required
                 type="password"
                 minLength={minimumPassword}
@@ -691,8 +691,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">确认新密码</label>
+              <label htmlFor="confirmPassword" className="block font-semibold text-secondary mb-1">确认新密码</label>
               <input
+                id="confirmPassword"
+                autoComplete="new-password"
                 required
                 type="password"
                 minLength={minimumPassword}
@@ -707,7 +709,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setShowPwdModal(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl text-xs font-semibold"
             >
               关闭
             </button>
@@ -725,12 +727,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* 站内待办与消息通知中心 */}
       <ModalPortal open={showNotifModal} onClose={() => setShowNotifModal(false)} maxWidth="max-w-lg">
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <Bell className="w-4 h-4 text-indigo-600" />
-              <h2 className="text-base font-extrabold text-slate-900">站内待办与消息中心</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bell className="w-4 h-4 text-brand" />
+              <h2 className="text-base font-extrabold text-(--page-text)">站内待办与消息中心</h2>
               {notifData.badgeCount > 0 && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
+                <span className="text-[11px] px-2 py-0.5 rounded-full surface-danger-soft font-bold">
                   {notifData.badgeCount} 项提醒
                 </span>
               )}
@@ -739,7 +741,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={handleMarkAllRead}
-                className="text-xs text-indigo-600 hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
+                className="text-xs text-brand hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" /> 全部标为已读
               </button>
@@ -747,13 +749,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="space-y-2">
-            <div className="text-xs font-bold text-slate-500">
+            <div className="text-xs font-bold text-secondary">
               实时待办提醒 ({notifData.todos.length})
             </div>
             {notifData.todos.length === 0 ? (
-              <div className="p-3 rounded-xl bg-slate-50 text-xs text-slate-400 text-center">
-                当前管辖范围内暂无紧急待办事项
-              </div>
+              <EmptyState illustration="caught-up" compact title="当前管辖范围内暂无紧急待办事项" className="surface-subtle rounded-xl" />
             ) : (
               <div className="space-y-1.5">
                 {notifData.todos.map((td) => (
@@ -761,16 +761,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={td.id}
                     href={td.linkUrl}
                     onClick={() => setShowNotifModal(false)}
-                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs transition-colors ${
+                    className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs hover:border-current motion-safe:transition-colors ${
                       td.severity === "urgent"
-                        ? "bg-rose-50/70 border-rose-200 hover:bg-rose-100/60 text-rose-900"
+                        ? "surface-danger-soft"
                         : td.severity === "warning"
-                          ? "bg-amber-50/70 border-amber-200 hover:bg-amber-100/60 text-amber-900"
-                          : "bg-indigo-50/70 border-indigo-200 hover:bg-indigo-100/60 text-indigo-900"
+                          ? "surface-warm-soft"
+                          : "surface-brand-soft"
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="px-2 py-0.5 rounded bg-white/80 font-bold shrink-0">
+                      {td.severity === "urgent" ? (
+                        <CircleAlert aria-label="紧急" className="size-4 shrink-0" />
+                      ) : td.severity === "warning" ? (
+                        <TriangleAlert aria-label="注意" className="size-4 shrink-0" />
+                      ) : (
+                        <Info aria-label="提示" className="size-4 shrink-0" />
+                      )}
+                      <span className="px-2 py-0.5 rounded bg-(--surface-card) font-bold shrink-0">
                         {td.category}
                       </span>
                       <span className="font-semibold truncate">{td.title}</span>
@@ -782,14 +789,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          <div className="space-y-2 pt-2 border-t border-slate-100">
-            <div className="text-xs font-bold text-slate-500">
+          <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
+            <div className="text-xs font-bold text-secondary">
               站内消息通知 ({notifData.notifications.length})
             </div>
             {notifData.notifications.length === 0 ? (
-              <div className="p-4 rounded-xl bg-slate-50 text-xs text-slate-400 text-center">
-                暂无站内推送消息
-              </div>
+              <EmptyState illustration="caught-up" compact title="暂无站内推送消息" className="surface-subtle rounded-xl" />
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                 {notifData.notifications.map((n) => (
@@ -797,24 +802,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={n.id}
                     type="button"
                     onClick={() => handleMarkNotificationRead(n.id, n.linkUrl)}
-                    className={`w-full text-left p-3 rounded-xl border text-xs transition-colors cursor-pointer space-y-1 ${
+                    className={`w-full text-left p-3 rounded-xl border text-xs hover:border-current motion-safe:transition-colors cursor-pointer space-y-1 ${
                       n.isRead
-                        ? "bg-white border-slate-200/80 text-slate-600"
-                        : "bg-indigo-50/50 border-indigo-200 text-slate-900"
+                        ? "bg-(--surface-card) border-(--border-subtle) text-secondary"
+                        : "surface-brand-soft text-(--page-text)"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold flex items-center gap-1.5 min-w-0 truncate">
                         {!n.isRead && (
-                          <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                          <span className="shrink-0 text-[11px] text-(--danger-text)">未读</span>
                         )}
                         <span className="truncate">{n.title}</span>
                       </span>
-                      <span className="text-[10px] text-slate-400 shrink-0">
+                      <span className="text-[10px] text-secondary shrink-0">
                         {String(n.createdAt).slice(0, 16).replace("T", " ")}
                       </span>
                     </div>
-                    {n.body && <div className="text-[11px] text-slate-600 line-clamp-2">{n.body}</div>}
+                    {n.body && <div className="text-[11px] text-secondary line-clamp-2">{n.body}</div>}
                   </button>
                 ))}
               </div>
