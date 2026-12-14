@@ -2,6 +2,84 @@ import { readFile } from "node:fs/promises";
 import { dimensions, settings, levels, parseObservation, type Observation } from "./practice";
 import type { BriefItem, Evidence } from "./growth-brief";
 
+// ===== 教学资源快捷链接：类型与校验（供 /api/config 路由与测试共用） =====
+export interface TeachingResourceItem {
+  id: string;
+  title: string;
+  category: "示范课" | "备课包" | "家长沟通" | "入职指引";
+  project: string;
+  url: string;
+  desc: string;
+}
+
+export const TEACHING_RESOURCE_CATEGORIES = ["示范课", "备课包", "家长沟通", "入职指引"] as const;
+
+export function validateTeachingResources(
+  list: unknown
+): { ok: true; items: TeachingResourceItem[] } | { ok: false; error: string } {
+  if (!Array.isArray(list)) return { ok: false, error: "教学资源须为数组" };
+  if (list.length > 50) return { ok: false, error: "教学资源链接最多保留 50 条" };
+  const items: TeachingResourceItem[] = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false, error: "每条教学资源须为对象" };
+    }
+    const r = raw as Record<string, unknown>;
+    const title = String(r.title ?? "").trim();
+    if (!title || title.length > 60) {
+      return { ok: false, error: "资源名称须为 1–60 字" };
+    }
+    const category = String(r.category ?? "");
+    if (!(TEACHING_RESOURCE_CATEGORIES as readonly string[]).includes(category)) {
+      return { ok: false, error: "资源分类须为示范课/备课包/家长沟通/入职指引" };
+    }
+    const project = String(r.project ?? "").trim() || "全部";
+    const url = String(r.url ?? "").trim();
+    // 严格拒绝 javascript: 等非 HTTP 协议，防止 XSS
+    if (!/^https?:\/\//i.test(url)) {
+      return { ok: false, error: "资源链接必须以 http:// 或 https:// 开头" };
+    }
+    const desc = String(r.desc ?? "").trim();
+    if (desc.length > 120) {
+      return { ok: false, error: "一句话说明最多 120 字" };
+    }
+    const id = String(r.id ?? "").trim() || `res-${items.length + 1}-${Math.random().toString(36).slice(2, 8)}`;
+    items.push({ id, title, category: category as TeachingResourceItem["category"], project, url, desc });
+  }
+  return { ok: true, items };
+}
+
+// 读取时对历史数据保持宽容（跳过脏数据），写入时严格校验。
+export function parseTeachingResources(raw?: string | null): TeachingResourceItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is TeachingResourceItem => validateTeachingResources([item]).ok
+    );
+  } catch {
+    return [];
+  }
+}
+
+// ===== 适应回访可选心里话：边界校验与工单文案（供 /api/adaptation 路由与测试共用） =====
+// 可选 note：字符串则去首尾空白，超过 300 字拒绝；其他类型一律忽略。
+export function normalizeSupportNote(raw: unknown): { ok: true; note: string } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, note: "" };
+  if (typeof raw !== "string") return { ok: true, note: "" };
+  const note = raw.trim();
+  if (note.length > 300) return { ok: false };
+  return { ok: true, note };
+}
+// note 为空时保持原有固定文案，确保既有回归契约不变。
+export function supportTicketContent(topic: string, note: string): string {
+  return note ? `希望获得「${topic}」方面的帮助：${note}` : "希望获得「" + topic + "」方面的帮助，请在本页回复。";
+}
+export function reopenTicketAppend(today: string, note: string): string {
+  return note ? `\n${today} 新师补充：${note}` : `\n${today} 新师申请继续协助。`;
+}
+
 export type Draft = { strengths: string; improvements: string; observation: Observation | null };
 const models = { draft: "deepseek-v4.1-flash", brief: "qwen3.8-flash" } as const;
 
@@ -43,7 +121,8 @@ export function parseBrief(value: unknown, evidence: Evidence[]): BriefItem[] {
     const { ref, suggestion } = item;
     if (typeof ref !== "number" || !Number.isInteger(ref) || !evidence[ref-1] || used.has(ref) ||
       typeof suggestion !== "string" || !suggestion.trim() || suggestion.length > 110 ||
-      /[0-9０-９%％]|已改善|已达标|已通过|已安排|已确认|已完成|已稳定|淘汰|转正/.test(suggestion) ||
+      // 只拦截百分率、量化统计计数与越权审批结论；正常教学建议里的数字（如“等待5秒”“3个开放问题”）合法放行。
+      /[%％]|[0-9０-９]+\s*(?:人|名|条|项|批|分|百分点)|(?:共|已|有|达|超|约|安排了|涉及)\s*[0-9０-９]+|已改善|已达标|已通过|已安排|已确认|已完成|已稳定|淘汰|转正/.test(suggestion) ||
       sensitive.test(suggestion)) invalid();
     if (suggestions.has(suggestion.trim())) invalid();
     suggestions.add(suggestion.trim());
@@ -104,7 +183,7 @@ export async function writeBrief(scope: "personal" | "board", course: string, ev
     "优先关注同一能力和场景在不同月份反复需要协助、独立后再次需提示，以及复查后仍待验证的情况。针对下一阶段给出练习方法和可观察的验证标准。各月只取末次观察，月份可能不连续。同期观察未必与支持相关，安排不代表执行，不能断言支持有效或无效。",
     "同一问题只提一次，优先给导师可直接尝试的教学动作，涉及排课和资源协调时再交给项目主管。回访由现有导师或项目主管结合下次带教完成，不新增岗位或例行填表。",
     "仅依据以下" + course + "事实，按优先级选择一至三条不同依据。没有观察不代表能力差，独立授课不代表稳定履职。导师反馈不能代替项目复查。不推断因果或作人事判断。",
-    '仅输出 JSON {"items":[{"ref":1,"suggestion":"建议下一步具体观察或核实的动作"}]}。ref 为下方事实序号。建议用中文，每条最多六十字，不得写数字、比例、姓名、已执行结论或复述统计。',
+    '仅输出 JSON {"items":[{"ref":1,"suggestion":"建议下一步具体观察或核实的动作"}]}。ref 为下方事实序号。建议用中文，每条最多六十字，不得写人数统计、百分比、分数、姓名、已执行结论或复述统计。',
     ...evidence.map((e, i) => (i + 1) + ". " + e.fact),
   ].join("\n"), signal);
   return { model, items: parseBrief(value, evidence) };

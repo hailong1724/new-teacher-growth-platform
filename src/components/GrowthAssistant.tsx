@@ -1,9 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LoaderCircle, Sparkles } from "lucide-react";
+import { LoaderCircle, Mic, Sparkles, Square } from "lucide-react";
 import type { Draft } from "@/lib/growth-assistant";
 import type { BriefItem, Evidence } from "@/lib/growth-brief";
+
+// 浏览器原生语音识别的最小类型声明（Chromium 系为 webkitSpeechRecognition）
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+};
+function getSpeechRecognition(): (new () => SpeechRecognitionLike) | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
 
 const action = "inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50";
 const secondary = "text-xs font-semibold text-indigo-700 hover:underline";
@@ -56,17 +77,73 @@ export function MentorDraft({ teacherId, course, apply }: {
   const { result, error, busy, run, clear } = useGeneration<{draft: Draft}>();
   // 换课型只丢弃旧课型的生成结果，保留导师手写内容。
   useEffect(() => { clear(); }, [course, clear]);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speechHint, setSpeechHint] = useState("");
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  // SSR 安全：仅在浏览器挂载后做特性检测
+  useEffect(() => { setSpeechSupported(Boolean(getSpeechRecognition())); }, []);
+  useEffect(() => () => { recognitionRef.current?.abort?.(); }, []);
+  function toggleSpeech() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    const Ctor = getSpeechRecognition();
+    if (!Ctor) return;
+    setSpeechHint("");
+    try {
+      const rec = new Ctor();
+      recognitionRef.current = rec;
+      rec.lang = "zh-CN";
+      rec.interimResults = false;
+      rec.continuous = true;
+      rec.onresult = event => {
+        let text = "";
+        // 只追加本次新增的识别结果，避免 continuous 模式下重复拼接
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          text += event.results[i]?.[0]?.transcript ?? "";
+        }
+        text = text.trim();
+        if (!text) return;
+        clear();
+        setNote(prev => (prev + (prev.trim() ? "；" : "") + text).slice(0, 1200));
+      };
+      rec.onerror = event => {
+        setListening(false);
+        setSpeechHint(event.error === "not-allowed"
+          ? "麦克风未授权，可继续手动输入。"
+          : "语音识别暂时不可用，可继续手动输入。");
+      };
+      rec.onend = () => setListening(false);
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+      setSpeechHint("语音识别暂时不可用，可继续手动输入。");
+    }
+  }
   const draft = result?.draft;
   const o = draft?.observation;
   return <details className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs leading-5">
     <summary className="cursor-pointer font-semibold text-indigo-800">
       <Sparkles className="mr-1 inline" size={14}/>AI 整理课堂口述 · 选填
     </summary>
-    <label className="mt-2 block text-slate-600">仅将下方文字和所选课型发送到公司模型网关。请先去掉姓名、联系方式及保密内容。
+    <label className="mt-2 block text-slate-600">仅发送下方文字用于整理草稿，请勿包含学生或家长个人信息。
       <textarea className="input-refined mt-2 block w-full p-2 text-sm" rows={3} maxLength={1200}
         aria-label="课堂口述" placeholder="例如，今天共同授课，分组时我提醒她先示范再请学生复述，随后各组都开始活动了。"
         value={note} onChange={e => { clear(); setNote(e.target.value); }}/>
     </label>
+    {speechSupported && <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" onClick={toggleSpeech} aria-pressed={listening}
+        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-semibold ${
+          listening ? "border-rose-300 bg-rose-50 text-rose-700" : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"}`}>
+        {listening ? <Square size={13}/> : <Mic size={13}/>}
+        {listening ? "停止口述" : "语音口述（中文）"}
+      </button>
+      {listening && <span role="status" className="text-rose-600">正在聆听，识别到的文字会自动追加…</span>}
+    </div>}
+    {speechHint && <p className="mt-1 text-slate-500">{speechHint}</p>}
     <div className="mt-2 flex flex-wrap items-center gap-3">
       {busy ? <Pending cancel={clear}/> : <button className={action} type="button" disabled={!note.trim()}
         onClick={() => run({ kind:"draft", teacherId, course, note })}>{draft ? "重新整理" : "生成草稿"}</button>}

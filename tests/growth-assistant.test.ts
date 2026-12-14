@@ -25,9 +25,13 @@ test("建议必须引用本次系统事实，拒绝重复、缺失、模型自�
   const one = { ref:1, suggestion:"建议下次请新师独立示范分组" };
   assert.deepEqual(parseBrief({ items:[one] }, [fact]), [{ ...fact, suggestion:one.suggestion }]);
   for (const bad of [[], [one, one], [{ ...one, ref:2 }], [{ ...one, ref:0 }], [{ ...one, fact:"新结论" }],
-    [{ ...one, suggestion:"考核已通过" }], [{ ...one, suggestion:"安排了4人" }]]) {
+    [{ ...one, suggestion:"考核已通过" }], [{ ...one, suggestion:"安排了4人" }],
+    [{ ...one, suggestion:"留存率80%" }], [{ ...one, suggestion:"共2人待复查" }]]) {
     assert.throws(() => parseBrief({ items:bad }, [fact]), AssistantError);
   }
+  // 正常教学建议中的数字应放行（护栏只拦统计口径与审批结论）
+  const teaching = { ref:1, suggestion:"建议提问后等待5秒再点名" };
+  assert.deepEqual(parseBrief({ items:[teaching] }, [fact]), [{ ...fact, suggestion:teaching.suggestion }]);
 });
 
 test("只用本项目岗位和课型入职后的结构事实，隔离原文、撤销和导师反馈", () => {

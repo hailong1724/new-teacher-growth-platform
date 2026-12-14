@@ -9,7 +9,9 @@ export function CapabilityOverview({role,course,records,onboard,today}:{
     .sort((a,b)=>b.date.localeCompare(a.date));
   return <section className="space-y-2" aria-label="六维观察">
     <h3 className="text-sm font-bold">六维观察 <span className="ml-2 text-xs font-normal text-slate-600">{role} · {course}</span></h3>
-    <p className="text-xs leading-5 text-slate-600">按实际职责选看。每项展示最近一次记录，展开查看依据。没有机会或未记录的项目不计分。</p>
+    <details className="text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+      <p className="mt-1 leading-5 text-slate-500">按实际职责选看。每项展示最近一次记录，展开查看依据。没有机会或未记录的项目不计分。</p>
+    </details>
     <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
       {capabilities.map(g=>{
         const rows=valid.filter(o=>g.items.includes(o.dimension));

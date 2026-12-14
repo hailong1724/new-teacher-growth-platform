@@ -30,6 +30,23 @@ import {
 } from "recharts";
 import { PageWrapper, ScoreRing } from "@/components/ui/MotionPrimitives";
 import { SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
+import type { TeachingResourceItem } from "@/app/api/config/route";
+
+const PREP_CHECKLIST_ITEMS = [
+  "了解班级学情与原任交接要点",
+  "核对首课课件、教具与学生物料清单",
+  "演练前 5 分钟破冰口令与活动切换节奏",
+  "确认上课教室设备、网络与到校通勤路线",
+  "熟悉课后家长反馈模板与常见疑问应答",
+  "记下突发情况时的带教导师与校区负责人联系方式",
+];
+const PRE_SERVICE_STAGES = ["待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审"];
+const RESOURCE_CATEGORY_STYLE: Record<string, string> = {
+  示范课: "bg-indigo-50 text-indigo-800 border-indigo-200",
+  备课包: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  家长沟通: "bg-amber-50 text-amber-800 border-amber-200",
+  入职指引: "bg-teal-50 text-teal-800 border-teal-200",
+};
 
 interface SupportTicket {
   id: string;
@@ -185,6 +202,9 @@ export default function MyGrowthPage() {
   });
   const [preMsg, setPreMsg] = useState("");
   const [preErr, setPreErr] = useState("");
+  const [tab, setTab] = useState<"today" | "archive">("today");
+  const [resources, setResources] = useState<TeachingResourceItem[]>([]);
+  const [prepDone, setPrepDone] = useState<boolean[]>([]);
 
   const { user } = useAuth();
   const load = () => {
@@ -221,6 +241,45 @@ export default function MyGrowthPage() {
   useEffect(() => {
     if (user) load();
   }, [user]);
+
+  useEffect(() => {
+    fetch("/api/config")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const list = d?.config?.teachingResources ?? d?.teachingResources;
+        if (Array.isArray(list)) setResources(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const meId = me?.id;
+  useEffect(() => {
+    if (!meId) return;
+    try {
+      const raw = localStorage.getItem(`my-growth-prep-checklist:${meId}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      setPrepDone(
+        PREP_CHECKLIST_ITEMS.map((_, i) => Boolean(Array.isArray(parsed) && parsed[i]))
+      );
+    } catch {
+      setPrepDone(PREP_CHECKLIST_ITEMS.map(() => false));
+    }
+  }, [meId]);
+
+  const togglePrep = (idx: number) => {
+    if (!meId) return;
+    setPrepDone((prev) => {
+      const next = PREP_CHECKLIST_ITEMS.map((_, i) =>
+        i === idx ? !prev[i] : Boolean(prev[i])
+      );
+      try {
+        localStorage.setItem(`my-growth-prep-checklist:${meId}`, JSON.stringify(next));
+      } catch {
+        // 本地存储不可用时仍允许本次会话勾选
+      }
+      return next;
+    });
+  };
 
   const today = new Date().toISOString().slice(0, 10);
   const checkedToday = Boolean(
@@ -377,6 +436,31 @@ export default function MyGrowthPage() {
 
   const steps = ["人力筛选", "职前培训", "终试入职", "项目带教", "顺利转正"];
   const currentIdx = getStageStepIndex(me.stage);
+  const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
+  const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
+  const preTotalMax = me.preService ? Math.max(55, me.preService.totalPoints) : 55;
+  const prepDoneCount = prepDone.filter(Boolean).length;
+  const myResources = resources.filter(
+    (r) => r.project === "全部" || r.project === me.project
+  );
+  const stageWelcome =
+    me.stage === "职前淘汰"
+      ? "这一段旅程告一段落，你的努力都被看见了，有需要随时联系师训老师。"
+      : me.stage === "待入营"
+      ? "欢迎加入！入营前可以先熟悉环境，任何疑问都可以随时问师训老师。"
+      : me.stage === "职前培训中"
+        ? "职前培训进行中，按自己的节奏吸收就好，每天一点进步都算数。"
+        : me.stage === "二培待分班"
+          ? "再练一轮是为了更从容地上讲台，我们陪你把上次的重点补扎实。"
+          : ["待总监审批", "待人力核验", "待校长终审"].includes(me.stage)
+            ? "终试已完成，录用流程正在推进，安心等待好消息。"
+            : me.stage === "待入职"
+              ? "录用已确认，欢迎即将加入！可以先用接班准备清单从容备课。"
+              : me.stage === "岗前培训中"
+                ? "岗前培训中，先把首课准备扎实，导师会一路陪着你。"
+                : me.stage === "项目试用期"
+                  ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难随时找导师或下方求助通道。`
+                  : "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。";
 
   return (
     <PageWrapper className="space-y-6">
@@ -390,11 +474,12 @@ export default function MyGrowthPage() {
               带教导师：{me.mentorName || "待分配"} · {me.stage}
               {me.onboardWeeks > 0 ? ` 第 ${me.onboardWeeks} 周` : ""}
             </p>
+            <p className="text-xs text-indigo-100/80 mt-1.5 leading-5">{stageWelcome}</p>
           </div>
           <div className="bg-white/12 border border-white/20 rounded-2xl px-4 py-3 flex items-center gap-3">
             <ScoreRing
               value={me.preService?.totalPoints ?? 0}
-              max={55}
+              max={preTotalMax}
               size={48}
               strokeWidth={5}
               color="#34d399"
@@ -403,7 +488,7 @@ export default function MyGrowthPage() {
             <div>
               <div className="text-xs text-indigo-100">职前积分</div>
               <div className="text-base font-extrabold">
-                {me.preService ? `${me.preService.totalPoints} / 55` : "待录入"}
+                {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
               </div>
             </div>
           </div>
@@ -470,13 +555,39 @@ export default function MyGrowthPage() {
         </div>
       )}
 
-      <AdaptationCheck key={"adaptation"+me.id} changed={load}/>
-      <GrowthPlan key={me.id} teacherId={me.id} name={me.name} stage={me.stage} selfOnly/>
+      {/* 已入职阶段：2 Tab 减负切换（职前阶段不显示） */}
+      {!isPreServiceStage && (
+        <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 text-sm w-fit">
+          {(
+            [
+              { k: "today", label: "今日与本周" },
+              { k: "archive", label: "成长档案与轨迹" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.k}
+              type="button"
+              onClick={() => setTab(t.k)}
+              className={`px-4 py-2 rounded-lg font-bold cursor-pointer transition-colors ${
+                tab === t.k
+                  ? "bg-white text-indigo-950 shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* 工作适应回访：今日 Tab（职前阶段隐藏，底部仍有私密求助通道） */}
+      {!isPreServiceStage && tab === "today" && (
+        <AdaptationCheck key={"adaptation"+me.id} changed={load}/>
+      )}
 
       {/* Pre-service 4-Gate Progress & Online Self-Service */}
-      {["职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "待入职"].includes(
-        me.stage
-      ) && (
+      {((isPreServiceStage && me.stage !== "待入营") ||
+        (!isPreServiceStage && me.stage === "待入职" && tab === "today")) && (
         <div className="space-y-4">
           <div className="card-surface p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -664,6 +775,7 @@ export default function MyGrowthPage() {
       )}
 
       {/* 1-Click Check-in Card */}
+      {!isPreServiceStage && tab === "today" && (
       <div className="card-surface p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -699,8 +811,8 @@ export default function MyGrowthPage() {
           </div>
         </div>
 
-        <p className="text-xs leading-5 text-slate-600">附言和状态会记录在带教档案中，导师及有权查看档案的人员可见。涉及个人压力或带教关系，请使用下方的
-          <a className="font-semibold text-indigo-700 underline" href="#private-support">私密适应求助</a>。
+        <p className="text-xs leading-5 text-slate-600">写给导师的小纸条，导师会看到并回复你；如果有不方便直接向导师说的心里话或排班压力，可以用底部的
+          <a className="font-semibold text-indigo-700 underline" href="#private-support">私密求助通道</a>。
         </p>
         {/* 手机端 H5 一键状态快捷点选 */}
         <div className="flex flex-wrap gap-1.5">
@@ -748,7 +860,95 @@ export default function MyGrowthPage() {
           </div>
         )}
       </div>
+      )}
 
+      {/* 首次接班准备清单（本地保存勾选进度） */}
+      {!isPreServiceStage && tab === "today" && showPrepChecklist && (
+        <div className="card-surface p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              首次接班准备清单
+            </h2>
+            <span className="text-xs font-semibold text-slate-500">
+              已完成 {prepDoneCount} / {PREP_CHECKLIST_ITEMS.length}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-all"
+              style={{ width: `${(prepDoneCount / PREP_CHECKLIST_ITEMS.length) * 100}%` }}
+            />
+          </div>
+          <div className="space-y-1.5">
+            {PREP_CHECKLIST_ITEMS.map((item, idx) => (
+              <label
+                key={item}
+                className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                  prepDone[idx]
+                    ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                    : "bg-slate-50 border-slate-200 text-slate-700 hover:border-emerald-300"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(prepDone[idx])}
+                  onChange={() => togglePrep(idx)}
+                  className="mt-0.5"
+                />
+                <span className={prepDone[idx] ? "line-through opacity-70" : ""}>{item}</span>
+              </label>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-400">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
+        </div>
+      )}
+
+      {!isPreServiceStage && tab === "today" && (
+        <GrowthPlan key={me.id} teacherId={me.id} name={me.name} stage={me.stage} selfOnly/>
+      )}
+
+      {/* 教学资源快捷入口 */}
+      {!isPreServiceStage && tab === "today" && (
+        <div className="card-surface p-5 space-y-3">
+          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-indigo-600" />
+            教学资源快捷入口
+          </h2>
+          {myResources.length === 0 ? (
+            <p className="text-xs leading-5 text-slate-500">
+              教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {myResources.map((r) => (
+                <a
+                  key={r.id}
+                  href={r.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-white transition-colors space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        RESOURCE_CATEGORY_STYLE[r.category] || "bg-slate-100 text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      {r.category}
+                    </span>
+                    <span className="text-[10px] text-slate-400">{r.project === "全部" ? "全部项目" : r.project}</span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 leading-5">{r.title}</div>
+                  {r.desc && <div className="text-[11px] text-slate-500 leading-4">{r.desc}</div>}
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {!isPreServiceStage && tab === "archive" && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6">
           <h2 className="font-bold text-slate-900 mb-2">个人教学能力雷达</h2>
@@ -824,8 +1024,10 @@ export default function MyGrowthPage() {
           </div>
         </div>
       </div>
+      )}
 
-      {/* Pre-service & First 4 Weeks Focus + Probation Status */}
+      {/* Pre-service & First 4 Weeks Focus + Probation Status（成长档案 Tab / 职前阶段） */}
+      {(isPreServiceStage || tab === "archive") && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between">
@@ -900,75 +1102,10 @@ export default function MyGrowthPage() {
           )}
         </div>
 
-        {/* Zero-Burden Growth Milestone Timeline */}
-        <div className="card-surface p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-indigo-600" />
-              我的成长里程碑时间轴（系统自动点亮，无需额外填报）
-            </h2>
-            <span className="text-[11px] text-slate-400">见证每一步成长足迹</span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
-            {[
-              {
-                title: "入营启航",
-                done: Boolean(me.preService),
-                desc: me.preService ? `职前积分 ${me.preService.totalPoints}` : "参加集中营与基础测试",
-              },
-              {
-                title: "终试通关",
-                done: (me.finalExams?.length ?? 0) > 0 || currentIdx >= 2,
-                desc:
-                  (me.finalExams?.length ?? 0) > 0
-                    ? `已完成模拟试讲定级`
-                    : "待进入终试评定",
-              },
-              {
-                title: "导师护航",
-                done: Boolean(me.mentorName),
-                desc: me.mentorName ? `导师：${me.mentorName}` : "待匹配直属带教导师",
-              },
-              {
-                title: "实战磨课与打卡",
-                done: me.mentorshipLogs.length > 0,
-                desc:
-                  me.mentorshipLogs.length > 0
-                    ? `已沉淀 ${me.mentorshipLogs.length} 条成长足迹`
-                    : "欢迎完成首次自打卡",
-              },
-              {
-                title: "独立带班转正",
-                done: me.stage === "独立阶段" || me.probationReview?.status === "已锁定",
-                desc:
-                  me.stage === "独立阶段"
-                    ? "已顺利完成试用期转正"
-                    : me.onboardWeeks > 0
-                      ? `试用期第 ${me.onboardWeeks} 周稳步推进中`
-                      : "蓄力迎接独立带班",
-              },
-            ].map((m, idx) => (
-              <div
-                key={m.title}
-                className={`p-3 rounded-xl border transition-colors ${
-                  m.done
-                    ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
-                    : "bg-slate-50 border-slate-200/80 text-slate-500"
-                }`}
-              >
-                <div className="flex items-center justify-between font-bold">
-                  <span>
-                    {idx + 1}. {m.title}
-                  </span>
-                  <span>{m.done ? "✓" : "○"}</span>
-                </div>
-                <div className="text-[11px] mt-1 leading-snug opacity-85">{m.desc}</div>
-              </div>
-            ))}
-          </div>
-        </div>
+      </div>
+      )}
 
-        {/* Confidential Support Channel */}
+      {/* Confidential Support Channel：常驻底部，不随 Tab 隐藏 */}
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-bold text-slate-900 flex items-center gap-2">
@@ -1090,7 +1227,6 @@ export default function MyGrowthPage() {
             </div>
           )}
         </div>
-      </div>
     </PageWrapper>
   );
 }
