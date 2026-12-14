@@ -1,6 +1,8 @@
 "use client";
 import { BentoCard, EmptyState, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
+import type { CohortLike } from "@/lib/project-cohort";
 import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
 import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
@@ -33,11 +35,13 @@ import {
 import { useAuth } from "@/components/AuthContext";
 import {
   GLOBAL_SCOPE_ROLES,
+  LOSS_STAGES,
   PROJECT_LEAD_ROLES,
   ROLES,
   RoleKey,
   getDefaultHomePath,
   getTeacherRiskBadges,
+  parseStringListJson,
 } from "@/lib/domain";
 import {
   AnimatedNumber,
@@ -53,7 +57,6 @@ interface TeacherItem extends DashboardTeacher {
   onboardWeeks: number;
   examEntry: { eligible: boolean; points: number };
   trainingRound: number;
-  cohort?: { id?: string; name?: string; pointsThreshold: number; template?: { passMode: string } | null } | null;
   targetCampus?: string;
   channel?: string;
   cohortId?: string | null;
@@ -84,10 +87,11 @@ interface MentorItem {
   overdueMentees: Array<{ id: string; name: string; lastLogDate: string }>;
 }
 
-interface CohortItem {
+interface CohortItem extends CohortLike {
   id: string;
   name: string;
   businessLine: string;
+  projectsJson?: string | null;
   status: string;
   drawLocked: boolean;
   pointsThreshold: number;
@@ -156,6 +160,23 @@ interface PendingAlertItem {
   };
 }
 
+function TeacherScope({ teacher: t }: { teacher: { project: string; cohort?: CohortLike | null } }) {
+  return (
+    <>
+      <ProjectBadge project={t.project} size="xs" />
+      {t.cohort?.name && (
+        <CohortBadge
+          name={t.cohort.name}
+          mode={t.cohort.mode}
+          status={t.cohort.status}
+          size="xs"
+          className="max-w-full whitespace-normal! wrap-anywhere"
+        />
+      )}
+    </>
+  );
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const { user, roleInfo, can, hasRole } = useAuth();
@@ -171,7 +192,7 @@ export default function DashboardPage() {
 
   const [mentorsList, setMentorsList] = useState<MentorItem[]>([]);
   const [unassignedTeachers, setUnassignedTeachers] = useState<
-    Array<{ id: string; name: string; project: string; classRole: string; stage: string }>
+    Array<{ id: string; name: string; project: string; cohort?: CohortLike | null; classRole: string; stage: string }>
   >([]);
   const [overdueMentors, setOverdueMentors] = useState<MentorItem[]>([]);
 
@@ -366,7 +387,7 @@ export default function DashboardPage() {
   const showSensitive = can("view_sensitive_gpi");
   const riskTeachers = teachers.filter(
     (t) =>
-      !["独立阶段", "短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage) &&
+      !["独立阶段", ...LOSS_STAGES].includes(t.stage) &&
       getTeacherRiskBadges(t, userRoles, showSensitive, pointsThreshold).some(
         (b) => b.severity !== "positive"
       )
@@ -505,7 +526,7 @@ export default function DashboardPage() {
                     >
                       {t.name}
                     </Link>
-                    <span className="text-muted">{t.project}</span>
+                    <ProjectBadge project={t.project} size="xs" />
                   </div>
                   <div className="flex flex-wrap gap-1 mt-1.5">
                     {badges.slice(0, 3).map((b, idx) => (
@@ -682,9 +703,8 @@ export default function DashboardPage() {
                   {tk.isAnonymous && (
                     <StatusBadge tone="neutral" label="匿名保护" className="shrink-0" />
                   )}
-                  <span className="text-muted">
-                    {tk.teacher.project} · {tk.category}
-                  </span>
+                  <ProjectBadge project={tk.teacher.project} size="xs" />
+                  <span className="text-muted">{tk.category}</span>
                 </div>
                 <StatusBadge className="shrink-0" label={tk.status}
                   tone={tk.status === "已解决" ? "success" : tk.status === "跟进中" ? "warm" : "danger"} />
@@ -732,8 +752,8 @@ export default function DashboardPage() {
               className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
             >
               <div className="flex justify-between font-bold text-(--page-text)">
-                <span>
-                  {al.teacher.name} · {al.teacher.project}
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {al.teacher.name} <ProjectBadge project={al.teacher.project} size="xs" />
                 </span>
                 <span className="text-muted font-normal">{al.logDate}</span>
               </div>
@@ -775,8 +795,11 @@ export default function DashboardPage() {
               href={`/admissions?queue=transfer&candidate=${t.id}`}
               className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft)"
             >
-              <div className="font-bold text-(--page-text)">
-                {t.name}：{t.project} → {t.pendingTransferProject}
+              <div className="flex flex-wrap items-center gap-1.5 font-bold text-(--page-text)">
+                {t.name}
+                <ProjectBadge project={t.project} size="xs" />
+                →
+                <ProjectBadge project={t.pendingTransferProject} size="xs" />
               </div>
               <div className="text-secondary mt-0.5">
                 发起人：{t.transferRequestedBy || "原项目主管"}
@@ -805,7 +828,7 @@ export default function DashboardPage() {
               className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
             >
               <div className="font-bold text-(--page-text)">
-                {item.name} · {item.project}
+                {item.name} <ProjectBadge project={item.project} size="xs" />
               </div>
               <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
             </Link>
@@ -859,7 +882,7 @@ export default function DashboardPage() {
                     <div>
                       <div className="text-sm font-bold text-(--page-text)">{t.name}</div>
                       <div className="text-[11px] text-secondary">
-                        {t.project} · {t.probationReview?.status} · {t.probationReview?.mentorRecommend}
+                        <ProjectBadge project={t.project} size="xs" /> {t.probationReview?.status} · {t.probationReview?.mentorRecommend}
                       </div>
                     </div>
                     <Link
@@ -970,7 +993,7 @@ export default function DashboardPage() {
                   className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
                 >
                   <div className="font-bold text-(--page-text)">
-                    {item.name} · {item.project}
+                    {item.name} <ProjectBadge project={item.project} size="xs" />
                   </div>
                   <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
                 </Link>
@@ -1094,15 +1117,16 @@ export default function DashboardPage() {
                       key={t.id}
                       className="p-3.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between text-xs"
                     >
-                      <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <strong className="text-(--page-text) text-sm">{t.name}</strong>
-                        <span className="text-secondary ml-2">
-                          {t.project} · {t.classRole} · {displayStageLabel(t.stage, "staff")}
+                        <TeacherScope teacher={t} />
+                        <span className="text-secondary">
+                          {t.classRole} · {displayStageLabel(t.stage, "staff")}
                         </span>
                       </div>
                       <Link
                         href="/mentors"
-                        className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold"
+                        className="btn-primary-glow shrink-0 px-3 py-1.5 rounded-lg font-semibold"
                       >
                         去分配
                       </Link>
@@ -1127,7 +1151,7 @@ export default function DashboardPage() {
                       className="p-3.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) flex items-center justify-between gap-3 text-xs"
                     >
                       <div>
-                        <div className="font-bold text-(--page-text) text-sm">导师：{m.name}</div>
+                        <div className="font-bold text-(--page-text) text-sm">导师：{m.name} <ProjectBadge project={m.project} size="xs" /></div>
                         <div className="text-(--warm-text) mt-0.5">
                           待同步记录的新师：
                           {m.overdueMentees
@@ -1166,7 +1190,7 @@ export default function DashboardPage() {
                   <div key={m.id} className="space-y-1">
                     <div className="flex justify-between">
                       <span className="font-semibold text-(--page-text)">
-                        {m.name}（{m.project}）
+                        {m.name} <ProjectBadge project={m.project} size="xs" />
                       </span>
                       <span className="text-muted">
                         在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
@@ -1203,6 +1227,7 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   if (effectiveRole === "training_lead" || effectiveRole === "training_specialist") {
     const admissionWaiting = ["待总监审批", "待人力核验", "待校长终审", "待入职"];
+    const preserviceLoss = LOSS_STAGES.find((stage) => stage.startsWith("职前"));
     const cohortRows = cohorts.map((c) => {
       const members = teachers.filter((t) => (t.cohortId || t.cohort?.id) === c.id);
       const inCamp = members.filter((t) => t.stage === "职前培训中");
@@ -1211,7 +1236,7 @@ export default function DashboardPage() {
         (t) => t.cohort?.template?.passMode !== "none" && t.examEntry.points >= threshold
       );
       const waitingAdmission = members.filter((t) => admissionWaiting.includes(t.stage));
-      const eliminated = members.filter((t) => t.stage === "职前淘汰");
+      const eliminated = members.filter((t) => t.stage === preserviceLoss);
       return {
         cohort: c,
         members: members.length,
@@ -1323,16 +1348,21 @@ export default function DashboardPage() {
               </div>
               {activeCohorts.length > 0 && (
                 <div className="flex flex-wrap gap-2">
-                  {activeCohorts.map((c) => (
-                    <div
-                      key={c.id}
-                      className="px-3 py-2 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs flex items-center gap-2"
-                    >
-                      <strong className="text-brand">{c.name}</strong>
-                      <span className="text-brand">{c.businessLine}</span>
-                      <StatusBadge tone={c.drawLocked ? "success" : "warm"} label={c.drawLocked ? "已抽签锁定" : "待抽签"} />
-                    </div>
-                  ))}
+                  {activeCohorts.map((c) => {
+                    const cohortProjects = parseStringListJson(c.projectsJson);
+                    return (
+                      <div
+                        key={c.id}
+                        className="flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-(--brand-soft-border) bg-(--brand-soft) px-3 py-2 text-xs"
+                      >
+                        <CohortBadge name={c.name} mode={c.mode} status={c.status} size="xs" className="max-w-full whitespace-normal! wrap-anywhere" />
+                        {cohortProjects.length
+                          ? cohortProjects.map((p) => <ProjectBadge key={p} project={p} size="xs" />)
+                          : <span className="text-brand">{c.businessLine}</span>}
+                        <StatusBadge tone={c.drawLocked ? "success" : "warm"} label={c.drawLocked ? "已抽签锁定" : "待抽签"} />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1353,7 +1383,7 @@ export default function DashboardPage() {
                             : "bg-(--surface-subtle) border-(--border-subtle)"
                         }`}
                       >
-                        <div className="flex items-center gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
                           {noThreshold ? (
                             <StatusBadge tone="success" label="免门槛直通" className="whitespace-nowrap" />
                           ) : (
@@ -1365,16 +1395,16 @@ export default function DashboardPage() {
                             color={below ? "var(--danger-color)" : "var(--growth-color)"}
                           />
                           )}
-                          <div>
+                          <div className="min-w-0">
                             <div className="font-bold text-(--page-text) text-sm">{t.name}</div>
-                            <div className="text-secondary mt-0.5">
-                              {t.project} · 功底测 {t.preService?.subjectTestScore ?? "未录入"} 分
+                            <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <TeacherScope teacher={t} /> 功底测 {t.preService?.subjectTestScore ?? "未录入"} 分
                             </div>
                           </div>
                         </div>
                         <Link
                           href={`/teachers/${t.id}?tab=preservice`}
-                          className="btn-secondary whitespace-nowrap font-semibold"
+                          className="btn-secondary shrink-0 whitespace-nowrap font-semibold"
                         >
                           查看明细
                         </Link>
@@ -1402,8 +1432,8 @@ export default function DashboardPage() {
                     className="block p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs"
                   >
                     <div className="font-bold text-(--page-text)">{t.name}</div>
-                    <div className="text-secondary mt-0.5">
-                      {t.project} · {t.classRole} · {t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}
+                    <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <TeacherScope teacher={t} /> {t.classRole} · {t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}
                     </div>
                   </Link>
                 ))
@@ -1432,7 +1462,7 @@ export default function DashboardPage() {
                   <table className="w-full min-w-[560px] text-left text-xs">
                     <thead className="text-muted">
                       <tr className="border-b border-(--border-subtle)">
-                        <th className="py-2.5 pr-3 font-medium">期次</th>
+                        <th className="py-2.5 pr-3 font-medium">职前培训批次</th>
                         <th className="py-2.5 pr-3 font-medium">关联档案</th>
                         <th className="py-2.5 pr-3 font-medium">在营人数</th>
                         <th className="py-2.5 pr-3 font-medium">达线人数</th>
@@ -1443,7 +1473,9 @@ export default function DashboardPage() {
                     <tbody className="divide-y divide-(--border-subtle)">
                       {cohortRows.map((row) => (
                         <tr key={row.cohort.id} className="hover:bg-(--surface-hover)">
-                          <td className="py-2.5 pr-3 font-bold text-(--page-text)">{row.cohort.name}</td>
+                          <td className="py-2.5 pr-3">
+                            <CohortBadge name={row.cohort.name} mode={row.cohort.mode} status={row.cohort.status} size="xs" />
+                          </td>
                           <td className="py-2.5 pr-3">{row.members}</td>
                           <td className="py-2.5 pr-3 font-semibold text-brand">{row.inCamp}</td>
                           <td className="py-2.5 pr-3 font-semibold text-(--growth-text)">{row.reached}</td>
@@ -1572,7 +1604,7 @@ export default function DashboardPage() {
                       key={t.id}
                       className="p-3.5 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) flex items-center justify-between gap-3 text-xs"
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
                         {noThreshold ? (
                           <StatusBadge tone="success" label="免门槛直通" className="whitespace-nowrap" />
                         ) : (
@@ -1584,10 +1616,10 @@ export default function DashboardPage() {
                             color={reached ? "var(--growth-color)" : "var(--danger-color)"}
                           />
                         )}
-                        <div>
+                        <div className="min-w-0">
                           <div className="font-bold text-(--page-text) text-sm">{t.name}</div>
-                          <div className="text-muted mt-0.5">
-                            {t.project} · 功底测：
+                          <div className="text-muted mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <TeacherScope teacher={t} /> 功底测：
                             <strong>
                               {t.preService?.subjectTestScore != null
                                 ? `${t.preService.subjectTestScore} 分`
@@ -1598,7 +1630,7 @@ export default function DashboardPage() {
                       </div>
                       <Link
                         href={`/teachers/${t.id}?tab=preservice`}
-                        className="btn-secondary whitespace-nowrap font-semibold"
+                        className="btn-secondary shrink-0 whitespace-nowrap font-semibold"
                       >
                         职前与终试
                       </Link>
@@ -1628,13 +1660,13 @@ export default function DashboardPage() {
                   >
                     <div>
                       <div className="font-bold text-(--page-text)">{t.name}</div>
-                      <div className="text-secondary mt-0.5">
-                        {t.project} · 积分 {t.examEntry.points} 分
+                      <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <TeacherScope teacher={t} /> 积分 {t.examEntry.points} 分
                       </div>
                     </div>
                     <Link
                       href="/final-exam"
-                      className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold"
+                      className="btn-primary-glow shrink-0 px-3 py-1.5 rounded-lg font-semibold"
                     >
                       去打分
                     </Link>
@@ -1803,8 +1835,8 @@ export default function DashboardPage() {
                           <StatusBadge tone="warm" label={`等待 ${daysSince(t)} 天`} className="ml-2" />
                         )}
                       </div>
-                      <div className="text-secondary mt-0.5">
-                        {t.project} · {t.classRole} · 终试通过
+                      <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <TeacherScope teacher={t} /> {t.classRole} · 终试通过
                       </div>
                     </div>
                     <Link

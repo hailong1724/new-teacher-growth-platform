@@ -1,5 +1,7 @@
 "use client";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { ProjectBadge } from "@/components/ui/ScopeBadges";
+import { LOSS_STAGES } from "@/lib/domain";
 import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
@@ -47,6 +49,9 @@ import {
   StaggerItem,
 } from "@/components/ui/MotionPrimitives";
 import { useAuth } from "@/components/AuthContext";
+
+// 旧指标名称和统计说明也会单独使用阶段中的结果词。
+const legacyOutcome = LOSS_STAGES.find((stage) => stage.startsWith("职前"))?.slice("职前".length);
 
 interface DimensionCatalogItem {
   key: string;
@@ -457,10 +462,13 @@ export default function AnalyticsPage() {
 
   const exitLabel = `${data.summary.shortChurnDays}天内离职`;
   // 仅转换展示文字，保留筛选、追踪条件和已保存的原始值。
-  const displayText = (value: string) => value.replace(/淘汰/g, "未通过").replace(/短离/g, exitLabel);
+  const displayText = (value: string) =>
+    (legacyOutcome ? value.replaceAll(legacyOutcome, "未通过") : value).replace(/短离/g, exitLabel);
   const groupLabel = (value: string) => (value || "—").split(" × ").map(part =>
     displayRiskBadgeLabel(/^[高中低]风险$/.test(part) ? `GPI心理风险:${part[0]}` : displayText(part))
   ).join(" × ");
+  const renderGroupValue = (dimension: string, value: string) =>
+    dimension === "project" ? <ProjectBadge project={value} size="xs" /> : groupLabel(value);
   const metricErrorText = (message: string) => message
     .replace(/主维度/g, "主要条件").replace(/目标分组值/g, "具体选项").replace(/叠加维度/g, "补充条件");
 
@@ -837,29 +845,36 @@ export default function AnalyticsPage() {
 
       {view !== "research" && (
         <BentoCard className="min-w-0 flex flex-wrap items-end gap-3 text-xs">
-          <SelectField label="培训期次" wrapperClassName="max-w-full"
+          <div role="group" aria-label="按业务项目筛选" className="flex w-full flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={projectFilter === "全部"}
+              onClick={() => setProjectFilter("全部")}
+              className="btn-secondary rounded-full px-3 py-1 font-semibold aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+            >
+              {data.filters?.isProjectScoped ? "负责的全部项目" : "全部业务项目"}
+            </button>
+            {data.filters?.availableProjects.map((p) => (
+              <button
+                key={p}
+                type="button"
+                aria-pressed={projectFilter === p}
+                onClick={() => setProjectFilter(projectFilter === p ? "全部" : p)}
+                className="cursor-pointer rounded-full hover:shadow-sm aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+              >
+                <ProjectBadge project={p} size="sm" />
+              </button>
+            ))}
+          </div>
+          <SelectField label="职前培训批次" wrapperClassName="max-w-full"
             value={cohortFilter}
             onChange={(e) => setCohortFilter(e.target.value)}
             className="!w-auto max-w-full text-xs font-semibold"
           >
-            <option value="全部">全部期次</option>
+            <option value="全部">全部职前批次</option>
             {(data.filters?.cohorts || []).map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
-              </option>
-            ))}
-          </SelectField>
-          <SelectField label="业务项目" wrapperClassName="max-w-full"
-            value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
-            className="!w-auto max-w-full text-xs font-semibold"
-          >
-            <option value="全部">
-              {data.filters?.isProjectScoped ? "负责的全部项目" : "全部业务项目"}
-            </option>
-            {(data.filters?.availableProjects || []).map((p) => (
-              <option key={p} value={p}>
-                {p}
               </option>
             ))}
           </SelectField>
@@ -895,8 +910,8 @@ export default function AnalyticsPage() {
               重置筛选
             </button>
           )}
-          <InfoTip label="日期与期次筛选说明" className="mb-2"
-            content="日期按入职日筛选，未入职按建档日。选择培训期次后仅统计当前关联该期的档案和离职记录。导师负载显示项目当前情况，不随日期和期次变化。" />
+          <InfoTip label="日期与职前批次筛选说明" className="mb-2"
+            content="职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。导师带教人数只随项目变化。" />
         </BentoCard>
       )}
 
@@ -909,8 +924,9 @@ export default function AnalyticsPage() {
             <div className="font-extrabold text-brand">
               负责项目与全线平均水平对比
             </div>
-            <div className="text-brand mt-0.5">
-              你可以查看负责项目（{data.filters.scopedProjects.join("、")}）的明细，并与同期全线平均参考值对比。
+            <div className="text-brand mt-1 flex flex-wrap items-center gap-1.5">
+              {data.filters.scopedProjects.map((p) => <ProjectBadge key={p} project={p} size="xs" />)}
+              <span>可查看这些项目的明细，并与同期全线平均值对比。</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
@@ -971,7 +987,7 @@ export default function AnalyticsPage() {
                 href={`/teachers/${item.id}`}
                 className="px-2.5 py-1 rounded-lg bg-(--warm-soft) border border-(--warm-border) text-(--warm-text) hover:bg-(--warm-soft) transition-colors"
               >
-                {item.name}（缺：{item.missing.join("、")}）
+                {item.name} <ProjectBadge project={item.project} size="xs" />（缺：{item.missing.join("、")}）
               </Link>
             ))}
           </div>
@@ -1064,9 +1080,9 @@ export default function AnalyticsPage() {
                   href={`/teachers/${c.id}?tab=probation`}
                   className="block p-2.5 rounded-xl bg-(--danger-soft) border border-(--danger-border) hover:bg-(--danger-soft) transition-colors"
                 >
-                  <div className="flex justify-between font-bold text-(--page-text)">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-(--page-text)">
                     <span>
-                      {c.name} · {c.project}
+                      {c.name} <ProjectBadge project={c.project} size="xs" />
                     </span>
                     <span className="text-(--danger-text)">近3月已报 {c.recent3mTotal} 次</span>
                   </div>
@@ -1324,7 +1340,8 @@ export default function AnalyticsPage() {
                   <tr key={row.label} className="hover:bg-(--surface-hover)">
                     <td className="py-2.5 px-3 font-bold text-(--page-text)">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{groupLabel(row.label)}</span>
+                        {renderGroupValue(data.pivotResult.dim1.key, row.key1)}
+                        {data.pivotResult.dim2 && <>× {renderGroupValue(data.pivotResult.dim2.key, row.key2)}</>}
                         {row.lowSample && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-(--surface-subtle) text-muted font-normal">
                             人数较少
@@ -1498,12 +1515,12 @@ export default function AnalyticsPage() {
                         )}
                       </div>
                       <div className="text-[11px] text-muted">
-                        条件：{m.dim1Label} = <strong className="text-secondary">{groupLabel(m.targetValue1)}</strong>
+                        条件：{m.dim1Label} = <strong className="text-secondary">{renderGroupValue(m.dimension1, m.targetValue1)}</strong>
                         {m.dim2Label && m.targetValue2 && (
                           <>
                             {" "}
                             且 {m.dim2Label} ={" "}
-                            <strong className="text-secondary">{groupLabel(m.targetValue2)}</strong>
+                            <strong className="text-secondary">{renderGroupValue(m.dimension2, m.targetValue2)}</strong>
                           </>
                         )}
                       </div>
@@ -1535,7 +1552,7 @@ export default function AnalyticsPage() {
                               href={`/teachers/${t.id}`}
                               className="text-[11px] px-2 py-0.5 rounded-md bg-(--surface-subtle) hover:bg-(--brand-soft) text-secondary hover:text-(--brand-text) border border-(--border-subtle) transition-colors"
                             >
-                              {t.name} · {displayStageLabel(t.stage, "staff")}
+                              {t.name} <ProjectBadge project={t.project} size="xs" /> {displayStageLabel(t.stage, "staff")}
                             </Link>
                           ))}
                           {m.matchedTeachers.length > 4 && (
@@ -1586,7 +1603,10 @@ export default function AnalyticsPage() {
                         <span className="px-1.5 py-0.5 rounded bg-(--surface-card) border border-(--danger-border) text-(--danger-text) text-[10px] font-semibold">
                           {sig.categoryLabel}
                         </span>
-                        <span className="font-bold text-(--page-text)">{groupLabel(sig.label)}</span>
+                        <span className="inline-flex flex-wrap items-center gap-1 font-bold text-(--page-text)">
+                          {renderGroupValue(sig.dimension1, sig.targetValue1)}
+                          {sig.dimension2 && <>× {renderGroupValue(sig.dimension2, sig.targetValue2)}</>}
+                        </span>
                       </div>
                       <div className="text-secondary">
                         符合条件 <strong>{sig.total}</strong> 人，离职或未通过{" "}
@@ -1606,14 +1626,14 @@ export default function AnalyticsPage() {
                         type="button"
                         onClick={() =>
                           handleOpenSaveModal({
-                            name: `${sig.label}（离职或淘汰占比）`,
+                            name: `${sig.label}（离职或未通过占比）`,
                             dimension1: sig.dimension1,
                             dimension2: sig.dimension2,
                             targetValue1: sig.targetValue1,
                             targetValue2: sig.targetValue2,
                             cohortScope: data.discoveries.scope,
                             focusTarget: "churn",
-                            note: `创建时该组离职或淘汰占比较对照高 ${sig.gap} 个百分点`,
+                            note: `创建时该组离职或未通过占比较对照高 ${sig.gap} 个百分点`,
                             previewSummary: `共 ${sig.total} 人 · 离职或未通过占比 ${sig.rate}% (其他可对比新师 ${sig.baselineRate}%)`,
                           })
                         }
@@ -1652,7 +1672,10 @@ export default function AnalyticsPage() {
                         <span className="px-1.5 py-0.5 rounded bg-(--surface-card) border border-(--growth-border) text-(--growth-text) text-[10px] font-semibold">
                           {sig.categoryLabel}
                         </span>
-                        <span className="font-bold text-(--page-text)">{groupLabel(sig.label)}</span>
+                        <span className="inline-flex flex-wrap items-center gap-1 font-bold text-(--page-text)">
+                          {renderGroupValue(sig.dimension1, sig.targetValue1)}
+                          {sig.dimension2 && <>× {renderGroupValue(sig.dimension2, sig.targetValue2)}</>}
+                        </span>
                       </div>
                       <div className="text-secondary">
                         符合条件 <strong>{sig.total}</strong> 人，当前独立阶段{" "}
@@ -2076,7 +2099,7 @@ export default function AnalyticsPage() {
               {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目对比数据" /></td></tr>}
               {data.projectComparison.map((p) => (
                 <tr key={p.project}>
-                  <td className="py-2.5 px-3 font-bold text-(--page-text)">{p.project}</td>
+                  <td className="py-2.5 px-3"><ProjectBadge project={p.project} size="sm" /></td>
                   <td className="py-2.5 px-3">{p.total}</td>
                   <td className="py-2.5 px-3 font-semibold text-brand">{p.passRate}%</td>
                   <td className="py-2.5 px-3 font-semibold text-(--growth-text)">
@@ -2101,14 +2124,14 @@ export default function AnalyticsPage() {
         </BentoCard>
 
         <BentoCard className="min-w-0 space-y-3">
-          <h2 className="font-bold text-(--page-text)">导师团队负载概况</h2>
+          <h2 className="font-bold text-(--page-text)">导师团队带教概况</h2>
           <div className="space-y-2.5 text-xs">
-            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师负载数据" />}
+            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师带教数据" />}
             {data.mentorSummary.map((m) => (
               <div key={m.name} className="space-y-1">
-                <div className="flex justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <span className="font-semibold text-(--page-text)">
-                    {m.name}（{m.project}）
+                    {m.name} <ProjectBadge project={m.project} size="xs" />
                   </span>
                   <span className="text-muted">
                     在带 {m.active}/{m.maxCapacity} · 转正 {m.regularized}

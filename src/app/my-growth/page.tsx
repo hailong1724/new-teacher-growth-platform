@@ -38,7 +38,9 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
-import { SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
+import type { CohortLike } from "@/lib/project-cohort";
+import { CHURN_STAGES, LOSS_STAGES, SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
 import { displayStageLabel } from "@/lib/ui-copy";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
@@ -50,6 +52,7 @@ const PREP_CHECKLIST_ITEMS = [
   "熟悉课后家长反馈模板与常见疑问应答",
   "记下突发情况时的带教导师与校区负责人联系方式",
 ];
+const PRESERVICE_LOSS = LOSS_STAGES.find((stage) => stage.startsWith("职前"));
 const PRE_SERVICE_STAGES = ["待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审"];
 const RESOURCE_CATEGORY_STYLE: Record<string, string> = {
   示范课: "surface-brand-soft",
@@ -79,6 +82,8 @@ interface MyProfile {
   stage: string;
   mentorName: string;
   onboardWeeks: number;
+  onboardDate?: string | null;
+  cohort?: CohortLike | null;
   trainingRound?: number;
   admissionGate?: string;
   finalDecisionStatus?: string;
@@ -168,7 +173,7 @@ const RUBRIC_SCORE_MAP: Record<string, number> = {
 
 function getStageStepIndex(stage: string): number {
   if (stage === "待入营" || stage === "二培待分班") return 0;
-  if (stage === "职前培训中" || stage === "职前淘汰") return 1;
+  if (stage === "职前培训中" || stage === PRESERVICE_LOSS) return 1;
   if (["待总监审批", "待人力核验", "待校长终审", "待入职"].includes(stage)) return 2;
   if (stage === "岗前培训中" || stage === "项目试用期") return 3;
   if (stage === "独立阶段") return 4;
@@ -452,6 +457,7 @@ export default function MyGrowthPage() {
     latestAttendance !== null ? { dim: "课堂出勤", value: latestAttendance } : null,
   ].filter((x): x is { dim: string; value: number } => x !== null);
 
+  const admissionStep = me.admissionGate;
   const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
   const isOnboardedStage = ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(me.stage);
   // 已入职且职前积分未录入或已不再相关时，Hero 右上角改展示当前成长里程碑
@@ -464,7 +470,7 @@ export default function MyGrowthPage() {
     (r) => r.project === "全部" || r.project === me.project
   );
   const stageWelcome =
-    me.stage === "职前淘汰"
+    me.stage === PRESERVICE_LOSS
       ? "这一段旅程告一段落，你的努力都被看见了，有需要随时联系师训老师。"
       : me.stage === "待入营"
         ? "欢迎加入！入营前可以先熟悉环境，任何疑问都可以随时问师训老师。"
@@ -482,7 +488,7 @@ export default function MyGrowthPage() {
                     ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难随时找导师或下方求助通道。`
                     : me.stage === "独立阶段"
                       ? "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。"
-                      : ["短期离职", "常规离职", "试用期淘汰"].includes(me.stage)
+                      : CHURN_STAGES.some((stage) => stage === me.stage)
                         ? "感谢你在岗位上的付出，这里保留了你的历史成长足迹。"
                         : "欢迎查看你的个人成长档案与历史足迹。";
 
@@ -492,16 +498,22 @@ export default function MyGrowthPage() {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <h1 className="text-2xl font-extrabold tracking-tight">
-              {me.name} · {me.project}（{me.classRole}）
+              {me.name}（{me.classRole}）
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/85">
               <StatusBadge label={displayStageLabel(me.stage, "teacher")} tone="brand" />
+              <ProjectBadge project={me.project} size="sm" />
+              {me.onboardDate ? (
+                <CohortBadge kind="month" name={me.onboardDate.slice(0, 7)} size="sm" />
+              ) : me.cohort?.name ? (
+                <CohortBadge kind="preservice" name={me.cohort.name} mode={me.cohort.mode} status={me.cohort.status} size="sm" className="max-w-full whitespace-normal! wrap-anywhere" />
+              ) : null}
               <span>带教导师：{me.mentorName || "待分配"}</span>
               {me.onboardWeeks > 0 && <span>第 {me.onboardWeeks} 周</span>}
             </div>
             <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
           </div>
-          <div className="bg-white/95 text-(--page-text) border border-white/40 rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xs">
+          <div className="bg-(--surface-card) text-(--page-text) border border-(--border-subtle) rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xs">
             {heroShowMilestone ? (
               <>
                 <div className="surface-brand-soft flex size-12 shrink-0 items-center justify-center rounded-full border">
@@ -538,7 +550,7 @@ export default function MyGrowthPage() {
           </div>
         </div>
 
-        <div className="mt-5 rounded-2xl bg-white/95 text-(--page-text) p-4 shadow-xs">
+        <div className="mt-5 rounded-2xl bg-(--surface-card) text-(--page-text) p-4 shadow-xs">
           <SproutGrowthPath currentStep={Math.min(3, getStageStepIndex(me.stage))} />
         </div>
       </div>
@@ -613,7 +625,7 @@ export default function MyGrowthPage() {
         />
       )}
 
-      {/* Pre-service 4-Gate Progress & Online Self-Service（待入职归入成长档案 Tab） */}
+      {/* 职前审核进度与自助服务（待入职后归入成长档案） */}
       {((isPreServiceStage && me.stage !== "待入营") ||
         (!isPreServiceStage && me.stage === "待入职" && tab === "archive")) && (
         <div className="space-y-4">
@@ -637,7 +649,7 @@ export default function MyGrowthPage() {
                 { key: "approved", label: "5. 录用待入职" },
               ].map((g) => {
                 const gates = ["trainer", "director", "hr", "principal", "approved"];
-                const cur = gates.indexOf(me.admissionGate || "trainer");
+                const cur = gates.indexOf(admissionStep || "trainer");
                 const idx = gates.indexOf(g.key);
                 const done = idx < cur || (me.stage === "待入职" && g.key === "approved");
                 const active = idx === cur && me.stage !== "待入职";

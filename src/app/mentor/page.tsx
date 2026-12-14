@@ -3,6 +3,7 @@
 import { MentorDraft } from "@/components/GrowthAssistant";
 import { ObservationFields } from "@/components/ObservationFields";
 import { courses, type Observation, type PracticeQueue } from "@/lib/practice";
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import { GrowthPlan } from "@/components/GrowthPlan";
 
 import React, { useEffect, useState } from "react";
@@ -52,6 +53,7 @@ interface MentorTeacher {
   classRole: string;
   stage: string;
   onboardWeeks: number;
+  onboardDate?: string | null;
   isUngraduated: boolean;
   majorCategory: string;
   hasCivilServicePlan: boolean;
@@ -84,6 +86,15 @@ interface MentorTeacher {
   }>;
 }
 
+function MenteeBadges({ teacher: t }: { teacher: MentorTeacher }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <ProjectBadge project={t.project} size="xs" />
+      {t.onboardDate && <CohortBadge kind="month" name={t.onboardDate.slice(0, 7)} size="xs" />}
+    </span>
+  );
+}
+
 const stageToneOf = (stage: string) =>
   stage === "项目试用期" ? "warm" : stage === "独立阶段" ? "success" : "brand";
 
@@ -99,6 +110,7 @@ function mentorTodoCount(t: MentorTeacher): number {
 export default function MentorWorkbenchPage() {
   const { user, can } = useAuth();
   const [teachers, setTeachers] = useState<MentorTeacher[]>([]);
+  const [projectFilter, setProjectFilter] = useState("");
   const [stageGroup, setStageGroup] = useState<
     "全部" | "待入职" | "岗前培训中" | "项目试用期" | "独立阶段"
   >("全部");
@@ -122,7 +134,7 @@ export default function MentorWorkbenchPage() {
   const [toast, setToast] = useState("");
   const [err, setErr] = useState("");
 
-  // 带教日志 24 小时内本人修订 / 删除（或 unlock_locked_records 特权留痕处理）
+  // 带教日志 24 小时内本人修订 / 删除（或 unlock_locked_records 权限处理）
   const canUnlockLogs = can("unlock_locked_records");
   const isLogEditable = (l: MentorTeacher["mentorshipLogs"][number]) => {
     const within24h =
@@ -176,8 +188,12 @@ export default function MentorWorkbenchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
 
-  const visibleTeachers =
-    stageGroup === "全部" ? teachers : teachers.filter((t) => t.stage === stageGroup);
+  const projects = Array.from(new Set(teachers.map((t) => t.project).filter(Boolean)));
+  const project = projects.length > 1 && projects.includes(projectFilter) ? projectFilter : "";
+  const projectTeachers = project ? teachers.filter((t) => t.project === project) : teachers;
+  const visibleTeachers = stageGroup === "全部"
+    ? projectTeachers
+    : projectTeachers.filter((t) => t.stage === stageGroup);
   const activeTeacher = visibleTeachers.find((t) => t.id === activeId) || visibleTeachers[0];
 
   useEffect(() => {
@@ -187,7 +203,7 @@ export default function MentorWorkbenchPage() {
   }, [activeTeacher?.id]);
 
   const nowMs = Date.now();
-  const probationTeachers = teachers.filter((t) => t.stage === "项目试用期");
+  const probationTeachers = projectTeachers.filter((t) => t.stage === "项目试用期");
   const overdueCount = probationTeachers.filter((t) => {
     const threshold = getMentorOverdueThresholdDays(
       t.onboardWeeks,
@@ -205,7 +221,7 @@ export default function MentorWorkbenchPage() {
       ["草稿", "已退回重评", "延期观察中"].includes(t.probationReview.status)
   ).length;
   // 待办动作 = 未交接 + 待验证目标 + 导师负责的上岗复查任务（按名下在途新师实时汇总）
-  const todoActionCount = teachers.reduce(
+  const todoActionCount = projectTeachers.reduce(
     (sum, t) => sum + mentorTodoCount(t),
     0
   );
@@ -355,26 +371,54 @@ export default function MentorWorkbenchPage() {
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-extrabold tracking-tight flex items-center gap-2">
-          <HeartHandshake className="size-6 text-(--warm-color)" />
-          我的带教工作台（{teachers.length} 人）
-        </h1>
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight flex items-center gap-2">
+            <HeartHandshake className="size-6 text-(--warm-color)" />
+            我的带教工作台（{teachers.length} 人）
+          </h1>
+          <p className="mt-1.5 text-sm text-secondary">选择新师查看成长进度，记录带教或回复打卡。</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {projects.length > 1 && (
+          <div role="group" aria-label="按项目筛选带教新师" className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-pressed={!project}
+              onClick={() => setProjectFilter("")}
+              className="btn-secondary rounded-full px-3 py-1 text-xs font-semibold aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+            >
+              全部
+            </button>
+            {projects.map((p) => (
+              <button
+                key={p}
+                type="button"
+                aria-pressed={project === p}
+                onClick={() => setProjectFilter(project === p ? "" : p)}
+                className="cursor-pointer rounded-full hover:shadow-sm aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+              >
+                <ProjectBadge project={p} size="sm" />
+              </button>
+            ))}
+          </div>
+        )}
         <SegmentedTabs
           ariaLabel="按阶段筛选带教新师"
           size="sm"
           value={stageGroup}
           onChange={setStageGroup}
           options={[
-            { value: "全部", label: "全部", badge: teachers.length },
+            { value: "全部", label: "全部", badge: projectTeachers.length },
             {
               value: "待入职",
               label: "待入职",
-              badge: teachers.filter((t) => t.stage === "待入职").length,
+              badge: projectTeachers.filter((t) => t.stage === "待入职").length,
             },
             {
               value: "岗前培训中",
               label: "岗前培训中",
-              badge: teachers.filter((t) => t.stage === "岗前培训中").length,
+              badge: projectTeachers.filter((t) => t.stage === "岗前培训中").length,
             },
             {
               value: "项目试用期",
@@ -384,7 +428,7 @@ export default function MentorWorkbenchPage() {
             {
               value: "独立阶段",
               label: "已转正归档",
-              badge: teachers.filter((t) => t.stage === "独立阶段").length,
+              badge: projectTeachers.filter((t) => t.stage === "独立阶段").length,
             },
           ]}
         />
@@ -428,7 +472,7 @@ export default function MentorWorkbenchPage() {
             description={
               stageGroup === "全部"
                 ? "名下还没有带教新师，分配后这里会显示他们的成长看板。"
-                : "切换到其他阶段分组，或联系项目主管确认新师分配。"
+                : "试试切换项目或阶段，查看其他新师。"
             }
           />
         </BentoCard>
@@ -463,7 +507,8 @@ export default function MentorWorkbenchPage() {
                       <span className="text-muted text-[10px] font-semibold shrink-0">第{t.onboardWeeks}周</span>
                     )}
                   </div>
-                  <div className="mt-2">
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <MenteeBadges teacher={t} />
                     <StatusBadge label={t.stage} tone={stageToneOf(t.stage)} />
                   </div>
                   <div className="text-secondary mt-1.5 truncate text-[10px]">
@@ -502,7 +547,7 @@ export default function MentorWorkbenchPage() {
                       <div className="min-w-0">
                         <div className="font-bold text-sm truncate">{t.name}</div>
                         <div className="text-muted text-[11px] truncate">
-                          {t.project} · 第{t.onboardWeeks}周
+                          第{t.onboardWeeks}周
                         </div>
                       </div>
                     </div>
@@ -531,6 +576,7 @@ export default function MentorWorkbenchPage() {
                     </div>
                   </div>
 
+                  <div className="mt-2"><MenteeBadges teacher={t} /></div>
                   <div className="grid grid-cols-3 gap-1.5 mt-3 text-center text-[11px]">
                     <div className="surface-subtle rounded-lg border p-2">
                       <div className="text-muted">学员量</div>
@@ -577,6 +623,10 @@ export default function MentorWorkbenchPage() {
 
           {activeTeacher && (
             <div className="space-y-4">
+              <h2 className="flex flex-wrap items-center gap-2 font-bold">
+                {activeTeacher.name}
+                <MenteeBadges teacher={activeTeacher} />
+              </h2>
               {/* 2 Tab 切换：切换徒弟时保留当前 Tab */}
               <SegmentedTabs
                 ariaLabel="带教工作模式切换"
@@ -825,7 +875,7 @@ export default function MentorWorkbenchPage() {
                     <div className="mt-1">
                       <InfoTip
                         content="若连续 2 次“仍需跟进”或评分 < 75 / 骤降 ≥ 10 分，系统会自动提醒主管协同支持，无需导师手动点红。"
-                        label="带教协同口径说明"
+                        label="带教协同说明"
                       />
                     </div>
                   </div>

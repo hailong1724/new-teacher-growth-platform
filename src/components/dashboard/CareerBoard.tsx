@@ -1,4 +1,5 @@
 import { InfoTip, SegmentedTabs, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import Link from "next/link";
 import { useState } from "react";
 import { displayStageLabel } from "@/lib/ui-copy";
@@ -27,16 +28,18 @@ export function CareerBoard({ teachers, today, month }: {
   } : [...report.metrics,...report.quality,...report.stages.flatMap(s=>s.cells)].find(m => m.title === metric);
   const sample = report.metrics[0].rows.length;
   if (!teachers.some(t => t.career)) return null;
-  return <section aria-label="入职批次复盘" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
+  return <section aria-label="入职月份复盘" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div className="flex items-center gap-1"><h2 className="font-bold">入职批次复盘</h2>
-          <InfoTip label="查看入职批次统计说明" content={<>
-            <p>沿用上方入职月份，可按入职时的项目筛选。{report.unassigned > 0 && `其中 ${report.unassigned} 人未记录入职项目，不用现项目代替。`}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="font-bold">入职月份复盘</h2>
+          {month && <CohortBadge kind="month" name={month} size="xs" />}
+          <InfoTip label="查看入职月份统计说明" content={<>
+            <p>按实际入职月份分组，与职前培训批次无关。可按入职时的项目筛选。{report.unassigned > 0 && `其中 ${report.unassigned} 人未记录入职项目，不用现项目代替。`}
               入职已满 {period} 天且能确认在职或离职情况的新师都会计入，包括这段时间内离开的同事。</p>
           </>} /></div>
         <p className="mt-1 text-sm leading-6 text-secondary">按入职月份看看这批新师留下来多少、多久能独立带班；点击表格数字可直接看名单。</p>
-        <p className="mt-1 text-xs leading-5 text-secondary">{month || "全部月份"}入职 {report.total} 人 · 观察中 {report.pending} 人 · 离职日期待核对 {report.unknown} 人</p>
+        <p className="mt-1 text-xs leading-5 text-secondary">共入职 {report.total} 人 · 观察中 {report.pending} 人 · 离职日期待核对 {report.unknown} 人</p>
       </div>
       <div className="flex flex-wrap gap-2 text-xs">
         <SelectField wrapperClassName="max-w-full" aria-label="入职时所属项目" value={project} onChange={e=>{setMetric("");setProject(e.target.value);}}
@@ -63,7 +66,7 @@ export function CareerBoard({ teachers, today, month }: {
       </button>)}
     </div>
     <div className="space-y-3 border-t border-(--border-subtle) pt-4">
-      <div className="flex flex-wrap items-center gap-1"><h3 className="text-sm font-bold">同批次分段对照</h3>
+      <div className="flex flex-wrap items-center gap-1"><h3 className="text-sm font-bold">入职后各阶段对比</h3>
           <InfoTip label="查看分段统计说明" content={<>
             <p>离开只计本段，留存率按段末计算。独立授课、持续带班和稳定授课累计到段末，含后来离开的人。</p>
           </>} /> <span className="ml-2 text-xs font-normal text-muted">共 {sample} 人（点击数字看名单）</span></div>
@@ -119,9 +122,19 @@ export function CareerBoard({ teachers, today, month }: {
       <h3 className="pb-2 font-semibold">{careerLabel(selected.title)} · {selected.rows.length} 人</h3>
       {selected.rows.map(t => {
         const c = t.career!;
-        return <SmoothDisclosure key={t.id} className="py-3" summaryClassName="leading-6" summary={<>{t.name}　{c.hireProject || unknownProject} · {t.onboardDate || "日期缺失"} 入职
-            <span className="ml-2 text-xs text-secondary">现档案 · {t.project} · {displayStageLabel(t.stage, "staff")}</span>
-          </>}>
+        return <SmoothDisclosure key={t.id} className="py-3" summaryClassName="leading-6" summary={
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <strong>{t.name}</strong>
+            {t.onboardDate ? `${t.onboardDate} 入职` : "入职日期待核对"}
+            <span className="inline-flex items-center gap-1 text-xs text-secondary">
+              入职项目 <ProjectBadge project={c.hireProject || "未设项目"} size="xs" />
+            </span>
+            <span className="inline-flex items-center gap-1 text-xs text-secondary">
+              当前项目 <ProjectBadge project={t.project} size="xs" />
+            </span>
+            {displayStageLabel(t.stage, "staff")}
+          </span>
+        }>
           <div className="mt-2 space-y-2 pl-4 text-xs leading-5">
             <p>录用审批 {c.admission || "日期待核对"}　有效转正 {c.regular || "暂无日期"}　离职 {t.churnRecord?.leaveDate || "暂无日期"}</p>
             {c.practice.map((e,i) => <p key={i}>{e.date}　{careerLabel(e.kind)} · {e.project} · {e.role} · {e.course}</p>)}
