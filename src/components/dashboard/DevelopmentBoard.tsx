@@ -56,10 +56,15 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
           <span className="mt-1 block text-2xl font-bold group-aria-pressed:text-indigo-700">{c.rows.length}<span className="ml-1 text-xs font-normal">人</span></span>
         </button>)}
       </div>
-      <p className="px-5 py-3 text-xs leading-5 text-slate-500">
-        {!total ? "当前范围暂无已确认入职的在岗新师。" : !recorded ? "当前课型还没有记录。导师可在带教快录中添加观察，项目可在档案中登记上岗节点。" :
-          "同一人可在多项中出现。待试教仅表示已有建议、未记录独立授课或稳定履职。请核实未观察者是否有本课型任务。"}
-      </p>
+      <div className="px-5 py-3">
+        <details className="text-xs text-slate-500">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+          <p className="mt-1 leading-5">
+            {!total ? "当前范围暂无已确认入职的在岗新师。" : !recorded ? "当前课型还没有记录。导师可在带教快录中添加观察，项目可在档案中登记上岗节点。" :
+              "同一人可在多项中出现。待试教仅表示已有建议、未记录独立授课或稳定履职。请核实未观察者是否有本课型任务。"}
+          </p>
+        </details>
+      </div>
     </section>
     <GrowthBrief key={JSON.stringify([project, month, role, course, evidence])}
       scope={{ kind:"board", project, month, role }} course={course} evidence={evidence}
@@ -82,7 +87,10 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
             <span className="flex-1">{m.title}</span><strong>{m.rows.length} 人</strong>
             <ChevronRight size={14} className="text-slate-400"/>
           </button>)}
-          <p className="text-xs leading-5 text-slate-500">对比同一能力、同一场景下各月最后一次记录。早前月份需协助，最近一次有明确表现才计入。月份可间隔，同人可因不同能力出现在两项中。</p>
+          <details className="text-xs text-slate-500">
+            <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+            <p className="mt-1 leading-5">对比同一能力、同一场景下各月最后一次记录。早前月份需协助，最近一次有明确表现才计入。月份可间隔，同人可因不同能力出现在两项中。</p>
+          </details>
         </div>
       </section>
       <section className="card-surface p-4 sm:p-5">
@@ -92,13 +100,19 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
           <span className="flex-1 font-medium">{t.title}</span><strong>{t.days === null ? "—" : t.days+" 天"}</strong>
           <span className="text-xs text-slate-500">{t.rows.length} 人</span><ChevronRight size={14} className="text-slate-400"/>
         </button>)}
-        <p className="mt-2 text-xs leading-5 text-slate-500">仅计两端日期齐全、顺序有效者。同日为 0 天。
-          {waitDays !== null && <span className="font-semibold text-amber-800">待试教者等待中位数 {waitDays} 天。</span>}</p>
+        <details className="mt-2 text-xs text-slate-500">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+          <p className="mt-1 leading-5">仅计两端日期齐全、顺序有效者。同日为 0 天。
+            {waitDays !== null && <span className="font-semibold text-amber-800">待试教者等待中位数 {waitDays} 天。</span>}</p>
+        </details>
       </section>
     </div>
     <section className="card-surface p-4 sm:p-5">
       <h3 className="font-bold">支持后的变化</h3>
-      <p className="mt-1 text-xs leading-5 text-slate-500">按安排计次，导师反馈与项目复查可重叠。以项目最后一次复查为准，暂无观察机会不计入可判断次数。改善结果仅供复盘，无法单独证明措施的效果。</p>
+      <details className="mt-1 text-xs text-slate-500">
+        <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+        <p className="mt-1 leading-5">按安排计次，导师反馈与项目复查可重叠。以项目最后一次复查为准，暂无观察机会不计入可判断次数。改善结果仅供复盘，无法单独证明措施的效果。</p>
+      </details>
       {measures.length ? <div className="mt-3">
         {measures.map(m => <button key={m.title} {...action(m.title)} className={itemClass}>
           <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5 sm:items-center">

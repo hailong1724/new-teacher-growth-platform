@@ -13,12 +13,14 @@ import {
   Award,
   BarChart3,
   BellRing,
+  BookOpenText,
   Bookmark,
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
   MessageCircleHeart,
   Plus,
+  TrendingUp,
   UserCog,
   UserPlus,
   ArrowRightLeft,
@@ -46,7 +48,12 @@ interface TeacherItem extends DashboardTeacher {
   onboardWeeks: number;
   examEntry: { eligible: boolean; points: number };
   trainingRound: number;
-  cohort?: { pointsThreshold: number; template?: { passMode: string } | null } | null;
+  cohort?: { id?: string; name?: string; pointsThreshold: number; template?: { passMode: string } | null } | null;
+  targetCampus?: string;
+  channel?: string;
+  cohortId?: string | null;
+  updatedAt?: string | null;
+  createdAt?: string | null;
   isUngraduated: boolean;
   majorCategory: string;
   hasCivilServicePlan: boolean;
@@ -317,6 +324,7 @@ export default function DashboardPage() {
   }
 
   const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+  const userIsMentor = userRoles.includes("mentor");
   const userProjects =
     user.projects && user.projects.length > 0
       ? user.projects
@@ -326,6 +334,7 @@ export default function DashboardPage() {
   const dashboardRoles = userRoles.filter(
     (r) => !["sys_admin", "new_teacher", "mentor"].includes(r)
   );
+  const mentorViewEntry = userIsMentor && dashboardRoles.length > 0;
   const effectiveRole: RoleKey =
     activeViewRole && dashboardRoles.includes(activeViewRole)
       ? activeViewRole
@@ -426,9 +435,16 @@ export default function DashboardPage() {
   };
 
   const renderRoleViewSwitcher = () =>
-    dashboardRoles.length > 1 ? (
+    dashboardRoles.length > 1 || mentorViewEntry ? (
       <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 w-fit">
-        <span className="text-[11px] font-semibold text-slate-500 px-2">切换工作台视角：</span>
+        {dashboardRoles.length === 1 && (
+          <span className="text-[11px] font-semibold text-slate-500 px-2">
+            当前工作台视角：{ROLES[dashboardRoles[0]]?.label || dashboardRoles[0]}
+          </span>
+        )}
+        {dashboardRoles.length > 1 && (
+          <span className="text-[11px] font-semibold text-slate-500 px-2">切换工作台视角：</span>
+        )}
         {dashboardRoles.map((r) => (
           <button
             key={r}
@@ -448,6 +464,14 @@ export default function DashboardPage() {
             {ROLES[r]?.label || r}
           </button>
         ))}
+        {mentorViewEntry && (
+          <Link
+            href="/mentor"
+            className="px-3 py-1 rounded-lg text-xs font-semibold bg-white text-teal-800 shadow-xs hover:text-teal-900"
+          >
+            切换到导师带教台 →
+          </Link>
+        )}
       </div>
     ) : null;
 
@@ -815,16 +839,18 @@ export default function DashboardPage() {
         {renderRoleViewSwitcher()}
         {can("view_analytics") ? (
           <ExecutiveBoard teachers={teachers} today={businessDate()} tasks={tasks}
-            projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))} />
+            projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))}
+            compact={effectiveRole === "principal"} />
         ) : renderAdmissionBanner()}
         <h2 className="pt-2 text-lg font-bold">全线跟进与追踪</h2>
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="space-y-4">
             {renderRiskCard("全线重点关注新师")}
-            {renderIncompleteCard(incompleteTeachers, "profile")}
+            {effectiveRole !== "principal" && renderIncompleteCard(incompleteTeachers, "profile")}
           </div>
 
           <div className="space-y-4">
+            {(effectiveRole !== "principal" || savedMetrics.length > 0) && (
             <div className="card-surface p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
@@ -865,6 +891,7 @@ export default function DashboardPage() {
                 </div>
               )}
             </div>
+            )}
 
             {canReview && pendingApproval.length > 0 && (
               <div id="review-queue" className="card-surface scroll-mt-24 p-5 space-y-3">
@@ -911,6 +938,7 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   if (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") {
     const scope = userProjects.length ? userProjects : hasRole(...GLOBAL_SCOPE_ROLES) ? projects : [];
+    const scopedIncomplete = incompleteTeachers.filter(t => scope.includes(t.project));
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
@@ -918,10 +946,31 @@ export default function DashboardPage() {
           approve={can("approve_probation")} manageMentors={can("manage_mentors")}
           today={businessDate()} early={mentorOverdueDays} late={lateDays}
           examCount={pendingFinalDecision.filter(t => scope.includes(t.project)).length} />
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {renderRiskCard("所辖项目重点关注", riskTeachers.filter(t => scope.includes(t.project)))}
-          {renderIncompleteCard(incompleteTeachers.filter(t => scope.includes(t.project)), "mentor")}
-        </div>
+        {scopedIncomplete.length > 0 && (
+          <details className="card-surface p-4">
+            <summary className="cursor-pointer text-sm font-bold text-slate-700 flex items-center gap-1.5">
+              <FileWarning className="w-4 h-4 text-amber-600" />
+              档案待补全提醒
+              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold">
+                {scopedIncomplete.length}
+              </span>
+            </summary>
+            <div className="mt-3 space-y-2 max-h-52 overflow-y-auto">
+              {scopedIncomplete.map((item) => (
+                <Link
+                  key={item.id}
+                  href={`/teachers/${item.id}?tab=mentor`}
+                  className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs hover:bg-amber-100/70 transition-colors"
+                >
+                  <div className="font-bold text-slate-900">
+                    {item.name} · {item.project}
+                  </div>
+                  <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+                </Link>
+              ))}
+            </div>
+          </details>
+        )}
       </PageWrapper>
     );
   }
@@ -930,6 +979,13 @@ export default function DashboardPage() {
   // 3. 导师主管（mentor_supervisor）：导师调度台
   // ------------------------------------------------------------------
   if (effectiveRole === "mentor_supervisor") {
+    const pendingHandoff = teachers.filter(
+      (t) => t.mentorId && t.growthSummary && !t.growthSummary.received
+    );
+    const pendingVerifyGoals = teachers.filter((t) => (t.growthSummary?.pending ?? 0) > 0);
+    const pendingRecheck = teachers.filter(
+      (t) => (t.practiceQueue ?? []).some((p) => p.owner === "项目" || p.due)
+    );
     return (
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
@@ -973,6 +1029,19 @@ export default function DashboardPage() {
             </div>
           </StaggerItem>
         </StaggerGrid>
+
+        <Link
+          href="/mentors"
+          className="block card-surface p-4 hover:border-indigo-300 transition-colors"
+        >
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-700">
+            <strong className="text-slate-900">导师培养执行概览</strong>
+            <span>待确认交接 <b className="text-indigo-700">{pendingHandoff.length}</b> 人</span>
+            <span>待验证练习目标 <b className="text-indigo-700">{pendingVerifyGoals.length}</b> 人</span>
+            <span>待导师复查支持 <b className="text-indigo-700">{pendingRecheck.length}</b> 人</span>
+            <span className="ml-auto text-xs font-semibold text-indigo-600">进入导师管理台 →</span>
+          </div>
+        </Link>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
@@ -1093,6 +1162,25 @@ export default function DashboardPage() {
   // 4. 新师培训主管 / 师训专员：训练营运营台
   // ------------------------------------------------------------------
   if (effectiveRole === "training_lead" || effectiveRole === "training_specialist") {
+    const admissionWaiting = ["待总监审批", "待人力核验", "待校长终审", "待入职"];
+    const cohortRows = cohorts.map((c) => {
+      const members = teachers.filter((t) => (t.cohortId || t.cohort?.id) === c.id);
+      const inCamp = members.filter((t) => t.stage === "职前培训中");
+      const threshold = c.pointsThreshold || pointsThreshold;
+      const reached = inCamp.filter(
+        (t) => t.cohort?.template?.passMode !== "none" && t.examEntry.points >= threshold
+      );
+      const waitingAdmission = members.filter((t) => admissionWaiting.includes(t.stage));
+      const eliminated = members.filter((t) => t.stage === "职前淘汰");
+      return {
+        cohort: c,
+        members: members.length,
+        inCamp: inCamp.length,
+        reached: reached.length,
+        waitingAdmission: waitingAdmission.length,
+        eliminated: eliminated.length,
+      };
+    });
     return (
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
@@ -1101,6 +1189,18 @@ export default function DashboardPage() {
             {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
           </h1>
           <div className="flex flex-wrap gap-2">
+            <Link
+              href="/preservice"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <MessageCircleHeart className="w-4 h-4 text-teal-600" /> 心得与请假审阅
+            </Link>
+            <Link
+              href="/onboarding-camp"
+              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <BookOpenText className="w-4 h-4 text-indigo-600" /> 岗前训练营
+            </Link>
             <Link
               href="/preservice"
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
@@ -1151,6 +1251,48 @@ export default function DashboardPage() {
             <div className="card-surface p-6 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                  <Award className="w-4 h-4 text-indigo-600" />
+                  各期次训练营概况
+                </h2>
+                <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+                  管理期次 →
+                </Link>
+              </div>
+              {cohortRows.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">暂无培训期次</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[560px] text-left text-xs">
+                    <thead className="text-slate-500">
+                      <tr className="border-b border-slate-200">
+                        <th className="py-2.5 pr-3 font-medium">期次</th>
+                        <th className="py-2.5 pr-3 font-medium">关联档案</th>
+                        <th className="py-2.5 pr-3 font-medium">在营人数</th>
+                        <th className="py-2.5 pr-3 font-medium">达线人数</th>
+                        <th className="py-2.5 pr-3 font-medium">待审批/待入职</th>
+                        <th className="py-2.5 font-medium">淘汰人数</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cohortRows.map((row) => (
+                        <tr key={row.cohort.id} className="hover:bg-slate-50/60">
+                          <td className="py-2.5 pr-3 font-bold text-slate-900">{row.cohort.name}</td>
+                          <td className="py-2.5 pr-3">{row.members}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-indigo-700">{row.inCamp}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-emerald-700">{row.reached}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-amber-700">{row.waitingAdmission}</td>
+                          <td className="py-2.5 font-semibold text-rose-600">{row.eliminated}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="card-surface p-6 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-slate-900 flex items-center gap-2">
                   <ClipboardCheck className="w-4 h-4 text-indigo-600" />
                   在营期次进度与未达标预警
                 </h2>
@@ -1181,7 +1323,8 @@ export default function DashboardPage() {
                 <div className="space-y-2.5">
                   {inPreService.map((t) => {
                     const pts = t.examEntry.points;
-                    const below = pts < (t.cohort?.pointsThreshold ?? pointsThreshold);
+                    const noThreshold = t.cohort?.template?.passMode === "none";
+                    const below = !noThreshold && pts < (t.cohort?.pointsThreshold ?? pointsThreshold);
                     return (
                       <div
                         key={t.id}
@@ -1192,13 +1335,19 @@ export default function DashboardPage() {
                         }`}
                       >
                         <div className="flex items-center gap-3">
+                          {noThreshold ? (
+                            <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800">
+                              免门槛直通
+                            </span>
+                          ) : (
                           <ScoreRing
                             value={pts}
-                            max={55}
+                            max={Math.max(55, t.cohort?.pointsThreshold ?? pointsThreshold, pts)}
                             size={42}
                             strokeWidth={4}
                             color={below ? "#f43f5e" : "#10b981"}
                           />
+                          )}
                           <div>
                             <div className="font-bold text-slate-900 text-sm">{t.name}</div>
                             <div className="text-slate-600 mt-0.5">
@@ -1326,19 +1475,27 @@ export default function DashboardPage() {
               <div className="space-y-2.5">
                 {inPreService.map((t) => {
                   const pts = t.examEntry.points;
+                  const noThreshold = t.cohort?.template?.passMode === "none";
+                  const reached = noThreshold || pts >= (t.cohort?.pointsThreshold ?? pointsThreshold);
                   return (
                     <div
                       key={t.id}
                       className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex items-center gap-3">
-                        <ScoreRing
-                          value={pts}
-                          max={55}
-                          size={44}
-                          strokeWidth={4}
-                          color={pts >= (t.cohort?.pointsThreshold ?? pointsThreshold) ? "#10b981" : "#f43f5e"}
-                        />
+                        {noThreshold ? (
+                          <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800">
+                            免门槛直通
+                          </span>
+                        ) : (
+                          <ScoreRing
+                            value={pts}
+                            max={Math.max(55, t.cohort?.pointsThreshold ?? pointsThreshold, pts)}
+                            size={44}
+                            strokeWidth={4}
+                            color={reached ? "#10b981" : "#f43f5e"}
+                          />
+                        )}
                         <div>
                           <div className="font-bold text-slate-900 text-sm">{t.name}</div>
                           <div className="text-slate-500 mt-0.5">
@@ -1410,6 +1567,35 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 6. 人力招聘主管 / 专员：招录、Gate 3 核验与入离职台
   // ------------------------------------------------------------------
+  const onboardedStages = ["岗前培训中", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"];
+  const channelFunnel = (() => {
+    const map = new Map<string, {
+      channel: string;
+      total: number;
+      advanced: number;
+      onboarded: number;
+      currentActive: number;
+    }>();
+    for (const t of teachers) {
+      const key = t.channel?.trim() || "渠道待补";
+      const row = map.get(key) ?? { channel: key, total: 0, advanced: 0, onboarded: 0, currentActive: 0 };
+      row.total += 1;
+      const advancedStages = ["待总监审批", "待人力核验", "待校长终审", "待入职", ...onboardedStages];
+      if (advancedStages.includes(t.stage)) row.advanced += 1;
+      if (onboardedStages.includes(t.stage)) row.onboarded += 1;
+      if (["项目试用期", "独立阶段"].includes(t.stage)) row.currentActive += 1;
+      map.set(key, row);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total || a.channel.localeCompare(b.channel));
+  })();
+  const daysSince = (t: TeacherItem) => {
+    const ref = (t.updatedAt || t.createdAt || "").slice(0, 10);
+    if (!ref) return null;
+    const days = Math.round(
+      (Date.parse(businessDate()) - Date.parse(ref)) / 86400000
+    );
+    return Number.isFinite(days) ? days : null;
+  };
   return (
     <PageWrapper className="space-y-6">
       {renderRoleViewSwitcher()}
@@ -1479,6 +1665,50 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
           <div className="card-surface p-6 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold text-slate-900 flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-indigo-600" />
+                视图 B：招聘渠道转化漏斗
+              </h2>
+              <span className="text-[11px] text-slate-500">
+                基于当前可见档案的前端统计，渠道缺失记为「渠道待补」
+              </span>
+            </div>
+            {channelFunnel.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">暂无可统计的档案数据</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="text-slate-500">
+                    <tr className="border-b border-slate-200">
+                      <th className="py-2.5 pr-3 font-medium">招聘渠道</th>
+                      <th className="py-2.5 pr-3 font-medium">建档人数</th>
+                      <th className="py-2.5 pr-3 font-medium">在营/录用推进</th>
+                      <th className="py-2.5 pr-3 font-medium">已入职</th>
+                      <th className="py-2.5 pr-3 font-medium">当前在职/转正独立</th>
+                      <th className="py-2.5 font-medium">已入职转化率</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {channelFunnel.map((row) => (
+                      <tr key={row.channel} className="hover:bg-slate-50/60">
+                        <td className="py-2.5 pr-3 font-bold text-slate-900">{row.channel}</td>
+                        <td className="py-2.5 pr-3">{row.total}</td>
+                        <td className="py-2.5 pr-3">{row.advanced}</td>
+                        <td className="py-2.5 pr-3">{row.onboarded}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-indigo-700">{row.currentActive}</td>
+                        <td className="py-2.5 font-semibold text-emerald-700">
+                          {row.total ? Math.round((row.onboarded / row.total) * 100) : 0}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card-surface p-6 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-bold text-slate-900 flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-teal-600" />
@@ -1498,7 +1728,14 @@ export default function DashboardPage() {
                     className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80 flex items-center justify-between gap-3 text-xs"
                   >
                     <div>
-                      <div className="text-sm font-bold text-slate-900">{t.name}</div>
+                      <div className="text-sm font-bold text-slate-900">
+                        {t.name}
+                        {daysSince(t) != null && (
+                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                            等待 {daysSince(t)} 天
+                          </span>
+                        )}
+                      </div>
                       <div className="text-slate-600 mt-0.5">
                         {t.project} · {t.classRole} · 终试通过
                       </div>

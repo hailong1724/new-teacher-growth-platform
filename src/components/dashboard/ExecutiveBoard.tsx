@@ -66,8 +66,8 @@ function Curve({ values, comparison, index, choose }: {
   );
 }
 
-export function ExecutiveBoard({ teachers, today, tasks, projects }: {
-  teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[];
+export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
+  teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
 }) {
   const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], "");
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
@@ -183,7 +183,16 @@ export function ExecutiveBoard({ teachers, today, tasks, projects }: {
           <Link className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-indigo-700" href="/admissions">进入录用工作台 <ArrowUpRight size={14}/></Link>
         </aside>
       </div>
-      <CareerBoard teachers={teachers} today={today} month={month}/>
+      {compact ? (
+        <details className="card-surface p-4">
+          <summary className="cursor-pointer text-sm font-bold text-slate-700">展开入职批次与分段复盘</summary>
+          <div className="mt-4">
+            <CareerBoard teachers={teachers} today={today} month={month}/>
+          </div>
+        </details>
+      ) : (
+        <CareerBoard teachers={teachers} today={today} month={month}/>
+      )}
       <section className="card-surface min-w-0 p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold">各项目对比</h2>
@@ -213,7 +222,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects }: {
             })}</tbody>
           </table>
         </div>
-        <p className="mt-3 text-xs leading-5 text-slate-500">括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
+        <details className="mt-3 text-xs text-slate-500">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+          <p className="mt-1 leading-5">括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
+        </details>
       </section>
     </div>
   );

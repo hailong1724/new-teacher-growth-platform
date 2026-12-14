@@ -318,6 +318,27 @@ const GROUP_ORDER: Array<{ key: DimensionCatalogItem["group"]; label: string }> 
 export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
+  type ViewKey = "overview" | "research" | "explore";
+  const VIEW_TABS: Array<{ key: ViewKey; label: string; hint: string }> = [
+    { key: "overview", label: "经营与留存", hint: "留存矩阵、经营图表与离职分析" },
+    { key: "research", label: "归因研究实验室", hint: "入职背景对照与自定义研究" },
+    { key: "explore", label: "自由透视与 GPI 深挖", hint: "24 维交叉分析、追踪指标与 GPI 对比" },
+  ];
+  const [view, setView] = useState<ViewKey>(() => {
+    if (typeof window === "undefined") return "overview";
+    const param = new URLSearchParams(window.location.search).get("view");
+    return param === "research" || param === "explore" || param === "overview" ? param : "overview";
+  });
+  const selectView = (next: ViewKey) => {
+    setView(next);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("view", next);
+      window.history.replaceState({ ...window.history.state }, "", url);
+    } catch {
+      // 忽略地址栏同步失败，不影响视图切换
+    }
+  };
   const currentRequest = useRef(0);
   const [loadError, setLoadError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -514,9 +535,10 @@ export default function AnalyticsPage() {
   const handleSwitchPivot = (nextDim1: string, nextDim2 = "") => {
     setDim1(nextDim1);
     setDim2(nextDim2 === nextDim1 ? "" : nextDim2);
+    if (view !== "explore") selectView("explore");
     const el = document.getElementById("pivot-explorer-section");
     if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      window.setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
     }
   };
 
@@ -737,8 +759,32 @@ export default function AnalyticsPage() {
             tracking: "order-2",
             gpi: "order-3",
             execRows: "order-4",
-            history: "order-5",
-          };
+          history: "order-5",
+        };
+
+  const renderViewTabs = () => (
+    <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/70 w-fit">
+      {VIEW_TABS.map((t) => {
+        const active = view === t.key;
+        return (
+          <button
+            key={t.key}
+            type="button"
+            aria-pressed={active}
+            title={t.hint}
+            onClick={() => selectView(t.key)}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              active
+                ? "bg-white text-indigo-950 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <PageWrapper className="space-y-6">
@@ -759,7 +805,6 @@ export default function AnalyticsPage() {
         )}
       </div>
 
-      <ResearchCenter key={user?.id}/>
       {/* 全局筛选器（时间 / 期次 / 项目） */}
       <div className="card-surface p-4 flex flex-wrap items-end gap-3 text-xs">
         <div>
@@ -832,6 +877,10 @@ export default function AnalyticsPage() {
         日期按入职日筛选，未入职按建档日。选择培训期次后仅统计当前关联该期的档案和离职记录。
         导师负载显示项目当前情况，不随日期和期次变化。
       </p>
+
+      {renderViewTabs()}
+
+      {view === "overview" && <>
 
       {/* 项目主管分级隔离：所辖项目 vs 全事业线均值基准 */}
       {data.filters?.isProjectScoped && data.orgBenchmarks && (
@@ -1081,9 +1130,23 @@ export default function AnalyticsPage() {
           </div>
         </div>
       </div>
+      </>}
 
-      <CohortComparisonPanel data={data.comparison}/>
+      {view === "research" && (
+        <div className="rounded-2xl p-5 bg-teal-50/70 border border-teal-200 text-xs leading-6 text-teal-900">
+          <strong className="text-sm">归因研究实验室</strong>
+          <p className="mt-1">
+            当前支持使用配置化对比和入职背景对照。建议真实闭环样本积累满 50+ 人后再做跨批次推断，
+            小样本结果仅供参考，不能用于个人预测或因果结论。
+          </p>
+        </div>
+      )}
 
+      {view === "research" && <CohortComparisonPanel data={data.comparison}/>}
+
+      {view === "research" && <ResearchCenter key={user?.id}/>}
+
+      {view === "explore" && <>
       {/* 按角色重排核心分析区块 */}
       <div className="flex flex-col gap-6">
       {/* ① 自由组合分析 */}
@@ -1933,7 +1996,11 @@ export default function AnalyticsPage() {
           </div>
         ))}
       </div>
+      </div>
+      </>}
 
+      {view === "overview" && <>
+      <div className="flex flex-col gap-6">
       {/* Executive Row 1 + Row 2 */}
       <div className={`space-y-6 ${roleOrder.execRows}`}>
       {/* Executive Row 1: Funnel + Quarter Trend */}
@@ -2225,6 +2292,7 @@ export default function AnalyticsPage() {
         </div>
       </div>
       </div>
+      </>}
 
       {/* 固化追踪指标弹窗 */}
       <ModalPortal open={Boolean(saveModal)} onClose={() => setSaveModal(null)} maxWidth="max-w-lg">

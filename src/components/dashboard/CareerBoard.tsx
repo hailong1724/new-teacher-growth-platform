@@ -36,8 +36,11 @@ export function CareerBoard({ teachers, today, month }: {
         </div>
       </div>
     </div>
-    <p className="text-xs leading-5 text-slate-600">沿用上方入职月份，单独按入职项目筛选。{report.unassigned > 0 && `其中 ${report.unassigned} 人缺入职项目快照，未按现项目推算。`}
-      只统计入职后已走满 {period} 天观察期且去向可核对的人，包含期内离职者。</p>
+    <details className="text-xs text-slate-500">
+      <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+      <p className="mt-1 leading-5">沿用上方入职月份，单独按入职项目筛选。{report.unassigned > 0 && `其中 ${report.unassigned} 人缺入职项目快照，未按现项目推算。`}
+        只统计入职后已走满 {period} 天观察期且去向可核对的人，包含期内离职者。</p>
+    </details>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       {report.metrics.map((m,i) => <button key={m.title} aria-expanded={metric === m.title}
         className="rounded-xl border border-transparent bg-slate-50 px-3 py-3 text-left hover:border-teal-300 aria-expanded:border-teal-500 aria-expanded:bg-teal-50"
@@ -47,12 +50,18 @@ export function CareerBoard({ teachers, today, month }: {
           {!!i && sample > 0 && <span className="ml-1 text-xs font-normal text-slate-600">/ {sample} 人</span>}</strong>
       </button>)}
     </div>
-    <p className="text-xs leading-5 text-slate-500">按人计数，节点可重叠。稳定履职取任一课型的项目确认，未记录不代表未胜任。
-      点击人数查看名单和完整历程。</p>
+    <details className="text-xs text-slate-500">
+      <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+      <p className="mt-1 leading-5">按人计数，节点可重叠。稳定履职取任一课型的项目确认，未记录不代表未胜任。
+        点击人数查看名单和完整历程。</p>
+    </details>
     <div className="space-y-3 border-t border-slate-100 pt-4">
       <h3 className="text-sm font-bold">同批次分段对照 <span className="ml-2 text-xs font-normal text-slate-500">固定样本 {sample} 人</span></h3>
       {!sample ? <p className="text-sm text-slate-500">暂无可核实的完整样本，可切换更短的观察期。</p> : <>
-        <p className="text-xs leading-5 text-slate-600">离开只计本段，留存率按段末计算。独立授课、持续带班和稳定履职累计到段末，含后来离开的人。</p>
+        <details className="text-xs text-slate-500">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">查看统计口径说明</summary>
+          <p className="mt-1 leading-5">离开只计本段，留存率按段末计算。独立授课、持续带班和稳定履职累计到段末，含后来离开的人。</p>
+        </details>
         <table className="w-full text-center text-xs tabular-nums">
           <thead className="text-slate-600"><tr>
             {["天数","留存率","离开","独立课","带班","稳定"].map(h=>

@@ -60,7 +60,7 @@ export function ResearchCenter(){
     return <label className="min-w-0">{label}<input type="number" min={key==="threshold"?0:key==="months" && sustained?2:key==="days" && early?15:1} max={max} step={key==="threshold"?"any":1}
       aria-label={label} value={Number.isNaN(c[key])?"":c[key]} onChange={e=>change({[key]:e.target.valueAsNumber})} className={input}/></label>;
   }
-  return <details className="card-surface min-w-0 p-4 sm:p-5" id="research">
+  return <details open className="card-surface min-w-0 p-4 sm:p-5" id="research">
     <summary className="cursor-pointer text-sm font-bold text-teal-900">
       <FlaskConical className="mx-2 inline" size={18}/>研究中心
       <span className="ml-3 inline-block text-xs font-normal text-slate-500">自定义目标、观察期与对照组 · 我的研究 {catalog.plans.length}</span>
@@ -91,13 +91,19 @@ export function ResearchCenter(){
             {field("观察场景","setting",researchScenes(c.item).map(v=>[v,v]))}
           </>}
         </div>
-        {(early || sustained) && <p className="mt-3 leading-5">仅取入职项目、岗位与所选课型、观察项、场景相符的真实督课或带教观察。缺记录或末次待观察单列。
-          {early && "按入职第 1–14 天内已录入的最后一次观察分组。第 15 天起统计离开或转正结果，月度研究从分组和所选起点均结束后的次月开始。"}
-        </p>}
-        <p className="mt-3 leading-5 text-slate-600">{sustained?
-          "至少连续 2 个完整月，每月末次观察均为独立完成或稳定复现才计入。仅统计观察期内留任者。":measure?
-          "按人汇总连续完整月份的"+measure.hit+" ÷ "+measure.total+"。只统计有完整原始数据且机会足够的留任者。门槛仅供本次研究。":
-          c.goal==="exit"?"入职当天算第 1 天，走满所选天数后纳入，含主动离开及淘汰。":"按已锁定且同意转正的审批记录统计，保留后来离开者。反映审批时评价。"}</p>
+        {(early || sustained) && <details className="mt-3 text-slate-600">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline text-xs">口径与样本说明</summary>
+          <p className="mt-1 leading-5">仅取入职项目、岗位与所选课型、观察项、场景相符的真实督课或带教观察。缺记录或末次待观察单列。
+            {early && "按入职第 1–14 天内已录入的最后一次观察分组。第 15 天起统计离开或转正结果，月度研究从分组和所选起点均结束后的次月开始。"}
+          </p>
+        </details>}
+        <details className="mt-3 text-slate-600">
+          <summary className="cursor-pointer font-semibold text-teal-800 hover:underline text-xs">口径与样本说明</summary>
+          <p className="mt-1 leading-5">{sustained?
+            "至少连续 2 个完整月，每月末次观察均为独立完成或稳定复现才计入。仅统计观察期内留任者。":measure?
+            "按人汇总连续完整月份的"+measure.hit+" ÷ "+measure.total+"。只统计有完整原始数据且机会足够的留任者。门槛仅供本次研究。":
+            c.goal==="exit"?"入职当天算第 1 天，走满所选天数后纳入，含主动离开及淘汰。":"按已锁定且同意转正的审批记录统计，保留后来离开者。反映审批时评价。"}</p>
+        </details>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
         {field("入职项目","project",[["","全部项目"],...catalog.projects.map(v=>[v,v])])}
@@ -127,7 +133,10 @@ export function ResearchCenter(){
         <span>本组 {g.hits}/{g.people} · <b className="text-teal-800">{g.rate}%</b></span>
         <span>{c.control} {g.otherHits}/{g.other} · {g.baseline}%</span>
       </div>):<p className="rounded-xl bg-slate-50 p-3">当前没有满足人数要求的分组，请查看排除原因或扩大观察范围。</p>}
-      <p className="text-xs leading-5 text-slate-500">本组及其余有效人员各至少 {result.limit} 人才展示。差值按原始人数计算。仅描述当前样本，未经跨批次验证，不能推断因果或个人表现。</p>
+      <details className="text-xs text-slate-500">
+        <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">口径与样本说明</summary>
+        <p className="mt-1 leading-5">本组及其余有效人员各至少 {result.limit} 人才展示。差值按原始人数计算。仅描述当前样本，未经跨批次验证，不能推断因果或个人表现。</p>
+      </details>
     </div>}
   </details>;
 }

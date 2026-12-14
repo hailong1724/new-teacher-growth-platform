@@ -106,6 +106,8 @@ export default function MentorManagementPage() {
   const [selectedMentorMap, setSelectedMentorMap] = useState<Record<string, string>>({});
   const [borrowReasonMap, setBorrowReasonMap] = useState<Record<string, string>>({});
   const [alertNoteMap, setAlertNoteMap] = useState<Record<string, string>>({});
+  const [campusFilter, setCampusFilter] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -392,6 +394,19 @@ export default function MentorManagementPage() {
   };
 
   const totalOverdue = mentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
+  const remainingSlots = mentors.reduce(
+    (sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount),
+    0
+  );
+  const poolCampuses = Array.from(
+    new Set(mentors.map((m) => m.campus?.trim() || "").filter(Boolean))
+  ).sort();
+  const poolProjects = Array.from(new Set(mentors.map((m) => m.project))).sort();
+  const filteredMentors = mentors.filter(
+    (m) =>
+      (!campusFilter || (m.campus?.trim() || "") === campusFilter) &&
+      (!projectFilter || m.project === projectFilter)
+  );
 
   return (
     <PageWrapper className="space-y-6">
@@ -455,6 +470,23 @@ export default function MentorManagementPage() {
       {tab === "unassigned" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 card-surface p-6 space-y-4">
+            <div
+              className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                unassigned.length > remainingSlots
+                  ? "bg-rose-50 border-rose-200 text-rose-900"
+                  : "bg-teal-50/70 border-teal-200 text-teal-900"
+              }`}
+            >
+              <span>
+                当前待配对新师 <strong>{unassigned.length}</strong> 人 · 导师池剩余空位{" "}
+                <strong>{remainingSlots}</strong> 席
+              </span>
+              {unassigned.length > remainingSlots && (
+                <span className="font-bold">
+                  ⚠ 待配对人数已超过剩余空位，建议跨项目借调导师或扩充导师池容量
+                </span>
+              )}
+            </div>
             <h2 className="font-bold text-slate-900 text-sm">终试通过 · 待分配导师名单</h2>
             {unassigned.length === 0 ? (
               <div className="py-10 text-center text-sm text-slate-400">
@@ -592,13 +624,57 @@ export default function MentorManagementPage() {
       {/* Tab 2: Mentor Pool & Two-Stage Overdue Alerts */}
       {tab === "pool" && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-slate-100/80 border border-slate-200 text-xs">
+            <span className="font-semibold text-slate-600">导师库筛选：</span>
+            <select
+              aria-label="按校区筛选导师"
+              value={campusFilter}
+              onChange={(e) => setCampusFilter(e.target.value)}
+              className="input-refined px-3 py-1.5 text-xs font-medium"
+            >
+              <option value="">全部校区</option>
+              {poolCampuses.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="按项目筛选导师"
+              value={projectFilter}
+              onChange={(e) => setProjectFilter(e.target.value)}
+              className="input-refined px-3 py-1.5 text-xs font-medium"
+            >
+              <option value="">全部项目</option>
+              {poolProjects.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+            <span className="text-slate-500">
+              符合条件 {filteredMentors.length} / {mentors.length} 位导师
+            </span>
+            {(campusFilter || projectFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCampusFilter("");
+                  setProjectFilter("");
+                }}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-600 font-semibold cursor-pointer"
+              >
+                重置
+              </button>
+            )}
+          </div>
           <div className="p-3 rounded-xl bg-slate-100/80 border border-slate-200 text-xs text-slate-700">
             <strong>两段式带教督办规则：</strong>
             入职前 4 周（第 0-4 周）超 <strong>{mentorOverdueDays}</strong> 天未交记录触发超期提醒；
             第 5 周起至转正阶段超 <strong>{mentorOverdueDaysLate}</strong> 天未交记录触发超期提醒。
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {mentors.map((m) => {
+            {filteredMentors.map((m) => {
               const full = m.activeCount >= m.maxCapacity;
               return (
                 <div key={m.id} className="card-surface p-5 space-y-4">
@@ -766,8 +842,13 @@ export default function MentorManagementPage() {
                   </div>
                 </div>
               );
-            })}
-          </div>
+              })}
+              {!filteredMentors.length && (
+                <div className="md:col-span-2 card-surface p-10 text-center text-sm text-slate-400">
+                  当前校区/项目条件下暂无导师，请调整筛选条件
+                </div>
+              )}
+            </div>
         </div>
       )}
 

@@ -28,6 +28,10 @@ export interface DashboardTeacher {
   }>;
   teachingMetrics: Array<{ trialConversionRate: number|null; teachingComplaints: number|null; serviceComplaints: number|null; period: string }>;
   churnRecord: { leaveDate: string } | null;
+  targetCampus?: string;
+  channel?: string;
+  cohortId?: string | null;
+  cohort?: { id?: string; name?: string; pointsThreshold: number; template?: { passMode: string } | null } | null;
 }
 
 export function outcome(rows: DashboardTeacher[], today: string) {
@@ -83,6 +87,26 @@ export const queueLabels = {
   handoff: "待交接", verify: "待验证", due: "到期目标", waiting: "待他人处理",
 };
 export type QueueKey = keyof typeof queueLabels;
+
+// 首屏 6 个高频大组：把 16 个细粒度 QueueKey 收敛为大组胶囊，降低视觉拥挤度。
+export const PRIMARY_QUEUE_GROUPS: Array<{
+  key: string;
+  label: string;
+  members: QueueKey[];
+}> = [
+  { key: "all", label: "全部在途", members: ["all"] },
+  { key: "mine", label: "待我处理", members: ["mine"] },
+  { key: "support_group", label: "上岗与支持", members: ["assist", "opportunity", "visit", "support", "recheck"] },
+  { key: "mentoring_group", label: "带教与目标", members: ["unassigned", "overdue", "handoff", "verify", "due"] },
+  { key: "approval_group", label: "审批与转入", members: ["approval", "transfer"] },
+  { key: "departed", label: "离职遗留", members: ["departed"] },
+];
+
+export function matchesQueueFilter(keys: Set<QueueKey>, filter: string): boolean {
+  const group = PRIMARY_QUEUE_GROUPS.find(g => g.key === filter);
+  if (group) return group.members.some(member => keys.has(member));
+  return keys.has(filter as QueueKey);
+}
 
 export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) {
   const { projects, role, approve, manageMentors, today, early, late } = options;
