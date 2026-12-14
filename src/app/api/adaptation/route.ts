@@ -63,8 +63,17 @@ export async function POST(req:NextRequest) {
         const open=await tx.teacherSupportTicket.findFirst({where:{
           teacherId,category,isAnonymous,hideFromMentor:true,status:{not:"已解决"},
         }});
-        if (open) ticketId=open.id;
-        else if (previous) {
+        if (open) {
+          if (note) {
+            const changed=await tx.teacherSupportTicket.updateMany({
+              where:{id:open.id,teacherId,status:{not:"已解决"},updatedAt:open.updatedAt},
+              data:{content:open.content+reopenTicketAppend(today,note)},
+            });
+            if (!changed.count) return stale();
+            notify=true;
+          }
+          ticketId=open.id;
+        } else if (previous) {
           const changed=await tx.teacherSupportTicket.updateMany({
             where:{id:previous.id,teacherId,status:"已解决",updatedAt:previous.updatedAt},
             data:{status:"待跟进",resolvedAt:null,hideFromMentor:true,

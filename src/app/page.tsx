@@ -3,7 +3,7 @@
 import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
 import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
 import type { DashboardTeacher } from "@/lib/workbench";
-import { businessDate } from "@/lib/retention";
+import { businessDate, hasStarted } from "@/lib/retention";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -63,6 +63,7 @@ interface TeacherItem extends DashboardTeacher {
   assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
   preService?: { totalPoints: number; subjectTestScore: number | null } | null;
   finalExams?: Array<{ id: string; judgeName: string; round: number }>;
+  admissionApprovals?: Array<{ gate: string; decision: string; createdAt: string }>;
   probationReview: { status: string; weightedTotal: number; mentorRecommend: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
 }
@@ -1567,7 +1568,7 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   // 6. 人力招聘主管 / 专员：招录、Gate 3 核验与入离职台
   // ------------------------------------------------------------------
-  const onboardedStages = ["岗前培训中", "项目试用期", "独立阶段", "短期离职", "常规离职", "试用期淘汰"];
+  const todayStr = businessDate();
   const channelFunnel = (() => {
     const map = new Map<string, {
       channel: string;
@@ -1576,25 +1577,27 @@ export default function DashboardPage() {
       onboarded: number;
       currentActive: number;
     }>();
+    const pipelineStages = ["职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "待入职", "岗前培训中"];
     for (const t of teachers) {
       const key = t.channel?.trim() || "渠道待补";
       const row = map.get(key) ?? { channel: key, total: 0, advanced: 0, onboarded: 0, currentActive: 0 };
+      const started = hasStarted(t, todayStr);
       row.total += 1;
-      const advancedStages = ["待总监审批", "待人力核验", "待校长终审", "待入职", ...onboardedStages];
-      if (advancedStages.includes(t.stage)) row.advanced += 1;
-      if (onboardedStages.includes(t.stage)) row.onboarded += 1;
-      if (["项目试用期", "独立阶段"].includes(t.stage)) row.currentActive += 1;
+      if (started || pipelineStages.includes(t.stage)) row.advanced += 1;
+      if (started) row.onboarded += 1;
+      if (started && ["项目试用期", "独立阶段"].includes(t.stage)) row.currentActive += 1;
       map.set(key, row);
     }
     return [...map.values()].sort((a, b) => b.total - a.total || a.channel.localeCompare(b.channel));
   })();
   const daysSince = (t: TeacherItem) => {
-    const ref = (t.updatedAt || t.createdAt || "").slice(0, 10);
-    if (!ref) return null;
-    const days = Math.round(
-      (Date.parse(businessDate()) - Date.parse(ref)) / 86400000
-    );
-    return Number.isFinite(days) ? days : null;
+    const approvals = (t.admissionApprovals || []).filter((a) => a.decision === "通过");
+    const gate4 = [...approvals].reverse().find((a) => a.gate === "principal");
+    const lastApproved = gate4 || approvals[approvals.length - 1];
+    if (!lastApproved?.createdAt) return null;
+    const ref = businessDate(new Date(lastApproved.createdAt));
+    const days = Math.round((Date.parse(todayStr) - Date.parse(ref)) / 86400000);
+    return Number.isFinite(days) && days >= 0 ? days : null;
   };
   return (
     <PageWrapper className="space-y-6">

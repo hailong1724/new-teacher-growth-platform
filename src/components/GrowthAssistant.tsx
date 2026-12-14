@@ -84,9 +84,13 @@ export function MentorDraft({ teacherId, course, apply }: {
   // SSR 安全：仅在浏览器挂载后做特性检测
   useEffect(() => { setSpeechSupported(Boolean(getSpeechRecognition())); }, []);
   useEffect(() => () => { recognitionRef.current?.abort?.(); }, []);
+  const stopSpeech = useCallback(() => {
+    recognitionRef.current?.stop();
+    setListening(false);
+  }, []);
   function toggleSpeech() {
     if (listening) {
-      recognitionRef.current?.stop();
+      stopSpeech();
       return;
     }
     const Ctor = getSpeechRecognition();
@@ -125,11 +129,11 @@ export function MentorDraft({ teacherId, course, apply }: {
   }
   const draft = result?.draft;
   const o = draft?.observation;
-  return <details className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs leading-5">
+  return <details onToggle={e => { if (!e.currentTarget.open) stopSpeech(); }} className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs leading-5">
     <summary className="cursor-pointer font-semibold text-indigo-800">
       <Sparkles className="mr-1 inline" size={14}/>AI 整理课堂口述 · 选填
     </summary>
-    <label className="mt-2 block text-slate-600">仅发送下方文字用于整理草稿，请勿包含学生或家长个人信息。
+    <label className="mt-2 block text-slate-600">仅发送下方文字用于整理草稿；若使用浏览器语音口述，音频将由浏览器语音识别服务处理，请勿包含学生或家长个人信息。
       <textarea className="input-refined mt-2 block w-full p-2 text-sm" rows={3} maxLength={1200}
         aria-label="课堂口述" placeholder="例如，今天共同授课，分组时我提醒她先示范再请学生复述，随后各组都开始活动了。"
         value={note} onChange={e => { clear(); setNote(e.target.value); }}/>

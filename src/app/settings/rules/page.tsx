@@ -74,11 +74,11 @@ export default function SettingsRulesPage() {
   const [resourceErr, setResourceErr] = useState("");
   const [savingResources, setSavingResources] = useState(false);
 
-  const loadConfig = useCallback(() => {
+  const loadConfig = useCallback((scope: "all" | "config" | "resources" | "logs" = "all") => {
     fetch("/api/config")
       .then((r) => r.json())
       .then((d) => {
-        if (d.config) {
+        if ((scope === "all" || scope === "config") && d.config) {
           setConfig({
             mentorWeight: d.config.mentorWeight ?? 60,
             businessWeight: d.config.businessWeight ?? 20,
@@ -109,8 +109,10 @@ export default function SettingsRulesPage() {
                 : Object.keys(WEBHOOK_EVENT_LABELS),
           });
         }
-        const list = d.config?.teachingResources ?? d.teachingResources;
-        if (Array.isArray(list)) setResources(list);
+        if (scope === "all" || scope === "resources") {
+          const list = d.config?.teachingResources ?? d.teachingResources;
+          if (Array.isArray(list)) setResources(list);
+        }
         setAuditLogs(d.auditLogs || []);
         setWebhookLogs(d.webhookLogs || []);
       });
@@ -208,7 +210,7 @@ export default function SettingsRulesPage() {
     const data = await res.json();
     if (res.ok) {
       setCfgMsg("配置与 Webhook 规则已更新并全站生效");
-      loadConfig();
+      loadConfig("config");
     } else {
       setCfgErr(data.error || "保存失败");
     }
@@ -242,7 +244,7 @@ export default function SettingsRulesPage() {
       } else {
         setTestWebhookMsg(`✗ 推送未成功：${data.errorMessage || data.status}`);
       }
-      loadConfig();
+      loadConfig("logs");
     } finally {
       setTestingWebhook(false);
     }
@@ -318,7 +320,7 @@ export default function SettingsRulesPage() {
         const list = data.config?.teachingResources ?? data.teachingResources;
         if (Array.isArray(list)) setResources(list);
         setResourceMsg("教学资源链接已保存，新师端「教学资源快捷入口」实时生效");
-        loadConfig();
+        loadConfig("logs");
       } else {
         setResourceErr(data.error || "保存失败");
       }

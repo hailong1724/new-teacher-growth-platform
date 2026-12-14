@@ -23,9 +23,10 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
   const [showDetailKeys, setShowDetailKeys] = useState(false);
   const [search, setSearch] = useState("");
   const rows = buildQueue(teachers, options).filter(r => !project || r.project === project);
-  const pool = teachers.filter(t => options.projects.includes(t.project) && (!project || project === t.project));
-  const campuses = Array.from(new Set(pool.map(t => t.targetCampus?.trim() || "").filter(Boolean))).sort();
+  const projectPool = teachers.filter(t => options.projects.includes(t.project) && (!project || project === t.project));
+  const campuses = Array.from(new Set(projectPool.map(t => t.targetCampus?.trim() || "").filter(Boolean))).sort();
   const [campus, setCampus] = useBoardFilter("campus", ["", ...campuses], "");
+  const pool = projectPool.filter(t => !campus || (t.targetCampus?.trim() || "") === campus);
   const avg = meanConversion(pool);
   const q = search.trim().toLowerCase();
   const matches = rows.filter(({ teacher: t }) => (!q || [t.name, t.mentorName].some(v => v?.toLowerCase().includes(q)))
