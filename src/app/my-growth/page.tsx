@@ -28,7 +28,16 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
-import { PageWrapper, ScoreRing } from "@/components/ui/MotionPrimitives";
+import { CelebrateBurst, PageWrapper, ScoreRing } from "@/components/ui/MotionPrimitives";
+import { SproutGrowthPath } from "@/components/ui/Illustrations";
+import {
+  BentoCard,
+  EmptyState,
+  SegmentedTabs,
+  SelectField,
+  StatusBadge,
+  TactileCheckbox,
+} from "@/components/ui/Primitives";
 import { SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
@@ -42,10 +51,10 @@ const PREP_CHECKLIST_ITEMS = [
 ];
 const PRE_SERVICE_STAGES = ["待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审"];
 const RESOURCE_CATEGORY_STYLE: Record<string, string> = {
-  示范课: "bg-indigo-50 text-indigo-800 border-indigo-200",
-  备课包: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  家长沟通: "bg-amber-50 text-amber-800 border-amber-200",
-  入职指引: "bg-teal-50 text-teal-800 border-teal-200",
+  示范课: "surface-brand-soft",
+  备课包: "surface-growth-soft",
+  家长沟通: "surface-warm-soft",
+  入职指引: "surface-subtle text-secondary",
 };
 
 interface SupportTicket {
@@ -182,6 +191,8 @@ export default function MyGrowthPage() {
   const [note, setNote] = useState("");
   const [checkingIn, setCheckingIn] = useState(false);
   const [doneMsg, setDoneMsg] = useState("");
+  const [justCheckedIn, setJustCheckedIn] = useState(false);
+  const [justFinishedPrep, setJustFinishedPrep] = useState(false);
   const [ticketForm, setTicketForm] = useState({
     category: SUPPORT_TICKET_CATEGORIES[0],
     content: "",
@@ -268,17 +279,19 @@ export default function MyGrowthPage() {
 
   const togglePrep = (idx: number) => {
     if (!meId) return;
-    setPrepDone((prev) => {
-      const next = PREP_CHECKLIST_ITEMS.map((_, i) =>
-        i === idx ? !prev[i] : Boolean(prev[i])
-      );
-      try {
-        localStorage.setItem(`my-growth-prep-checklist:${meId}`, JSON.stringify(next));
-      } catch {
-        // 本地存储不可用时仍允许本次会话勾选
-      }
-      return next;
-    });
+    const next = PREP_CHECKLIST_ITEMS.map((_, i) =>
+      i === idx ? !prepDone[i] : Boolean(prepDone[i])
+    );
+    try {
+      localStorage.setItem(`my-growth-prep-checklist:${meId}`, JSON.stringify(next));
+    } catch {
+      // 本地存储不可用时仍允许本次会话勾选
+    }
+    setPrepDone(next);
+    if (next.every(Boolean) && !prepDone.every(Boolean)) {
+      setJustFinishedPrep(true);
+      window.setTimeout(() => setJustFinishedPrep(false), 1400);
+    }
   };
 
   const today = new Date().toISOString().slice(0, 10);
@@ -302,6 +315,8 @@ export default function MyGrowthPage() {
     setCheckingIn(false);
     if (res.ok) {
       setDoneMsg("今日打卡已完成");
+      setJustCheckedIn(true);
+      window.setTimeout(() => setJustCheckedIn(false), 1400);
       setNote("");
       setShowNote(false);
       load();
@@ -369,14 +384,14 @@ export default function MyGrowthPage() {
   };
 
   if (!loaded) {
-    return <div className="py-12 text-center text-sm text-slate-500">加载个人成长看板中...</div>;
+    return <div className="text-secondary py-12 text-center text-sm">加载个人成长看板中...</div>;
   }
 
   if (!me) {
     return (
       <div className="card-surface p-10 text-center space-y-2 max-w-lg mx-auto mt-10">
-        <div className="text-base font-bold text-slate-900">尚未关联新教师成长档案</div>
-        <p className="text-xs text-slate-500">
+        <div className="text-base font-bold">尚未关联新教师成长档案</div>
+        <p className="text-secondary text-xs">
           当前账号暂未绑定具体新教师档案（teacherProfileId），请联系系统管理员或人力 HRBP 在「员工账号管理」中完成关联。
         </p>
       </div>
@@ -389,7 +404,7 @@ export default function MyGrowthPage() {
         ((RUBRIC_SCORE_MAP[latestExam.teachingContent] ?? 75) +
           (RUBRIC_SCORE_MAP[latestExam.teachingForm] ?? 75) +
           (RUBRIC_SCORE_MAP[latestExam.teachingState] ?? 75)) /
-          3
+        3
       )
     : null;
 
@@ -434,8 +449,6 @@ export default function MyGrowthPage() {
     latestAttendance !== null ? { dim: "课堂出勤", value: latestAttendance } : null,
   ].filter((x): x is { dim: string; value: number } => x !== null);
 
-  const steps = ["人力筛选", "职前培训", "终试入职", "项目带教", "顺利转正"];
-  const currentIdx = getStageStepIndex(me.stage);
   const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
   const preTotalMax = me.preService ? Math.max(55, me.preService.totalPoints) : 55;
@@ -447,38 +460,39 @@ export default function MyGrowthPage() {
     me.stage === "职前淘汰"
       ? "这一段旅程告一段落，你的努力都被看见了，有需要随时联系师训老师。"
       : me.stage === "待入营"
-      ? "欢迎加入！入营前可以先熟悉环境，任何疑问都可以随时问师训老师。"
-      : me.stage === "职前培训中"
-        ? "职前培训进行中，按自己的节奏吸收就好，每天一点进步都算数。"
-        : me.stage === "二培待分班"
-          ? "再练一轮是为了更从容地上讲台，我们陪你把上次的重点补扎实。"
-          : ["待总监审批", "待人力核验", "待校长终审"].includes(me.stage)
-            ? "终试已完成，录用流程正在推进，安心等待好消息。"
-            : me.stage === "待入职"
-              ? "录用已确认，欢迎即将加入！可以先用接班准备清单从容备课。"
-              : me.stage === "岗前培训中"
-                ? "岗前培训中，先把首课准备扎实，导师会一路陪着你。"
-                : me.stage === "项目试用期"
-                  ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难随时找导师或下方求助通道。`
-                  : me.stage === "独立阶段"
-                    ? "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。"
-                    : ["短期离职", "常规离职", "试用期淘汰"].includes(me.stage)
-                      ? "感谢你在岗位上的付出，这里保留了你的历史成长足迹。"
-                      : "欢迎查看你的个人成长档案与历史足迹。";
+        ? "欢迎加入！入营前可以先熟悉环境，任何疑问都可以随时问师训老师。"
+        : me.stage === "职前培训中"
+          ? "职前培训进行中，按自己的节奏吸收就好，每天一点进步都算数。"
+          : me.stage === "二培待分班"
+            ? "再练一轮是为了更从容地上讲台，我们陪你把上次的重点补扎实。"
+            : ["待总监审批", "待人力核验", "待校长终审"].includes(me.stage)
+              ? "终试已完成，录用流程正在推进，安心等待好消息。"
+              : me.stage === "待入职"
+                ? "录用已确认，欢迎即将加入！可以先用接班准备清单从容备课。"
+                : me.stage === "岗前培训中"
+                  ? "岗前培训中，先把首课准备扎实，导师会一路陪着你。"
+                  : me.stage === "项目试用期"
+                    ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难随时找导师或下方求助通道。`
+                    : me.stage === "独立阶段"
+                      ? "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。"
+                      : ["短期离职", "常规离职", "试用期淘汰"].includes(me.stage)
+                        ? "感谢你在岗位上的付出，这里保留了你的历史成长足迹。"
+                        : "欢迎查看你的个人成长档案与历史足迹。";
 
   return (
     <PageWrapper className="space-y-6">
       <div className="hero-aurora p-6 lg:p-7 text-white">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <h1 className="text-2xl font-extrabold tracking-tight">
               {me.name} · {me.project}（{me.classRole}）
             </h1>
-            <p className="text-sm text-indigo-100/90 mt-1">
-              带教导师：{me.mentorName || "待分配"} · {me.stage}
-              {me.onboardWeeks > 0 ? ` 第 ${me.onboardWeeks} 周` : ""}
-            </p>
-            <p className="text-xs text-indigo-100/80 mt-1.5 leading-5">{stageWelcome}</p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/85">
+              <StatusBadge label={me.stage} tone="brand" />
+              <span>带教导师：{me.mentorName || "待分配"}</span>
+              {me.onboardWeeks > 0 && <span>第 {me.onboardWeeks} 周</span>}
+            </div>
+            <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
           </div>
           <div className="bg-white/12 border border-white/20 rounded-2xl px-4 py-3 flex items-center gap-3">
             <ScoreRing
@@ -486,11 +500,11 @@ export default function MyGrowthPage() {
               max={preTotalMax}
               size={48}
               strokeWidth={5}
-              color="#34d399"
+              color="var(--chart-primary-light)"
               trackColor="rgba(255,255,255,0.22)"
             />
             <div>
-              <div className="text-xs text-indigo-100">职前积分</div>
+              <div className="text-xs text-white/80">职前积分</div>
               <div className="text-base font-extrabold">
                 {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
               </div>
@@ -498,90 +512,60 @@ export default function MyGrowthPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mt-5">
-          {steps.map((s, idx) => (
-            <div
-              key={s}
-              className={`rounded-xl px-3 py-2 text-xs text-center font-semibold ${
-                idx < currentIdx
-                  ? "bg-emerald-400/22 border border-emerald-300/30 text-white"
-                  : idx === currentIdx
-                    ? "bg-white text-indigo-950 font-extrabold shadow-sm"
-                    : "bg-white/8 border border-white/10 text-indigo-200/80"
-              }`}
-            >
-              {idx < currentIdx ? "✓ " : ""}
-              {s}
-            </div>
-          ))}
+        <div className="mt-5 rounded-2xl bg-white/92 p-4 shadow-xs">
+          <SproutGrowthPath currentStep={Math.min(3, getStageStepIndex(me.stage))} />
         </div>
       </div>
 
       {/* 岗前训练营亮点卡 */}
       {campHighlight && (
-        <div className="card-surface p-4 flex flex-wrap items-center justify-between gap-3 border border-amber-200/80 bg-amber-50/40">
+        <BentoCard tone="warm" className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center shrink-0">
-              <Flame className="w-5 h-5 text-amber-600" />
+            <div className="surface-warm-soft flex size-9 shrink-0 items-center justify-center rounded-xl border">
+              <Flame className="size-5" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-extrabold text-slate-900 truncate">
+              <div className="truncate text-sm font-extrabold">
                 {campHighlight.campName}
-                <span className="ml-2 text-xs font-semibold text-slate-500">
+                <span className="text-secondary ml-2 text-xs font-semibold">
                   {campHighlight.teamName}
                 </span>
               </div>
-              <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-2">
+              <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-2 text-xs">
                 <span>
-                  累计积分 <strong className="text-indigo-700">{campHighlight.totalEarned}</strong>
+                  累计积分 <strong className="text-(--brand-text)">{campHighlight.totalEarned}</strong>
                 </span>
                 <span>
-                  可用 <strong className="text-emerald-700">{campHighlight.availablePoints}</strong> 分
+                  可用 <strong className="text-(--growth-text)">{campHighlight.availablePoints}</strong> 分
                 </span>
                 {campHighlight.hasPassCard ? (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold border border-amber-200">
-                    PASS 卡已持有 ✓
-                  </span>
+                  <StatusBadge label="PASS 卡已持有" tone="warm" icon={<CheckCircle2 className="size-3.5" />} />
                 ) : (
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-semibold">
-                    PASS 卡未兑换
-                  </span>
+                  <StatusBadge label="PASS 卡未兑换" tone="neutral" />
                 )}
               </div>
             </div>
           </div>
           <Link
             href="/onboarding-camp"
-            className="px-3.5 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold inline-flex items-center gap-1 hover:bg-amber-600 transition-colors shrink-0"
+            className="btn-primary-glow inline-flex shrink-0 items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-bold"
           >
-            进入岗前训练营 <ChevronRight className="w-3.5 h-3.5" />
+            进入岗前训练营 <ChevronRight className="size-3.5" />
           </Link>
-        </div>
+        </BentoCard>
       )}
 
       {/* 已入职阶段：2 Tab 减负切换（职前阶段不显示） */}
       {!isPreServiceStage && (
-        <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 text-sm w-fit">
-          {(
-            [
-              { k: "today", label: "今日与本周" },
-              { k: "archive", label: "成长档案与轨迹" },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.k}
-              type="button"
-              onClick={() => setTab(t.k)}
-              className={`px-4 py-2 rounded-lg font-bold cursor-pointer transition-colors ${
-                tab === t.k
-                  ? "bg-white text-indigo-950 shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          ariaLabel="成长看板视图切换"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "today", label: "今日与本周" },
+            { value: "archive", label: "成长档案与轨迹" },
+          ]}
+        />
       )}
 
       {/* 工作适应回访：今日 Tab（职前阶段隐藏，底部仍有私密求助通道） */}
@@ -593,13 +577,13 @@ export default function MyGrowthPage() {
       {((isPreServiceStage && me.stage !== "待入营") ||
         (!isPreServiceStage && me.stage === "待入职" && tab === "today")) && (
         <div className="space-y-4">
-          <div className="card-surface p-5 space-y-3">
+          <BentoCard as="section" ariaLabel="职前录用四级审批进度" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm font-extrabold text-slate-900">
+              <div className="text-sm font-extrabold">
                 职前录用四级审批进度（第 {me.trainingRound || 1} 轮 · 当前：{me.stage}）
               </div>
               {me.stage === "二培待分班" && me.finalDecisionNote && (
-                <span className="text-xs px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
+                <span className="surface-warm-soft rounded-lg border px-2.5 py-1 text-xs font-semibold">
                   {me.finalDecisionNote}
                 </span>
               )}
@@ -620,12 +604,12 @@ export default function MyGrowthPage() {
                 return (
                   <div
                     key={g.key}
-                    className={`p-2.5 rounded-xl border text-center font-semibold ${
+                    className={`rounded-xl border p-2.5 text-center font-semibold ${
                       done
-                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        ? "surface-growth-soft"
                         : active
-                          ? "bg-indigo-50 border-indigo-300 text-indigo-900 font-extrabold"
-                          : "bg-slate-50 border-slate-200 text-slate-400"
+                          ? "surface-brand-soft font-extrabold"
+                          : "surface-subtle text-muted"
                     }`}
                   >
                     {done ? "✓ " : ""}
@@ -634,29 +618,29 @@ export default function MyGrowthPage() {
                 );
               })}
             </div>
-          </div>
+          </BentoCard>
 
           {me.stage === "职前培训中" && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <form onSubmit={handleSubmitReflection} className="card-surface p-5 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                    <BookOpen className="w-4 h-4 text-indigo-600" /> 在线提交培训心得（免发邮件）
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得（免发邮件）
                   </h2>
                 </div>
-                {preErr && <div className="p-2 rounded bg-rose-50 text-rose-700 font-semibold">{preErr}</div>}
-                {preMsg && <div className="p-2 rounded bg-emerald-50 text-emerald-800 font-semibold">{preMsg}</div>}
+                {preErr && <div className="surface-danger-soft rounded-lg border p-2 font-semibold">{preErr}</div>}
+                {preMsg && <div className="surface-growth-soft rounded-lg border p-2 font-semibold">{preMsg}</div>}
                 <div className="grid grid-cols-3 gap-2">
-                  <select
+                  <SelectField
+                    aria-label="心得日期"
                     value={reflectionForm.dayLabel}
                     onChange={(e) => setReflectionForm({ ...reflectionForm, dayLabel: e.target.value })}
-                    className="input-refined px-2.5 py-2 font-semibold"
                   >
                     <option value="Day1">Day1</option>
                     <option value="Day2">Day2</option>
                     <option value="Day3">Day3</option>
                     <option value="试讲复盘">试讲复盘</option>
-                  </select>
+                  </SelectField>
                   <input
                     required
                     value={reflectionForm.courseTitle}
@@ -676,40 +660,49 @@ export default function MyGrowthPage() {
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5"
                   >
-                    <Send className="w-3.5 h-3.5" /> 提交心得
+                    <Send className="size-3.5" /> 提交心得
                   </button>
                 </div>
-                {(me.submissions?.length ?? 0) > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-2 max-h-40 overflow-y-auto">
+                {(me.submissions?.length ?? 0) > 0 ? (
+                  <div className="pt-2 border-t border-(--border-subtle) space-y-2 max-h-40 overflow-y-auto">
                     {me.submissions!.map((s) => (
-                      <div key={s.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
-                        <div className="flex justify-between font-bold text-slate-800">
+                      <div key={s.id} className="surface-subtle rounded-lg border p-2.5">
+                        <div className="flex justify-between font-bold">
                           <span>{s.dayLabel} · {s.courseTitle}</span>
-                          <span className={s.reviewedBy ? "text-emerald-700" : "text-slate-400"}>
+                          <span className={s.reviewedBy ? "text-(--growth-text)" : "text-muted"}>
                             {s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
                           </span>
                         </div>
-                        <div className="text-slate-600 mt-0.5">{s.content}</div>
+                        <div className="text-secondary mt-0.5">{s.content}</div>
                         {s.reviewerComment && (
-                          <div className="text-indigo-800 bg-indigo-50 px-2 py-1 rounded mt-1">
+                          <div className="surface-brand-soft px-2 py-1 rounded-lg border mt-1">
                             培训师批注：{s.reviewerComment}
                           </div>
                         )}
                       </div>
                     ))}
                   </div>
+                ) : (
+                  <div className="pt-2 border-t border-(--border-subtle)">
+                    <EmptyState
+                      illustration="garden"
+                      compact
+                      title="还没有培训心得记录"
+                      description="在线提交后，培训师与师训老师会在这里审阅并回复。"
+                    />
+                  </div>
                 )}
               </form>
 
               <form onSubmit={handleSubmitLeave} className="card-surface p-5 space-y-3 text-xs">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <Calendar className="w-4 h-4 text-amber-600" /> 职前在线请假申请（直达培训师与师训）
+                <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <Calendar className="size-4 text-(--warm-color)" /> 职前在线请假申请（直达培训师与师训）
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">请假日期</label>
+                    <label className="text-secondary block font-semibold mb-1">请假日期</label>
                     <input
                       type="date"
                       required
@@ -719,7 +712,7 @@ export default function MyGrowthPage() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">补充说明 / 证明</label>
+                    <label className="text-secondary block font-semibold mb-1">补充说明 / 证明</label>
                     <input
                       value={leaveForm.proofNote}
                       onChange={(e) => setLeaveForm({ ...leaveForm, proofNote: e.target.value })}
@@ -739,32 +732,32 @@ export default function MyGrowthPage() {
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5"
                   >
-                    <Send className="w-3.5 h-3.5" /> 提交请假申请
+                    <Send className="size-3.5" /> 提交请假申请
                   </button>
                 </div>
                 {(me.leaveRequests?.length ?? 0) > 0 && (
-                  <div className="pt-2 border-t border-slate-100 space-y-2 max-h-40 overflow-y-auto">
+                  <div className="pt-2 border-t border-(--border-subtle) space-y-2 max-h-40 overflow-y-auto">
                     {me.leaveRequests!.map((lv) => (
-                      <div key={lv.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
-                        <div className="flex justify-between font-bold text-slate-800">
+                      <div key={lv.id} className="surface-subtle rounded-lg border p-2.5">
+                        <div className="flex justify-between font-bold">
                           <span>日期：{lv.leaveDate}</span>
                           <span
                             className={
                               lv.status === "已批准"
-                                ? "text-emerald-700"
+                                ? "text-(--growth-text)"
                                 : lv.status === "已驳回"
-                                  ? "text-rose-700"
-                                  : "text-amber-700"
+                                  ? "text-(--danger-text)"
+                                  : "text-(--warm-text)"
                             }
                           >
                             {lv.status}
                           </span>
                         </div>
-                        <div className="text-slate-600 mt-0.5">{lv.reason}</div>
+                        <div className="text-secondary mt-0.5">{lv.reason}</div>
                         {lv.reviewerNote && (
-                          <div className="text-slate-700 mt-1">
+                          <div className="text-secondary mt-1">
                             审批意见（{lv.reviewerName}）：{lv.reviewerNote}
                           </div>
                         )}
@@ -780,17 +773,18 @@ export default function MyGrowthPage() {
 
       {/* 1-Click Check-in Card */}
       {!isPreServiceStage && tab === "today" && (
-      <div className="card-surface p-5 space-y-3">
+      <BentoCard as="section" ariaLabel="今日出勤与磨课打卡" className="relative space-y-3">
+        <CelebrateBurst active={justCheckedIn} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <CheckCircle2
-              className={`w-6 h-6 ${checkedToday ? "text-emerald-600" : "text-indigo-600"}`}
+              className={`size-6 ${checkedToday ? "text-(--growth-color)" : "text-(--brand-color)"}`}
             />
             <div>
-              <div className="font-bold text-slate-900 text-sm">
+              <div className="font-bold text-sm">
                 今日出勤与磨课打卡（{today}）
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-muted text-xs">
                 {checkedToday ? "今天已打卡" : "点击右侧按钮即可完成今日打卡"}
               </div>
             </div>
@@ -799,10 +793,10 @@ export default function MyGrowthPage() {
             <button
               type="button"
               onClick={() => setShowNote(!showNote)}
-              className="text-xs text-slate-500 hover:text-indigo-600 inline-flex items-center justify-center gap-1 px-2.5 py-2 cursor-pointer"
+              className="text-secondary hover:text-(--brand-text) inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs cursor-pointer"
             >
               附言/状态标签
-              {showNote ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              {showNote ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
             </button>
             <button
               type="button"
@@ -815,8 +809,8 @@ export default function MyGrowthPage() {
           </div>
         </div>
 
-        <p className="text-xs leading-5 text-slate-600">写给导师的小纸条，导师会看到并回复你；如果有不方便直接向导师说的心里话或排班压力，可以用底部的
-          <a className="font-semibold text-indigo-700 underline" href="#private-support">私密求助通道</a>。
+        <p className="text-secondary text-xs leading-5">写给导师的小纸条，导师会看到并回复你；如果有不方便直接向导师说的心里话或排班压力，可以用底部的
+          <a className="text-(--brand-text) font-semibold underline" href="#private-support">私密求助通道</a>。
         </p>
         {/* 手机端 H5 一键状态快捷点选 */}
         <div className="flex flex-wrap gap-1.5">
@@ -826,6 +820,7 @@ export default function MyGrowthPage() {
               <button
                 key={chip}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setShowNote(true);
                   setNote((prev) =>
@@ -836,10 +831,10 @@ export default function MyGrowthPage() {
                         : chip
                   );
                 }}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold border cursor-pointer transition-colors ${
+                className={`rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                   active
-                    ? "bg-indigo-100 border-indigo-300 text-indigo-900"
-                    : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100"
+                    ? "surface-brand-soft font-bold"
+                    : "surface-subtle text-secondary hover:border-(--brand-soft-border)"
                 }`}
               >
                 {active ? "✓ " : "+ "}
@@ -859,53 +854,52 @@ export default function MyGrowthPage() {
         )}
 
         {doneMsg && (
-          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+          <div className="surface-growth-soft rounded-xl border p-2.5 text-xs font-semibold">
             {doneMsg}
           </div>
         )}
-      </div>
+      </BentoCard>
       )}
 
       {/* 首次接班准备清单（本地保存勾选进度） */}
       {!isPreServiceStage && tab === "today" && showPrepChecklist && (
-        <div className="card-surface p-5 space-y-3">
+        <BentoCard as="section" ariaLabel="首次接班准备清单" className="relative space-y-3">
+          <CelebrateBurst active={justFinishedPrep} />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            <h2 className="font-bold text-sm flex items-center gap-2">
+              <CheckCircle2 className="size-4 text-(--growth-color)" />
               首次接班准备清单
             </h2>
-            <span className="text-xs font-semibold text-slate-500">
+            <span className="text-secondary text-xs font-semibold">
               已完成 {prepDoneCount} / {PREP_CHECKLIST_ITEMS.length}
             </span>
           </div>
-          <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+          <div className="h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
             <div
-              className="h-full rounded-full bg-emerald-500 transition-all"
+              className="h-full rounded-full bg-(--growth-color) transition-all"
               style={{ width: `${(prepDoneCount / PREP_CHECKLIST_ITEMS.length) * 100}%` }}
             />
           </div>
           <div className="space-y-1.5">
             {PREP_CHECKLIST_ITEMS.map((item, idx) => (
-              <label
+              <div
                 key={item}
-                className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                className={`rounded-xl border p-2.5 text-xs transition-colors ${
                   prepDone[idx]
-                    ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
-                    : "bg-slate-50 border-slate-200 text-slate-700 hover:border-emerald-300"
+                    ? "surface-growth-soft"
+                    : "surface-subtle text-secondary hover:border-(--growth-border)"
                 }`}
               >
-                <input
-                  type="checkbox"
+                <TactileCheckbox
                   checked={Boolean(prepDone[idx])}
                   onChange={() => togglePrep(idx)}
-                  className="mt-0.5"
+                  label={<span className={prepDone[idx] ? "line-through opacity-70" : ""}>{item}</span>}
                 />
-                <span className={prepDone[idx] ? "line-through opacity-70" : ""}>{item}</span>
-              </label>
+              </div>
             ))}
           </div>
-          <p className="text-[11px] text-slate-400">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
-        </div>
+          <p className="text-muted text-[11px]">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
+        </BentoCard>
       )}
 
       {!isPreServiceStage && tab === "today" && (
@@ -915,14 +909,17 @@ export default function MyGrowthPage() {
       {/* 教学资源快捷入口 */}
       {!isPreServiceStage && tab === "today" && (
         <div className="card-surface p-5 space-y-3">
-          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-indigo-600" />
+          <h2 className="font-bold text-sm flex items-center gap-2">
+            <BookOpen className="text-brand size-4" />
             教学资源快捷入口
           </h2>
           {myResources.length === 0 ? (
-            <p className="text-xs leading-5 text-slate-500">
-              教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。
-            </p>
+            <EmptyState
+              illustration="garden"
+              compact
+              title="资源整理中"
+              description="教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。"
+            />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {myResources.map((r) => (
@@ -931,20 +928,20 @@ export default function MyGrowthPage() {
                   href={r.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-white transition-colors space-y-1.5"
+                  className="card-interactive rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3 space-y-1.5 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        RESOURCE_CATEGORY_STYLE[r.category] || "bg-slate-100 text-slate-600 border-slate-200"
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        RESOURCE_CATEGORY_STYLE[r.category] || "surface-subtle text-secondary"
                       }`}
                     >
                       {r.category}
                     </span>
-                    <span className="text-[10px] text-slate-400">{r.project === "全部" ? "全部项目" : r.project}</span>
+                    <span className="text-muted text-[10px]">{r.project === "全部" ? "全部项目" : r.project}</span>
                   </div>
-                  <div className="text-xs font-bold text-slate-900 leading-5">{r.title}</div>
-                  {r.desc && <div className="text-[11px] text-slate-500 leading-4">{r.desc}</div>}
+                  <div className="text-xs font-bold leading-5">{r.title}</div>
+                  {r.desc && <div className="text-secondary text-[11px] leading-4">{r.desc}</div>}
                 </a>
               ))}
             </div>
@@ -955,39 +952,53 @@ export default function MyGrowthPage() {
       {!isPreServiceStage && tab === "archive" && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-2">个人教学能力雷达</h2>
+          <h2 className="font-bold mb-2">个人教学能力雷达</h2>
           {realDimensions.length >= 3 ? (
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <RadarChart data={realDimensions} outerRadius="62%">
-                  <PolarGrid stroke="#e2e8f0" />
-                  <PolarAngleAxis dataKey="dim" tick={{ fontSize: 12, fill: "#334155", fontWeight: 600 }} />
-                  <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
+                  <PolarGrid stroke="var(--chart-grid)" />
+                  <PolarAngleAxis dataKey="dim" tick={{ fontSize: 12, fill: "var(--text-secondary)", fontWeight: 600 }} />
+                  <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "var(--text-muted)" }} />
                   <Radar
                     name="真实评估得分"
                     dataKey="value"
-                    stroke="#4f46e5"
+                    stroke="var(--chart-primary)"
                     strokeWidth={2}
-                    fill="#6366f1"
+                    fill="var(--chart-primary)"
                     fillOpacity={0.32}
                   />
-                  <Tooltip />
+                  <Tooltip
+                    contentStyle={{
+                      background: "var(--surface-card)",
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: "0.65rem",
+                      boxShadow: "var(--card-shadow)",
+                      color: "var(--page-text)",
+                      fontSize: "12px",
+                      padding: "8px 12px",
+                    }}
+                    labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
+                    itemStyle={{ color: "var(--brand-text)" }}
+                  />
                 </RadarChart>
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="py-12 text-center space-y-3">
-              <p className="text-xs text-slate-500">
-                随着功底测、终试与导师评分陆续录入，个人能力雷达将自动生成
-              </p>
+            <div className="space-y-3">
+              <EmptyState
+                illustration="compass"
+                title="能力雷达待生成"
+                description="随着功底测、终试与导师评分陆续录入，个人能力雷达将自动生成。"
+              />
               {realDimensions.length > 0 && (
                 <div className="flex flex-wrap justify-center gap-2">
                   {realDimensions.map((d) => (
                     <span
                       key={d.dim}
-                      className="px-3 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
+                      className="surface-subtle rounded-lg border px-3 py-1 text-xs text-secondary"
                     >
-                      {d.dim}：<strong>{d.value}</strong>
+                      {d.dim}：<strong className="text-(--page-text)">{d.value}</strong>
                     </span>
                   ))}
                 </div>
@@ -997,27 +1008,31 @@ export default function MyGrowthPage() {
         </div>
 
         <div className="card-surface p-6 space-y-3">
-          <h2 className="font-bold text-slate-900">导师反馈与打卡记录</h2>
+          <h2 className="font-bold">导师反馈与打卡记录</h2>
           <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
             {me.mentorshipLogs.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">暂无导师反馈与打卡记录</div>
+              <EmptyState
+                illustration="garden"
+                title="暂无导师反馈与打卡记录"
+                description="入职后导师的每次磨课反馈与你的每日打卡都会沉淀在这里。"
+              />
             ) : (
               me.mentorshipLogs.map((l) => (
-                <div key={l.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/75 text-xs space-y-1">
-                  <div className="flex justify-between text-slate-400">
-                    <strong className="text-slate-800">
+                <div key={l.id} className="surface-subtle rounded-xl border p-3.5 text-xs space-y-1">
+                  <div className="flex justify-between text-muted">
+                    <strong className="text-(--page-text)">
                       {l.logType} · {l.courseLevel}
                     </strong>
                     <span>{l.logDate}</span>
                   </div>
-                  {l.strengths && <p className="text-slate-700">{l.strengths}</p>}
+                  {l.strengths && <p>{l.strengths}</p>}
                   {l.improvements && (
-                    <p className="text-amber-800">
+                    <p className="text-(--warm-text)">
                       {l.logType === "新师自打卡" ? `附言问题：${l.improvements}` : `待改进：${l.improvements}`}
                     </p>
                   )}
                   {l.mentorReply && (
-                    <div className="p-2 rounded-lg bg-indigo-50 text-indigo-900 mt-1">
+                    <div className="surface-brand-soft rounded-lg border p-2">
                       <strong>导师回应（{l.mentorReplyAt || ""}）：</strong>
                       {l.mentorReply}
                     </div>
@@ -1035,52 +1050,54 @@ export default function MyGrowthPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="font-bold text-slate-900 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-amber-600" />
+            <h2 className="font-bold flex items-center gap-2">
+              <Sparkles className="size-4 text-(--warm-color)" />
               职前成绩与首月聚焦清单
             </h2>
             {me.probationReview && (
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 font-semibold border border-indigo-200">
-                转正进度：{me.probationReview.status}
-                {me.probationReview.extendUntil ? ` (观察至 ${me.probationReview.extendUntil})` : ""}
-              </span>
+              <StatusBadge
+                label={`转正进度：${me.probationReview.status}${
+                  me.probationReview.extendUntil ? ` (观察至 ${me.probationReview.extendUntil})` : ""
+                }`}
+                tone="brand"
+              />
             )}
           </div>
 
           {me.preService ? (
             <div className="grid grid-cols-4 gap-2 text-center text-xs">
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-                <div className="text-slate-400">D1 (20)</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{preD1}</div>
+              <div className="surface-subtle rounded-xl border p-2.5">
+                <div className="text-muted">D1 (20)</div>
+                <div className="font-extrabold mt-0.5">{preD1}</div>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-                <div className="text-slate-400">D2 (30)</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{preD2}</div>
+              <div className="surface-subtle rounded-xl border p-2.5">
+                <div className="text-muted">D2 (30)</div>
+                <div className="font-extrabold mt-0.5">{preD2}</div>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-                <div className="text-slate-400">D3 (5)</div>
-                <div className="font-extrabold text-slate-900 mt-0.5">{preD3}</div>
+              <div className="surface-subtle rounded-xl border p-2.5">
+                <div className="text-muted">D3 (5)</div>
+                <div className="font-extrabold mt-0.5">{preD3}</div>
               </div>
-              <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-100">
-                <div className="text-indigo-600">功底测</div>
-                <div className="font-extrabold text-indigo-900 mt-0.5">
+              <div className="surface-brand-soft rounded-xl border p-2.5">
+                <div>功底测</div>
+                <div className="font-extrabold mt-0.5">
                   {me.preService.subjectTestScore != null ? `${me.preService.subjectTestScore}分` : "待录"}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="text-xs text-slate-400">职前训积分待录入</div>
+            <div className="text-muted text-xs">职前训积分待录入</div>
           )}
 
           {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
-            <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200/80 space-y-2 text-xs">
-              <div className="font-bold text-amber-900">入项前 4 周成长重点清单</div>
+            <div className="surface-warm-soft rounded-xl border p-4 space-y-2 text-xs">
+              <div className="font-bold">入项前 4 周成长重点清单</div>
               {focusTags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {focusTags.map((tag) => (
                     <span
                       key={tag}
-                      className="px-2 py-0.5 rounded-full bg-white text-amber-900 border border-amber-200 font-semibold"
+                      className="rounded-full border border-(--warm-border) bg-(--surface-card) px-2 py-0.5 font-semibold"
                     >
                       {tag}
                     </span>
@@ -1088,18 +1105,18 @@ export default function MyGrowthPage() {
                 </div>
               )}
               {me.preService?.first4WeeksFocus && (
-                <p className="text-amber-950 leading-relaxed">{me.preService.first4WeeksFocus}</p>
+                <p className="leading-relaxed">{me.preService.first4WeeksFocus}</p>
               )}
             </div>
           )}
 
           {me.finalExams && me.finalExams.some((ex) => ex.strengths || ex.improvements) && (
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1.5 text-xs">
-              <div className="font-bold text-slate-800">终试考核建设性反馈</div>
+            <div className="surface-subtle rounded-xl border p-3.5 space-y-1.5 text-xs">
+              <div className="font-bold">终试考核建设性反馈</div>
               {me.finalExams.map((ex, idx) => (
-                <div key={idx} className="text-slate-600 space-y-0.5">
+                <div key={idx} className="text-secondary space-y-0.5">
                   {ex.strengths && <div>优点：{ex.strengths}</div>}
-                  {ex.improvements && <div className="text-amber-800">成长建议：{ex.improvements}</div>}
+                  {ex.improvements && <div className="text-(--warm-text)">成长建议：{ex.improvements}</div>}
                 </div>
               ))}
             </div>
@@ -1112,16 +1129,16 @@ export default function MyGrowthPage() {
       {/* Confidential Support Channel：常驻底部，不随 Tab 隐藏 */}
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h2 className="font-bold text-slate-900 flex items-center gap-2">
-              <MessageCircleHeart className="w-4 h-4 text-rose-500" />
+            <h2 className="font-bold flex items-center gap-2">
+              <MessageCircleHeart className="size-4 text-(--danger-color)" />
               <span id="private-support" className="scroll-mt-24">私密适应求助通道</span>
             </h2>
-            <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold">
-              <Shield className="w-3 h-3" /> 授权的求助处理人员可见
+            <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+              <Shield className="size-3" /> 授权的求助处理人员可见
             </span>
           </div>
 
-          <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+          <div className="surface-brand-soft rounded-xl border p-3 text-xs flex flex-wrap items-center justify-between gap-2">
             <span>
               默认由招聘主管、导师主管、教管经理和总监等获授权人员处理，承诺在 48 小时内回复。取消保密后，非匿名求助也会显示在个人档案中。
             </span>
@@ -1129,41 +1146,33 @@ export default function MyGrowthPage() {
 
           <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">困惑类型</label>
-                <select
-                  value={ticketForm.category}
-                  onChange={(e) => setTicketForm({ ...ticketForm, category: e.target.value })}
-                  className="input-refined w-full px-3 py-2"
-                >
-                  {SUPPORT_TICKET_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <SelectField
+                label="困惑类型"
+                value={ticketForm.category}
+                onChange={(e) => setTicketForm({ ...ticketForm, category: e.target.value })}
+              >
+                {SUPPORT_TICKET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </SelectField>
               <div className="flex flex-col justify-end gap-1.5 pb-1">
-                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={ticketForm.hideFromMentor}
-                    onChange={(e) =>
-                      setTicketForm({ ...ticketForm, hideFromMentor: e.target.checked })
-                    }
-                  />
-                  <span>对直属带教导师/项目主管保密</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer text-indigo-900 font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={ticketForm.isAnonymous}
-                    onChange={(e) =>
-                      setTicketForm({ ...ticketForm, isAnonymous: e.target.checked })
-                    }
-                  />
-                  <span>匿名提交（处理页隐藏身份，请勿在正文中写入身份信息）</span>
-                </label>
+                <TactileCheckbox
+                  checked={ticketForm.hideFromMentor}
+                  onChange={(checked) =>
+                    setTicketForm({ ...ticketForm, hideFromMentor: checked })
+                  }
+                  label="对直属带教导师/项目主管保密"
+                />
+                <TactileCheckbox
+                  checked={ticketForm.isAnonymous}
+                  onChange={(checked) =>
+                    setTicketForm({ ...ticketForm, isAnonymous: checked })
+                  }
+                  label={<span className="font-semibold">匿名提交</span>}
+                  description="处理页隐藏身份，请勿在正文中写入身份信息"
+                />
               </div>
             </div>
             <textarea
@@ -1175,7 +1184,7 @@ export default function MyGrowthPage() {
               className="input-refined w-full px-3 py-2"
             />
             {ticketMsg && (
-              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+              <div className="surface-growth-soft rounded-lg border p-2.5 font-semibold">
                 {ticketMsg}
               </div>
             )}
@@ -1190,46 +1199,55 @@ export default function MyGrowthPage() {
             </div>
           </form>
 
-          {tickets.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-slate-100 max-h-56 overflow-y-auto">
-              <div className="text-xs font-bold text-slate-500">我的求助记录与支持回复</div>
+          <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
+            <div className="text-secondary text-xs font-bold">我的求助记录与支持回复</div>
+            {tickets.length === 0 ? (
+              <EmptyState
+                illustration="caught-up"
+                compact
+                title="暂无求助记录"
+                description="希望一切都顺利；需要时随时在上方发起保密求助。"
+              />
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto">
               {tickets.map((tk) => (
-                <div key={tk.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1">
+                <div key={tk.id} className="surface-subtle rounded-xl border p-3 text-xs space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-800">
+                    <span className="font-bold">
                       {tk.category}
                       {tk.isAnonymous && (
-                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px]">
+                        <span className="ml-1.5 rounded bg-(--page-text) px-1.5 py-0.5 text-[10px] text-(--page-bg)">
                           匿名提交
                         </span>
                       )}
                       {tk.hideFromMentor && !tk.isAnonymous && (
-                        <span className="ml-1.5 text-[10px] text-rose-600">(对导师保密)</span>
+                        <span className="text-(--danger-text) ml-1.5 text-[10px]">(对导师保密)</span>
                       )}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                      className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
                         tk.status === "已解决"
-                          ? "bg-emerald-100 text-emerald-800"
+                          ? "surface-growth-soft"
                           : tk.status === "跟进中"
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-rose-100 text-rose-700"
+                            ? "surface-warm-soft"
+                            : "surface-danger-soft"
                       }`}
                     >
                       {tk.status}
                     </span>
                   </div>
-                  <div className="text-slate-700">{tk.content}</div>
+                  <div className="text-secondary">{tk.content}</div>
                   {tk.replyToTeacher && (
-                    <div className="p-2 rounded-lg bg-emerald-50 text-emerald-900">
+                    <div className="surface-growth-soft rounded-lg border p-2">
                       <strong>{tk.handlerName || "支持团队"} 回复：</strong>
                       {tk.replyToTeacher}
                     </div>
                   )}
                 </div>
               ))}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </div>
     </PageWrapper>
   );
