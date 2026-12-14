@@ -8,7 +8,7 @@ import { buildQueue, matchesQueueFilter, PRIMARY_QUEUE_GROUPS, queueLabels, type
 import { meanConversion } from "@/lib/analytics-engine";
 import type { DashboardTeacher } from "@/lib/workbench";
 
-const pillClass = "cursor-pointer rounded-full border border-(--border-subtle) px-3 py-2 text-xs font-medium text-secondary hover:border-(--brand-color) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-color) aria-pressed:text-white";
+const pillClass = "cursor-pointer rounded-full border border-(--border-subtle) px-3 py-1.5 text-xs font-medium text-secondary hover:border-(--brand-color) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-color) aria-pressed:text-white";
 const modes = ["跟进清单", "培养成效"] as const;
 
 type Props = Parameters<typeof buildQueue>[1] & {
@@ -129,20 +129,21 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
                 <p className="mt-1 text-xs text-muted">{keys.has("departed") ? (tenure ? `离职时在职 ${tenure} 天` : "离职日期待核对") : tenure ? `入职第 ${tenure} 天` : t.stage === "岗前培训中" ? "待核实入职日期" : "尚未入职"}</p></div>
               <div className="text-xs text-secondary"><span className="lg:hidden">导师　</span>{t.mentorName || "未分配"}
                 <p className="mt-1 text-muted">{date || "暂无带教记录"}</p></div>
-              <div className="break-words text-xs leading-5 text-secondary">{note || "暂无补充说明"}
-                {practice.map(p => <p key={p.course} className={p.due ? "mt-1 font-semibold text-(--warm-text)" : "mt-1 text-brand"}>
+              <div className="min-w-0 space-y-1 break-words text-xs leading-5 text-secondary">
+                <p className="line-clamp-2">{note || "暂无补充说明"}</p>
+                {practice.map(p => <p key={p.course} className={`line-clamp-1 ${p.due ? "font-semibold text-(--warm-text)" : "text-brand"}`}>
                   {p.course} · {p.label} · {p.owner === "导师" ? t.mentorName || "待配导师" : "项目"}
                   {p.dueDate && ` · ${p.dueDate} 复查`}
                 </p>)}
-                {!keys.has("departed") && t.growthSummary && <p className="mt-1 text-brand">
+                {!keys.has("departed") && t.growthSummary && <p className="line-clamp-1 text-brand">
                   {t.mentorId && !t.growthSummary.received && "待交接 · "}
                   {t.growthSummary.open ? `进行中 ${t.growthSummary.open} · 最近验证日 ${t.growthSummary.nextDate}` :
                     t.growthSummary.completed ? `已达成 ${t.growthSummary.completed} 项` : "暂无培养目标"}
                 </p>}
               </div>
-              <div className="col-span-2 flex flex-wrap items-center gap-2 lg:col-span-1 lg:justify-end">
+              <div className="col-span-2 flex flex-wrap items-center gap-1.5 lg:col-span-1 lg:justify-end">
                 {actions.map(a => <Link key={a.key} href={a.href}
-                  className={`rounded-lg px-2.5 py-2 text-xs font-semibold hover:underline ${a.mine ? "bg-(--brand-soft) text-brand" : "bg-(--surface-subtle) text-secondary"}`}>{a.label}</Link>)}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${a.mine ? "bg-(--brand-soft) text-brand" : "bg-(--surface-subtle) text-secondary hover:text-(--brand-text)"}`}>{a.label}</Link>)}
                 {!actions.length && <Link className="text-xs font-semibold text-brand hover:underline" href={`/teachers/${t.id}?tab=mentor`}>查看带教</Link>}
               </div>
             </article>
