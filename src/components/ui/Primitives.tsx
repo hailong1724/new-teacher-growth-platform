@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { motion, useReducedMotion } from "framer-motion";
-import { ChevronDown, HelpCircle } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { ChevronDown, HelpCircle, X } from "lucide-react";
 import { AllCaughtUpIllustration, CompassIllustration, EmptyGardenIllustration } from "./Illustrations";
 
 type SegmentedTabsProps<T> = {
@@ -291,6 +291,225 @@ export function EmptyState({
       <p className={`font-semibold ${compact ? "text-xs" : "text-base"}`}>{title}</p>
       {description && <p className="text-secondary max-w-sm text-sm">{description}</p>}
       {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+type SlideDrawerProps = {
+  open: boolean;
+  onClose: () => void;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  headerExtra?: React.ReactNode;
+  footer?: React.ReactNode;
+  children: React.ReactNode;
+  maxWidth?: string;
+};
+
+export function SlideDrawer({
+  open, onClose, title, subtitle, headerExtra, footer, children, maxWidth,
+}: SlideDrawerProps) {
+  const [mounted, setMounted] = useState(false);
+  const reduce = useReducedMotion();
+  const titleId = useId();
+
+  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previous;
+    };
+  }, [open, onClose]);
+
+  if (!mounted) return null;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: reduce ? 0 : 0.15 }}
+        onClick={onClose}
+        className="fixed inset-0 z-[90] bg-(--scrim) backdrop-blur-xs flex"
+      >
+        <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          initial={reduce ? { opacity: 1 } : { x: "100%" }}
+          animate={reduce ? { opacity: 1, x: 0 } : { x: 0 }}
+          exit={reduce ? { opacity: 0 } : { x: "100%" }}
+          transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 380, damping: 38 }}
+          onClick={(e) => e.stopPropagation()}
+          className={`ml-auto flex h-full w-full ${maxWidth ?? "max-w-xl"} flex-col border-l border-(--border-subtle) bg-(--surface-card) text-(--page-text) shadow-2xl`}
+        >
+          <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-(--border-subtle) bg-(--surface-card) px-5 py-4">
+            <div className="min-w-0">
+              <h2 id={titleId} className="text-base font-extrabold leading-snug">{title}</h2>
+              {subtitle != null && <p className="text-secondary mt-0.5 text-xs">{subtitle}</p>}
+              {headerExtra != null && <div className="mt-2">{headerExtra}</div>}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭抽屉"
+              className="btn-secondary !p-2 shrink-0"
+            >
+              <X aria-hidden="true" className="size-4" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-5 py-5">{children}</div>
+          {footer != null && (
+            <div className="border-t border-(--border-subtle) bg-(--surface-elevated) px-5 py-3.5">{footer}</div>
+          )}
+        </motion.div>
+      </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+}
+
+type ScoreStepperProps = {
+  value: number | "";
+  onChange: (value: number | "") => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  label?: React.ReactNode;
+  hint?: React.ReactNode;
+  disabled?: boolean;
+  allowEmpty?: boolean;
+  quickValues?: ReadonlyArray<{ label: string; value: number }>;
+  placeholder?: string;
+  className?: string;
+  id?: string;
+};
+
+export function ScoreStepper({
+  value,
+  onChange,
+  min = 0,
+  max = 100,
+  step = 1,
+  label,
+  hint,
+  disabled,
+  allowEmpty,
+  quickValues,
+  placeholder,
+  className = "",
+  id,
+}: ScoreStepperProps) {
+  const generated = useId();
+  const inputId = id ?? `score-${generated}`;
+  const numVal = value === "" ? NaN : Number(value);
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const clamp = (n: number) => Math.min(max, Math.max(min, n));
+
+  const decrement = () => {
+    if (disabled) return;
+    if (value === "") {
+      onChange(round(min));
+      return;
+    }
+    const next = clamp(numVal - step);
+    onChange(round(next));
+  };
+
+  const increment = () => {
+    if (disabled) return;
+    if (value === "") {
+      const start = min > 0 ? min : step === 0.5 ? 0.5 : min;
+      onChange(round(Math.min(max, Math.max(min, start))));
+      return;
+    }
+    const next = clamp(numVal + step);
+    onChange(round(next));
+  };
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.value === "") {
+      if (allowEmpty) onChange("");
+      return;
+    }
+    const parsed = Number(e.target.value);
+    if (Number.isNaN(parsed)) return;
+    onChange(round(clamp(parsed)));
+  };
+
+  return (
+    <div className={className}>
+      {(label != null || quickValues != null) && (
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-baseline">
+            {label != null && (
+              <label htmlFor={inputId} className="text-sm font-semibold text-(--page-text)">{label}</label>
+            )}
+            {hint != null && <span className="text-muted ml-1.5 text-xs">{hint}</span>}
+          </div>
+          {quickValues != null && quickValues.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {quickValues.map((q) => (
+                <button
+                  key={`${q.label}-${q.value}`}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChange(q.value)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold tabular-nums cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+                    value !== "" && numVal === q.value
+                      ? "surface-brand-soft border-(--brand-color)"
+                      : "border-(--border-subtle) hover:border-(--brand-color) hover:bg-(--brand-soft)"
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={disabled || value !== "" && numVal <= min}
+          onClick={decrement}
+          aria-label="减少分值"
+          className="btn-secondary !h-11 !min-w-11 !px-0 shrink-0 cursor-pointer text-base font-bold"
+        >
+          −
+        </button>
+        <input
+          id={inputId}
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          disabled={disabled}
+          placeholder={placeholder}
+          value={value}
+          onChange={handleInputChange}
+          className="input-refined h-11 min-w-[4.75rem] flex-1 px-2 text-center text-base font-extrabold tabular-nums"
+        />
+        <button
+          type="button"
+          disabled={disabled || value !== "" && numVal >= max}
+          onClick={increment}
+          aria-label="增加分值"
+          className="btn-secondary !h-11 !min-w-11 !px-0 shrink-0 cursor-pointer text-base font-bold"
+        >
+          +
+        </button>
+      </div>
     </div>
   );
 }
