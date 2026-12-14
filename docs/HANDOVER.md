@@ -308,3 +308,16 @@ npm run db:provider:sqlite     # 切回本地 sqlite
   - **打分体验重构（`feat/declutter-scoring`）**：`/preservice` 主评分矩阵由 14 列收敛为 6 列无横向滚动扫视表，点击「打分与评价」弹出右侧宽敞 `SlideDrawer`（全套 `ScoreStepper` + 一键全满分 + 完整标签与多行评语 + 「保存并切下一位」）；同步将 `/onboarding-camp` 赛课分与积分框、`/final-exam` 评分按钮与签号框、`/teachers/[id]` 转正及月报数字框放大至 ≥ 40px 舒适尺寸。
   - **新师与导师端减负（`feat/declutter-frontline`）**：`/my-growth` 已入职阶段拆分为「今日聚焦」「备课与求助」「成长档案」3 栏，将 6 项清单、教学资源与私密求助移出首屏；`/mentor` 压平嵌套边框、收敛学员列表徽章为至多 2 项核心提示，并将带教评分升级为 `ScoreStepper`。
 - **验证状态**：`node_modules/.bin/tsx --test tests/*.test.ts` **78/78** 通过、`npx tsc --noEmit` 0 错误、`npm run build`（51 路由）成功、`node tests/dashboard-flow.mjs` **25/25** E2E 回归全部 `PASS`；已重启 `http://localhost:3099` 演示服务并经实机浏览器多角色双端验收（总监 4 主菜单+折叠抽屉、`/preservice` 6 列表零溢出+抽屉 `ScoreStepper` 实测高度 `44px`、`Esc` 关闭无误、`/my-growth` 三栏切换、0 控制台错误、0 横向溢出），已清理全部临时工作树与分支。当前 `3099` 端口服务继续保持运行以便用户随时体验。
+
+### 7.18 导师配对重塑、全站交互直观化与人味升级（2026-12-14）
+
+针对实机体验中“导师分配不够直观、部分交互术语偏技术化且不够一眼看懂”的反馈，依据[人味与直观交互升级计划](./FRONTEND_HUMAN_TOUCH_PLAN.md)（`f1f2daa`），在零新增依赖、零修改数据库结构与后端/RBAC 逻辑的前提下，分 3 条隔离 Git Worktree 轨道并发完成全站人机交互与文案重塑（`92e23b2` / `5fcd2eb` / `5e23d20`），并经 `codex exec review` 跨模型审查后完成全部 11 项准确性与可见性对齐修复（`0e6e4c0`）：
+
+- **Track 1（可视化导师双栏配对台与友好激活邀请 · `feat/human-mentors-auth` -> `92e23b2`）**：
+  - `src/app/mentors/page.tsx`：将「待配对新师」重构为**左选新师（含归属项目、目标校区与前 4 周带教重点）、右挑推荐导师（按同项目/同校区/余量智能排序、直观展示「还可带 X 位 / 名额已满」与擅长标签）**的双栏配对台；配对确认与改派全部改用自定义 `ModalPortal`，彻底移除原生 `window.prompt/confirm/alert`；清理「消除亮灯」「负荷/已满载」等机械术语，统一改用人味表达与 `EmptyState`。
+  - `src/components/AuthContext.tsx` & `src/components/AppShell.tsx`：`IssueActivationButton` 升级为「邀请新师激活」确认与引导弹窗（支持一键复制整段「欢迎词 + 登录地址 + 账号 + 24 小时一次性激活码」），并同步优化通知中心的温暖与清晰提示。
+- **Track 2（录用审批接力条、终试与新师档案直观化 · `feat/human-admissions-teachers` -> `5fcd2eb`）**：
+  - `src/app/admissions/page.tsx` & `src/app/final-exam/page.tsx` & `src/app/teachers/page.tsx` & `src/app/teachers/[id]/page.tsx`：全量接入双主题语义配色与人话指引；`/admissions` 新增 4 步审批接力进度条（准确反映通过、跨项目待接收、退回二培、暂不录用状态）及动态「操作结果预览」与冷静措辞（「暂不录用」替代「淘汰/一票否决」）。
+- **Track 3（可见性边界分明与温暖共情交互 · `feat/human-mentoring-camps` -> `5e23d20`）**：
+  - `src/components/GrowthPlan.tsx`、`src/components/PracticePanel.tsx`、`src/app/mentor/page.tsx`、`src/app/preservice/page.tsx`、`src/app/onboarding-camp/page.tsx`、`src/app/page.tsx`：清晰拆分隔离「新师可见反馈区」「仅内部可见管理评分（`ScoreStepper` 单次隐藏）」与「内部管理协同提醒区」；新师自打卡与导师回应改用对话气泡呈现并消除重复文本；新增暖心快捷短语胶囊（请假回复保持结论中立）与跟进状态对外可见提示。
+- **验证状态**：修复全部 11 项代码审查意见并提交（`0e6e4c0`）后，全量四重门禁通过：`node_modules/.bin/tsx --test tests/*.test.ts` **78/78** 通过、`node_modules/.bin/tsc --noEmit` 0 错误、`npm run build`（51 路由）通过、`node tests/dashboard-flow.mjs` **25/25** E2E 全流程 `PASS`；已重启 `http://localhost:3099` 演示服务并完成只读浏览器双端走查（桌面 `1440×900` 与手机 `390×844` 验证 `/mentors` 双栏配对台与确认弹窗、`/admissions` 接力进度与预览、`/preservice` 与 `/teachers/[id]` 「邀请新师激活」安全弹窗、`/final-exam` 及 `/mentor` 分区可见性卡片，零控制台报错、零横向溢出，测试数据零污染），已清理全部临时 worktree 与功能分支。`3099` 端口服务继续保持运行供用户实时查看。
