@@ -891,9 +891,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
+          <p className="text-xs text-secondary">
+            这里汇总了需要你回应或确认的协作事项，点击任意条目可直接前往处理。
+          </p>
+
           <div className="space-y-2">
             <div className="text-xs font-bold text-secondary">
-              实时待办提醒 ({notifData.todos.length})
+              待你回应与处理 ({notifData.todos.length})
             </div>
             {notifData.todos.length === 0 ? (
               <EmptyState illustration="caught-up" compact title="当前管辖范围内暂无紧急待办事项" className="surface-subtle rounded-xl" />
@@ -934,7 +938,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
             <div className="text-xs font-bold text-secondary">
-              站内消息通知 ({notifData.notifications.length})
+              最新协作动态 ({notifData.notifications.length})
             </div>
             {notifData.notifications.length === 0 ? (
               <EmptyState illustration="caught-up" compact title="暂无站内推送消息" className="surface-subtle rounded-xl" />
