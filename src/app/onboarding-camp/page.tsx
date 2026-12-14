@@ -182,6 +182,13 @@ const TABS = [
 
 const TEAM_OPTIONS = ["笃行一队", "笃行二队", "蓄力一队", "蓄力二队"];
 
+/** 听课确认暖心话术：一键填入导师确认意见，肯定新师的观察与复盘 */
+const OBS_WARM_COMMENTS = [
+  "听课笔记很用心，抓住了课堂互动节奏的核心！",
+  "观察视角很到位，下周可以把这一招试着融入自己的试讲里",
+  "认真复盘值得点赞，有问题随时约我一对一磨课",
+] as const;
+
 const JOURNEY_STEPS = [
   { dayKey: "day1", icon: Sprout, title: "播种", hint: "理念导入 · 导师双选" },
   { dayKey: "day2", icon: Sunrise, title: "破土", hint: "教学基础 · 课堂管控" },
@@ -272,7 +279,8 @@ export default function OnboardingCampPage() {
   const [reflectionTask, setReflectionTask] = useState<Observation | null>(null);
   const [reflectionText, setReflectionText] = useState("");
   const [confirmTask, setConfirmTask] = useState<Observation | null>(null);
-  const [confirmForm, setConfirmForm] = useState({ mentorComment: "", awardPoints: true });
+  const [obsComment, setObsComment] = useState<Record<string, string>>({});
+  const [confirmForm, setConfirmForm] = useState({ awardPoints: true });
 
   const [redeemTarget, setRedeemTarget] = useState<OnboardingRedemptionItem | null>(null);
   const [redeemForm, setRedeemForm] = useState({
@@ -487,14 +495,14 @@ export default function OnboardingCampPage() {
       {
         action: "confirm_observation",
         taskId: confirmTask.id,
-        mentorComment: confirmForm.mentorComment,
+        mentorComment: obsComment[confirmTask.id] ?? "",
         awardPoints: confirmForm.awardPoints,
       },
       "听课任务已确认"
     );
     if (ok) {
       setConfirmTask(null);
-      setConfirmForm({ mentorComment: "", awardPoints: true });
+      setConfirmForm({ awardPoints: true });
     }
   };
 
@@ -949,7 +957,7 @@ export default function OnboardingCampPage() {
                               type="button"
                               onClick={() => {
                                 setConfirmTask(o);
-                                setConfirmForm({ mentorComment: "", awardPoints: true });
+                                setConfirmForm({ awardPoints: true });
                               }}
                               className="btn-primary-glow px-3 py-1.5 rounded-lg font-bold cursor-pointer"
                             >
@@ -1020,7 +1028,7 @@ export default function OnboardingCampPage() {
                         onClick={() => setShowPointForm(true)}
                         className="btn-primary-glow px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Plus className="w-3.5 h-3.5" /> 录入积分
+                        <Plus className="w-3.5 h-3.5" /> 表扬加分
                       </button>
                     )}
                 </div>
@@ -1201,7 +1209,7 @@ export default function OnboardingCampPage() {
                         }
                         className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40"
                       >
-                        {blocked ? "已持有" : "兑换"}
+                        {blocked ? "已持有" : canManage ? "帮 TA 兑换" : "兑换"}
                       </button>
                     </BentoCard>
                   );
@@ -1642,7 +1650,7 @@ export default function OnboardingCampPage() {
       {/* 录入积分 */}
       <ModalPortal open={showPointForm} onClose={() => setShowPointForm(false)} maxWidth="max-w-md">
         <form onSubmit={handleAddPoints} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold">录入营期积分</h2>
+          <h2 className="text-base font-extrabold">表扬加分</h2>
           <SelectField
             label="营员"
             required
@@ -1703,7 +1711,7 @@ export default function OnboardingCampPage() {
               disabled={busy}
               className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
             >
-              {busy ? "提交中..." : "确认加分"}
+              {busy ? "提交中..." : "确认表扬加分"}
             </button>
           </div>
         </form>
@@ -1837,21 +1845,43 @@ export default function OnboardingCampPage() {
         <form onSubmit={handleConfirmObs} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">导师确认听课任务</h2>
           {confirmTask && (
-            <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) space-y-1">
-              <div className="font-bold">
-                {confirmTask.teacherName} · {confirmTask.observeDate} · 听{" "}
-                {confirmTask.observedTeacher}
+            <>
+              <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) space-y-1">
+                <div className="font-bold">
+                  {confirmTask.teacherName} · {confirmTask.observeDate} · 听{" "}
+                  {confirmTask.observedTeacher}
+                </div>
+                <div className="text-secondary leading-relaxed">{confirmTask.reflection}</div>
               </div>
-              <div className="text-secondary leading-relaxed">{confirmTask.reflection}</div>
-            </div>
+              <div className="flex flex-wrap gap-1.5">
+                {OBS_WARM_COMMENTS.map((tip) => (
+                  <button
+                    key={tip}
+                    type="button"
+                    onClick={() =>
+                      setObsComment((prev) => {
+                        const cur = (prev[confirmTask.id] ?? "").trim();
+                        return { ...prev, [confirmTask.id]: cur ? `${cur}；${tip}` : tip };
+                      })
+                    }
+                    className="surface-warm-soft inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold hover:border-(--warm-color)"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    {tip}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                rows={3}
+                value={obsComment[confirmTask.id] ?? ""}
+                onChange={(e) =>
+                  setObsComment((prev) => ({ ...prev, [confirmTask.id]: e.target.value }))
+                }
+                placeholder="暖心回应（选填），可点击上方话术一键填入..."
+                className="input-refined w-full px-3 py-2"
+              />
+            </>
           )}
-          <textarea
-            rows={3}
-            value={confirmForm.mentorComment}
-            onChange={(e) => setConfirmForm({ ...confirmForm, mentorComment: e.target.value })}
-            placeholder="导师确认意见（选填）..."
-            className="input-refined w-full px-3 py-2"
-          />
           <TactileCheckbox
             checked={confirmForm.awardPoints}
             onChange={(checked) => setConfirmForm({ ...confirmForm, awardPoints: checked })}
@@ -1977,7 +2007,9 @@ export default function OnboardingCampPage() {
                 ? "兑换中..."
                 : redeemTarget && redeemBlocked(redeemTarget.key, redemptionActorId)
                   ? "已持有该商品"
-                  : "确认兑换"}
+                  : canManage
+                    ? "确认帮 TA 兑换"
+                    : "确认兑换"}
             </button>
           </div>
         </form>

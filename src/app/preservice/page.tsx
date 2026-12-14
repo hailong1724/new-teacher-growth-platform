@@ -145,6 +145,19 @@ interface LeaveItem {
 
 type MainTab = "scoring" | "enrollment" | "inbox" | "manage";
 
+/** 心得审阅暖心话术：一键填入回复草稿，帮助培训师快速给出有温度的回应 */
+const REFLECTION_REPLY_STARTERS = [
+  "观察很细致，继续保持这份课堂敏锐度！",
+  "复盘思路很清晰，明天试讲可以把这个亮点放大",
+  "辛苦啦，有疑问随时课后找培训师一起磨课",
+] as const;
+
+/** 请假审批暖心话术：一键填入审批意见，让学员感受到团队的关照 */
+const LEAVE_REPLY_STARTERS = [
+  "已同意请假，注意休息保重身体，落下的课程资料会同步给你",
+  "已收到并批准，办完事安心回来继续跟上节奏",
+] as const;
+
 function parseScores(raw?: string | null): Record<string, number> {
   if (!raw) return {};
   try {
@@ -551,6 +564,19 @@ export default function PreServicePage() {
     setActionReason("");
     setMsg(`已完成「${actionModal.name}」的训练营状态调整`);
     load(cohortId);
+  };
+
+  const applyReplyStarter = (
+    setter: React.Dispatch<React.SetStateAction<Record<string, string>>>,
+    id: string,
+    text: string,
+    fallback = ""
+  ) => {
+    setter((prev) => {
+      const cur = (prev[id] ?? fallback).trim();
+      if (cur.includes(text)) return prev;
+      return { ...prev, [id]: cur ? `${cur}；${text}` : text };
+    });
   };
 
   const handleReviewSubmission = async (subId: string) => {
@@ -1532,7 +1558,11 @@ export default function PreServicePage() {
 
       {/* TAB 3: 心得与请假在线审阅 */}
       {activeTab === "inbox" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-4">
+          <p className="text-xs leading-5 text-secondary">
+            及时回应学员的每日心得和请假需求，让新师从职前第一天感受到团队的温度。
+          </p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <BentoCard className="space-y-3">
             <h2 className="font-bold text-sm flex items-center gap-1.5">
               <BookOpen className="w-4 h-4 text-brand" aria-hidden="true" />
@@ -1574,6 +1604,24 @@ export default function PreServicePage() {
                       </div>
                     )}
                     {canScore && (
+                      <>
+                      {!s.reviewedAt && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {REFLECTION_REPLY_STARTERS.map((tip) => (
+                            <button
+                              key={tip}
+                              type="button"
+                              onClick={() =>
+                                applyReplyStarter(setReviewComments, s.id, tip, s.reviewerComment ?? "")
+                              }
+                              className="surface-brand-soft inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold hover:border-(--brand-soft-border)"
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {tip}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className="flex gap-2">
                         <input
                           value={reviewComments[s.id] ?? s.reviewerComment ?? ""}
@@ -1591,6 +1639,7 @@ export default function PreServicePage() {
                           保存批注
                         </button>
                       </div>
+                      </>
                     )}
                   </BentoCard>
                 ))}
@@ -1643,6 +1692,24 @@ export default function PreServicePage() {
                     <div className="leading-relaxed">事由：{lv.reason}</div>
                     {lv.proofNote && <div className="text-secondary">说明：{lv.proofNote}</div>}
                     {(canScore || canException) && (
+                      <>
+                      {lv.status === "待审批" && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {LEAVE_REPLY_STARTERS.map((tip) => (
+                            <button
+                              key={tip}
+                              type="button"
+                              onClick={() =>
+                                applyReplyStarter(setLeaveNotes, lv.id, tip, lv.reviewerNote ?? "")
+                              }
+                              className="surface-brand-soft inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold hover:border-(--brand-soft-border)"
+                            >
+                              <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              {tip}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-2">
                         <input
                           value={leaveNotes[lv.id] ?? lv.reviewerNote ?? ""}
@@ -1667,12 +1734,14 @@ export default function PreServicePage() {
                           驳回
                         </button>
                       </div>
+                      </>
                     )}
                   </BentoCard>
                 ))}
               </div>
             )}
           </BentoCard>
+          </div>
         </div>
       )}
 

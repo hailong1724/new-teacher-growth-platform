@@ -3,7 +3,7 @@
 import { PracticePanel } from "./PracticePanel";
 import type { PracticeData } from "@/lib/practice";
 import { useEffect, useRef, useState } from "react";
-import { CheckCheck, Plus, Target } from "lucide-react";
+import { CheckCheck, Eye, Lock, Plus, Target } from "lucide-react";
 import { goalSources, growthStages, openGoals } from "@/lib/growth";
 import { BentoCard, InfoTip, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
@@ -47,10 +47,11 @@ function HandoffPanel({ handoff: h, write, receive, draft }: {
   return <div className="border-b border-(--border-subtle) pb-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 text-base font-bold"><CheckCheck size={18} className="text-(--growth-text)"/>带教交接</h2>
-      {h.receipt ? <span className="text-xs font-medium text-(--growth-text)">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认交接</span>
-        : write ? <button type="button" className={secondary} onClick={receive}>确认交接</button>
+      {h.receipt ? <span className="text-xs font-medium text-(--growth-text)">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认接棒</span>
+        : write ? <button type="button" className={secondary} onClick={receive}>确认接棒</button>
         : <span className="text-xs text-(--warm-text)">{h.mentorName ? `待 ${h.mentorName} 确认` : "待分配导师"}</span>}
     </div>
+    <p className="mt-2 text-xs leading-5 text-secondary">汇总职前、终试与岗前观察重点，帮助导师快速了解新师特点；点击「确认接棒」表示已阅并开启陪伴。</p>
     <div className="mt-3 grid gap-3 md:grid-cols-3">
       {sources.map(s => <div key={s.source} className="surface-subtle min-w-0 rounded-xl border p-3.5 text-xs leading-5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
@@ -61,15 +62,17 @@ function HandoffPanel({ handoff: h, write, receive, draft }: {
         {s.focus.map(title => <div key={title} className="flex items-start justify-between gap-3 py-1">
           <span>{title}</span>
           {draft && <button type="button" className="text-brand shrink-0 font-semibold hover:underline"
-            onClick={() => draft({ source: s.source, title })}>设为目标</button>}
+            onClick={() => draft({ source: s.source, title })}>共创培养目标</button>}
         </div>)}
       </div>)}
     </div>
     {write && <div className="mt-3 text-xs">
-      <InfoTip content="交接信息汇总自职前培训、终试反馈与岗前赛课；点击「设为目标」会生成培养目标，发布后新师可见。确认交接后系统会记录确认人与日期。" label="带教交接口径说明"/>
+      <InfoTip content="交接信息汇总自职前培训、终试反馈与岗前赛课；点击「共创培养目标」会生成培养目标，发布后新师可见。确认接棒后系统会记录确认人与日期。" label="带教交接口径说明"/>
     </div>}
     {(h.background || h.communication) && <SmoothDisclosure className="mt-3 text-xs leading-6 text-secondary"
-      summary="内部交接备注 · 新师不可见" summaryClassName="font-semibold">
+      summary={<span className="inline-flex flex-wrap items-center gap-1.5">内部交接备注
+        <StatusBadge tone="neutral" icon={<Lock className="size-3" aria-hidden="true"/>} label="仅导师与主管可见 · 新师不可见"/></span>}
+      summaryClassName="font-semibold">
       {h.background && <p>过往经历　{h.background}</p>}
       {h.communication && <p>沟通建议　{h.communication}</p>}
     </SmoothDisclosure>}
@@ -108,16 +111,19 @@ function GoalCard({ goal: g, plan, save }: { goal: Goal; plan: Plan; save: Save 
         </div>)}
       </SmoothDisclosure>
       {open && !action && (plan.self ? g.status === "待验证" ? <span className="text-xs text-(--warm-text)">已提交，等待导师反馈</span> :
-        <button type="button" className={primary} onClick={() => setAction("submit")}>提交练习</button>
+        <button type="button" className={primary} onClick={() => setAction("submit")}>记录本次练习感悟</button>
         : plan.write && <div className="flex flex-wrap gap-2">
           <button type="button" className={secondary} onClick={() => setAction("withdraw")}>撤回目标</button>
-          <button type="button" className={primary} onClick={() => setAction("achieve")}>记录验证</button>
+          <button type="button" className={primary} onClick={() => setAction("achieve")}>给出验证与鼓励</button>
         </div>)}
     </div>
     {action && <form className="mt-3 space-y-3 border-t border-(--border-subtle) pt-4 text-xs font-semibold" onSubmit={e => {
       e.preventDefault();
       save({ ...Object.fromEntries(new FormData(e.currentTarget)), action, goalId: g.id, version: g.version });
     }}>
+      <p className="flex items-center gap-1.5 font-semibold text-secondary">
+        <Eye className="size-3.5 shrink-0" aria-hidden="true"/>新师可见 · 提交后会同步显示在新师的成长轨迹中
+      </p>
       {!submit && !withdraw && <div className="grid gap-3 md:grid-cols-3">
         <SelectField label="验证结论" value={action} onChange={e => setAction(e.target.value)}>
           <option value="achieve">已达成</option><option value="continue">继续练习</option>
@@ -218,7 +224,8 @@ export function GrowthPlan({ teacherId, name, stage, selfOnly, refreshKey, onCha
           e.preventDefault();
           save({ action: "create", source: draft.source, ...Object.fromEntries(new FormData(e.currentTarget)) });
         }}>
-        <p className="text-(--brand-text)">来自{draft.source} · 发布后新师可见，请将建议改写为具体行动。</p>
+        <p className="flex flex-wrap items-center gap-1.5 text-(--brand-text)">来自{draft.source} · 请将建议改写为具体行动。
+          <StatusBadge tone="brand" icon={<Eye className="size-3" aria-hidden="true"/>} label="新师可见"/></p>
         <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
           <label>培养目标<input ref={title} name="title" required maxLength={100} defaultValue={draft.title} className={field}
             placeholder="例如，给学生留出独立思考的时间"/></label>

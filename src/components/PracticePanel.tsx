@@ -5,7 +5,7 @@ import { GrowthBrief } from "./GrowthAssistant";
 import { personalEvidence } from "@/lib/growth-brief";
 import { GrowthTrajectory } from "./GrowthTrajectory";
 import { useEffect, useRef, useState } from "react";
-import { BookOpenCheck, CalendarClock, Check, CircleDashed } from "lucide-react";
+import { BookOpenCheck, CalendarClock, Check, CircleDashed, Eye } from "lucide-react";
 import { courses, courseState, milestones, outcomes, practiceQueue, supports, type PracticeData, type PracticeRecord } from "@/lib/practice";
 import { InfoTip, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
 
@@ -74,7 +74,10 @@ function PracticeActions({ data, course, rows, save }: {
         relatedId: mode === "撤销" ? withdraw?.id : task?.id });
     }}>
       <p className="text-secondary">{course} · {mode === "撤销" ? `撤销「${withdraw?.kind}」后可重新录入，原记录保留` :
-        scheduling && task ? "新安排将替代当前复查任务" : recording ? "按真实发生日期记录" : mode} · 新师可见</p>
+        scheduling && task ? "新安排将替代当前复查任务" : recording ? "按真实发生日期记录" : mode}</p>
+      <p className="inline-flex items-center gap-1.5 rounded-full border border-(--brand-soft-border) surface-brand-soft px-2.5 py-1 font-semibold">
+        <Eye className="size-3 shrink-0" aria-hidden="true"/>新师可见 · 记录后会同步显示在新师的成长轨迹中
+      </p>
       <div className="grid gap-3 sm:grid-cols-3">
         {recording && <>
           <SelectField label="上岗节点" value={fact} onChange={e => setFact(e.target.value)}>
@@ -134,7 +137,10 @@ export function PracticePanel({ teacherId, data, save }: { teacherId: string; da
   const evidence = data.mentor || data.lead ? personalEvidence(data, course) : [];
   return <div ref={ref} id="practice" className="scroll-mt-20 space-y-3 border-t border-(--border-subtle) pt-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="flex items-center gap-2 text-base font-bold"><BookOpenCheck size={18} className="text-(--growth-text)"/>上岗与支持</h2>
+      <div className="min-w-0">
+        <h2 className="flex items-center gap-2 text-base font-bold"><BookOpenCheck size={18} className="text-(--growth-text)"/>上岗与支持</h2>
+        <p className="mt-1 text-xs leading-5 text-secondary">记录新师从建议试教、独立授课到持续带班的关键上岗脚步，以及团队提供的针对性支持。</p>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         {queue.some(q => q.course !== course) && queue.filter(q => q.course !== course).map(q =>
           <button type="button" key={q.course} onClick={() => setChoice(q.course)}
