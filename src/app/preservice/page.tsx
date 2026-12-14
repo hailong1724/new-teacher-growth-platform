@@ -22,7 +22,7 @@ import {
   UserX,
   Users,
 } from "lucide-react";
-import { useAuth } from "@/components/AuthContext";
+import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import {
   DEFAULT_STANDARD_TEMPLATE_ITEMS,
@@ -983,6 +983,7 @@ export default function PreServicePage() {
                       </td>
 
                       <td className="py-3 px-3 whitespace-nowrap space-y-1">
+                        {r.stage === "职前培训中" && <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />}
                         {canScore && (
                           <button
                             type="button"
@@ -1152,6 +1153,7 @@ export default function PreServicePage() {
                         )
                       ) : (
                         <>
+                          <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />
                           {canManageCohort && r.examCount === 0 && (
                             <button
                               type="button"

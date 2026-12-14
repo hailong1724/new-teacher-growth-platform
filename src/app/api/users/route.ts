@@ -8,6 +8,7 @@ import {
   parseStringListJson,
 } from "@/lib/domain";
 import { issueActivation, pendingActivation } from "@/lib/activation";
+import { canIssueActivation, canRequestActivation } from "@/lib/rbac";
 import { hashPassword } from "@/lib/security";
 
 function formatUserRow(u: {
@@ -192,37 +193,60 @@ export async function PATCH(req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
-    if (!userHasPermission(user, "manage_users")) {
+    const manageUsers = userHasPermission(user, "manage_users");
+    if (!canRequestActivation(permission => userHasPermission(user, permission))) {
       return NextResponse.json({ error: "无权修改员工账号" }, { status: 403 });
     }
 
     const body = await req.json();
-    const id = String(body.id || "").trim();
-    if (!id) {
+    const issuing = body?.action === "issue_activation";
+    if (!issuing && !manageUsers) {
+      return NextResponse.json({ error: "无权修改员工账号" }, { status: 403 });
+    }
+    const accountId = String(body?.id || "").trim();
+    const teacherProfileId = issuing ? String(body.teacherProfileId || "").trim() : "";
+    if (!accountId && !teacherProfileId) {
       return NextResponse.json({ error: "缺少账号 ID" }, { status: 400 });
     }
 
-    const target=await prisma.user.findUnique({where:{id}});
-    if (!target) return NextResponse.json({error:"账号不存在"},{status:404});
-    const teacher=normalizeRoles(target.rolesJson,target.role).includes("new_teacher");
-    if (body.action==="issue_activation") {
-      if (!teacher || !target.isActive)
-        return NextResponse.json({error:"仅可为已启用的新师账号签发激活码"},{status:400});
-      const {code,stored,expiresAt}=issueActivation(id);
-      const issued=await prisma.$transaction(async tx=>{
-        const result=await tx.user.updateMany({
-          where:{id,isActive:true,password:target.password,role:target.role,rolesJson:target.rolesJson},
-          data:{password:stored},
+    const target = await prisma.user.findUnique({
+      where: accountId ? { id: accountId } : { teacherProfileId },
+    });
+    if (!target) return NextResponse.json({ error: "账号不存在" }, { status: 404 });
+    const { id } = target;
+    if (issuing) {
+      // 保留未知角色，防止 normalizeRoles 的默认新师回退放宽签发范围。
+      const targetRoles = parseStringListJson(target.rolesJson, target.role);
+      if (!canIssueActivation(user, targetRoles) || (!manageUsers && target.role !== "new_teacher")) {
+        return manageUsers
+          ? NextResponse.json({ error: "仅可为新师账号签发激活码" }, { status: 400 })
+          : NextResponse.json({ error: "仅可为单角色新师账号签发激活码" }, { status: 403 });
+      }
+      if (!target.isActive) {
+        return NextResponse.json({ error: "仅可为已启用的新师账号签发激活码" }, { status: 400 });
+      }
+      const { code, stored, expiresAt } = issueActivation(id);
+      const issued = await prisma.$transaction(async tx => {
+        const result = await tx.user.updateMany({
+          where: {
+            id, isActive: true, password: target.password, role: target.role, rolesJson: target.rolesJson,
+            teacherProfileId: target.teacherProfileId, username: target.username, name: target.name,
+          },
+          data: { password: stored },
         });
         if (!result.count) return false;
-        await tx.configAuditLog.create({data:{
-          operatorName:user.name,operatorRole:user.role,summary:"签发新师个人激活码，账号 ID "+id,
-        }});
+        await tx.configAuditLog.create({
+          data: { operatorName: user.name, operatorRole: user.role, summary: "签发新师个人激活码，账号 ID " + id },
+        });
         return true;
       });
-      if (!issued) return NextResponse.json({error:"账号已变化，请刷新后重试"},{status:409});
-      return NextResponse.json({code,expiresAt},{headers:{"Cache-Control":"no-store"}});
+      if (!issued) return NextResponse.json({ error: "账号已变化，请刷新后重试" }, { status: 409 });
+      return NextResponse.json(
+        { code, expiresAt, username: target.username, name: target.name },
+        { headers: { "Cache-Control": "no-store" } }
+      );
     }
+    const teacher = normalizeRoles(target.rolesJson, target.role).includes("new_teacher");
     const data: Record<string, unknown> = {};
     if (body.name !== undefined && String(body.name).trim()) {
       data.name = String(body.name).trim();

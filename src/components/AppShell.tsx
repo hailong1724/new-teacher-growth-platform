@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ThemeSwitcher } from "./ThemeSwitcher";
-import { PermissionKey } from "@/lib/rbac";
+import { allowedImportKinds, PermissionKey } from "@/lib/rbac";
 import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
 import { ModalPortal } from "./ui/MotionPrimitives";
 
@@ -53,6 +53,7 @@ interface SettingsSubItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   permission: PermissionKey;
+  isVisible?: (can: (permission: PermissionKey) => boolean) => boolean;
 }
 
 const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
@@ -79,6 +80,7 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     label: "数据接入与导入",
     icon: Database,
     permission: "import_data",
+    isVisible: can => allowedImportKinds(can).length > 0,
   },
   {
     href: "/settings/audit",
@@ -87,6 +89,11 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     permission: "view_audit_logs",
   },
 ];
+
+const PRE_ONBOARD_STAGES = new Set([
+  "待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "职前淘汰",
+]);
+const CAMP_ROLES = WORKBENCH_ROLES.filter(role => role !== "principal" && role !== "hr_specialist");
 
 const NAV_ITEMS: NavItem[] = [
   {
@@ -151,8 +158,11 @@ const NAV_ITEMS: NavItem[] = [
     href: "/onboarding-camp",
     label: "岗前训练营",
     icon: Flame,
-    isVisible: (_u, can, hasRole) =>
-      hasRole(...WORKBENCH_ROLES, "mentor", "new_teacher") || can("manage_onboarding_camp"),
+    isVisible: (user, can, hasRole) => {
+      const onlyTeacher = hasRole("new_teacher") && !hasRole(...WORKBENCH_ROLES) && !hasRole("mentor");
+      if (onlyTeacher && user.teacherStage && PRE_ONBOARD_STAGES.has(user.teacherStage)) return false;
+      return hasRole(...CAMP_ROLES, "mentor", "new_teacher") || can("manage_onboarding_camp");
+    },
   },
   {
     href: "/my-growth",
@@ -207,7 +217,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   const [showPwdModal, setShowPwdModal] = useState(false);
-  const minimumPassword=hasRole("new_teacher")?12:6;
+  const minimumPassword = hasRole("new_teacher") ? 8 : 6;
   const [pwdForm, setPwdForm] = useState({ oldPassword: "", newPassword: "", confirmPassword: "" });
   const [pwdMsg, setPwdMsg] = useState("");
   const [pwdErr, setPwdErr] = useState("");
@@ -281,7 +291,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ? [user.project]
         : [];
   const visibleNav = NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole));
-  const visibleSettingsItems = SETTINGS_SUB_ITEMS.filter((item) => can(item.permission));
+  const visibleSettingsItems = SETTINGS_SUB_ITEMS.filter(item => item.isVisible?.(can) ?? can(item.permission));
   const isSettingsActive = pathname.startsWith("/settings");
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -667,11 +677,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">新密码（至少 {minimumPassword} 位）</label>
+              <label className="block font-semibold text-slate-600 mb-1">
+                {hasRole("new_teacher") ? "新密码（8 至 128 位，需含字母与数字）" : "新密码（至少 6 位）"}
+              </label>
               <input
                 required
                 type="password"
                 minLength={minimumPassword}
+                maxLength={hasRole("new_teacher") ? 128 : undefined}
                 value={pwdForm.newPassword}
                 onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -683,6 +696,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 required
                 type="password"
                 minLength={minimumPassword}
+                maxLength={hasRole("new_teacher") ? 128 : undefined}
                 value={pwdForm.confirmPassword}
                 onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
                 className="input-refined w-full px-3 py-2"

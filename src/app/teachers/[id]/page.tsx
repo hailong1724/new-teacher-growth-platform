@@ -56,7 +56,7 @@ import {
 
 const CLASS_ROLES = ["主班", "配班", "待定"];
 import { businessDate } from "@/lib/retention";
-import { useAuth } from "@/components/AuthContext";
+import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { PageWrapper, ScoreRing, ModalPortal } from "@/components/ui/MotionPrimitives";
 
 interface FullTeacher {
@@ -1132,6 +1132,7 @@ export default function TeacherDossierPage() {
 
         {/* Actions: Edit / Delete / Onboard / Churn */}
         <div className="flex flex-wrap items-center gap-2">
+          <IssueActivationButton key={teacher.id} teacherProfileId={teacher.id} name={teacher.name} />
           {can("manage_teachers") && (
             <button
               type="button"

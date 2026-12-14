@@ -8,6 +8,9 @@ import {
   userHasRole,
 } from "@/lib/auth";
 import { RoleKey, parseStringListJson } from "@/lib/domain";
+import { growthStages, growthSummary } from "@/lib/growth";
+import { canRecordPractice, practiceQueue, type EventFields } from "@/lib/practice";
+import { businessDate } from "@/lib/retention";
 import { notifyBusinessEvent, sendWebhookNotification } from "@/lib/notifications";
 
 interface TodoItem {
@@ -17,6 +20,28 @@ interface TodoItem {
   count: number;
   linkUrl: string;
   severity: "info" | "warning" | "urgent";
+}
+
+const practiceSelect = {
+  project: true, classRole: true, stage: true, onboardDate: true,
+  practiceEvents: { select: {
+    id: true, project: true, classRole: true, course: true, revision: true, kind: true,
+    relatedId: true, occurredOn: true, category: true, owner: true, dueDate: true,
+  } },
+} as const;
+
+function countPractice(
+  teachers: Array<{
+    project: string; classRole: string; stage: string; onboardDate: string | null; practiceEvents: EventFields[];
+  }>,
+  owner: "导师" | "项目",
+  today: string
+) {
+  return teachers.reduce((count, t) => {
+    if (!canRecordPractice(t.stage, t.onboardDate, today)) return count;
+    const tasks = practiceQueue(t.practiceEvents, t.project, t.classRole, today);
+    return count + tasks.filter(task => task.owner === owner).length;
+  }, 0);
 }
 
 function isNotificationVisibleToUser(
@@ -47,6 +72,9 @@ export async function GET() {
     const globalScope = hasGlobalTeacherScope(user);
     const scopedProjects = getScopedProjects(user);
     const todos: TodoItem[] = [];
+    const today = businessDate();
+    const excludeSelf = userHasRole(user, "new_teacher") && user.teacherProfileId
+      ? { id: { not: user.teacherProfileId } } : {};
 
     if (userHasPermission(user, "approve_probation")) {
       const probWhere =
@@ -76,7 +104,7 @@ export async function GET() {
           category: "跨项目转岗",
           title: `有 ${transferCount} 位候选人待确认跨项目转岗接收`,
           count: transferCount,
-          linkUrl: "/final-exam",
+          linkUrl: "/admissions?queue=transfer",
           severity: "warning",
         });
       }
@@ -94,8 +122,8 @@ export async function GET() {
       if (alertCount > 0) {
         todos.push({
           id: "todo-teaching-alerts",
-          category: "上课预警",
-          title: `有 ${alertCount} 条动态上课预警待教研介入解除`,
+          category: "需协助与亮灯",
+          title: `有 ${alertCount} 条带教协助与自动亮灯待跟进`,
           count: alertCount,
           linkUrl: "/mentors",
           severity: "urgent",
@@ -159,6 +187,58 @@ export async function GET() {
       }
     }
 
+    if (userHasPermission(user, "score_preservice")) {
+      const inbox = {
+        teacher: {
+          stage: "职前培训中",
+          ...(globalScope ? {} : { project: { in: scopedProjects ?? [] } }),
+          ...excludeSelf,
+        },
+        OR: [{ enrollmentId: null }, { enrollment: { status: "已入营" } }],
+      };
+      const [leaves, submissions] = await Promise.all([
+        prisma.leaveRequest.count({ where: { ...inbox, status: "待审批" } }),
+        prisma.preServiceSubmission.count({ where: { ...inbox, reviewedBy: "" } }),
+      ]);
+      const count = leaves + submissions;
+      if (count > 0) {
+        todos.push({
+          id: "todo-preservice-inbox",
+          category: "职前审阅",
+          title: `有 ${leaves} 条请假待审批、${submissions} 篇心得待审阅`,
+          count,
+          linkUrl: "/preservice",
+          severity: "warning",
+        });
+      }
+    }
+
+    // 项目操作只覆盖本人负责的项目，兼任全局角色也不扩大上岗任务范围。
+    if (userHasPermission(user, "manage_practice") && user.projects.length) {
+      const teachers = await prisma.teacherProfile.findMany({
+        where: {
+          ...excludeSelf,
+          project: { in: user.projects },
+          stage: { in: growthStages },
+          onboardDate: { lte: today },
+          churnRecord: null,
+          practiceEvents: { some: {} },
+        },
+        select: practiceSelect,
+      });
+      const count = countPractice(teachers, "项目", today);
+      if (count > 0) {
+        todos.push({
+          id: "todo-project-practice",
+          category: "上岗与支持",
+          title: `有 ${count} 项试教、上岗回访或项目复查待处理`,
+          count,
+          linkUrl: "/",
+          severity: "warning",
+        });
+      }
+    }
+
     if (userHasPermission(user, "handle_support_tickets")) {
       const ticketCount = await prisma.teacherSupportTicket.count({
         where: { status: "待跟进" },
@@ -177,8 +257,42 @@ export async function GET() {
 
     if (userHasRole(user, "mentor")) {
       const menteeFilter = user.mentorProfileId
-        ? { OR: [{ mentorId: user.mentorProfileId }, { mentorName: user.name }] }
-        : { mentorName: user.name };
+        ? { mentorId: user.mentorProfileId }
+        : { mentorId: null, mentorName: user.name };
+
+      // 与 /mentor 的成长计划一致，仅按当前绑定的导师档案匹配，不能凭同名认领交接。
+      if (user.mentorProfileId) {
+        const activeMentees = { ...menteeFilter, ...excludeSelf, stage: { in: growthStages } };
+        const [mentees, pending] = await Promise.all([
+          prisma.teacherProfile.findMany({
+            where: activeMentees,
+            select: {
+              ...practiceSelect,
+              mentorId: true,
+              assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true } },
+              handoffReceipts: {
+                where: { mentorId: user.mentorProfileId },
+                select: { mentorId: true, assignmentId: true },
+              },
+            },
+          }),
+          prisma.growthGoal.count({ where: { status: "待验证", teacher: activeMentees } }),
+        ]);
+        const handoffs = mentees.filter(t => !growthSummary({ ...t, growthGoals: [] }, today).received).length;
+        const practice = countPractice(mentees, "导师", today);
+        if (handoffs > 0) todos.push({
+          id: "todo-mentor-handoff", category: "带教交接",
+          title: `有 ${handoffs} 位新师待确认交接`, count: handoffs, linkUrl: "/mentor", severity: "warning",
+        });
+        if (pending > 0) todos.push({
+          id: "todo-mentor-verify", category: "成长目标",
+          title: `有 ${pending} 项成长目标待验证`, count: pending, linkUrl: "/mentor", severity: "info",
+        });
+        if (practice > 0) todos.push({
+          id: "todo-mentor-practice", category: "带教支持",
+          title: `有 ${practice} 项上岗支持待导师反馈`, count: practice, linkUrl: "/mentor", severity: "warning",
+        });
+      }
 
       const returnedCount = await prisma.probationReview.count({
         where: { status: "已退回重评", teacher: menteeFilter },
