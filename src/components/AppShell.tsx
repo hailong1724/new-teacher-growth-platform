@@ -32,6 +32,7 @@ import {
   FileSearch,
   Lock,
   ShieldCheck,
+  Layers,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ThemeSwitcher } from "./ThemeSwitcher";
@@ -93,6 +94,24 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     permission: "view_audit_logs",
   },
 ];
+
+/** 各角色默认聚焦的核心导航（主导航区），其余可见项折叠进「更多视角」。 */
+const ROLE_PRIMARY_NAV: Record<RoleKey, readonly string[]> = {
+  principal: ["/", "/admissions", "/analytics"],
+  director: ["/", "/admissions", "/analytics", "/teachers"],
+  teaching_center_mgr: ["/", "/admissions", "/analytics", "/teachers", "/mentors"],
+  project_manager: ["/", "/admissions", "/final-exam", "/mentors"],
+  project_supervisor: ["/", "/admissions", "/final-exam", "/mentors"],
+  hr_lead: ["/", "/admissions", "/teachers", "/analytics"],
+  hr_specialist: ["/", "/admissions", "/teachers"],
+  training_lead: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
+  training_specialist: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
+  trainer: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
+  mentor_supervisor: ["/", "/mentors", "/teachers"],
+  mentor: ["/mentor", "/onboarding-camp"],
+  new_teacher: ["/my-growth", "/onboarding-camp"],
+  sys_admin: ["/", "/teachers", "/analytics"],
+};
 
 const PRE_ONBOARD_STAGES = new Set([
   "待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "职前淘汰",
@@ -188,7 +207,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, roleInfo, loading, can, hasRole, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(() => pathname.startsWith("/settings"));
 
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [notifData, setNotifData] = useState<{
@@ -276,6 +295,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     fetchNotifications();
   };
 
+  // 主导航（角色核心项）/「更多视角」折叠分组，登录信息加载前保持空数组以稳定 Hook 顺序
+  const userRoles = user
+    ? user.roles && user.roles.length > 0
+      ? user.roles
+      : [user.role]
+    : [];
+  const userProjects =
+    user && user.projects && user.projects.length > 0
+      ? user.projects
+      : user && user.project
+        ? [user.project]
+        : [];
+  const visibleNav = user
+    ? NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole))
+    : [];
+  const visibleSettingsItems = user
+    ? SETTINGS_SUB_ITEMS.filter((item) => item.isVisible?.(can) ?? can(item.permission))
+    : [];
+  const isSettingsActive = pathname.startsWith("/settings");
+
+  const primaryHrefs = new Set(userRoles.flatMap((r) => ROLE_PRIMARY_NAV[r] ?? []));
+  const primaryNavMatched = visibleNav.filter((item) => primaryHrefs.has(item.href));
+  const primaryNav = primaryNavMatched.length > 0 ? primaryNavMatched : visibleNav;
+  const secondaryNav =
+    primaryNavMatched.length > 0
+      ? visibleNav.filter((item) => !primaryHrefs.has(item.href))
+      : [];
+  const isSecondaryActive = secondaryNav.some((item) =>
+    item.href === "/" ? pathname === "/" : pathname.startsWith(item.href)
+  );
+
+  const [moreOpen, setMoreOpen] = useState(() => isSecondaryActive);
+  useEffect(() => {
+    if (isSecondaryActive) setMoreOpen(true);
+  }, [isSecondaryActive]);
+
   if (pathname === "/login") {
     return <>{children}</>;
   }
@@ -287,17 +342,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
-
-  const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
-  const userProjects =
-    user.projects && user.projects.length > 0
-      ? user.projects
-      : user.project
-        ? [user.project]
-        : [];
-  const visibleNav = NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole));
-  const visibleSettingsItems = SETTINGS_SUB_ITEMS.filter(item => item.isVisible?.(can) ?? can(item.permission));
-  const isSettingsActive = pathname.startsWith("/settings");
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -379,7 +423,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {visibleNav.map((item) => {
+        {primaryNav.map((item) => {
           const Icon = item.icon;
           const active =
             item.href === "/"
@@ -428,6 +472,105 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </Link>
           );
         })}
+
+        {secondaryNav.length > 0 && (
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setMoreOpen((prev) => !prev)}
+              aria-expanded={moreOpen}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm motion-safe:transition-colors group cursor-pointer ${
+                isSecondaryActive ? "sidebar-group-active" : "sidebar-nav-item"
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-lg flex items-center justify-center motion-safe:transition-colors"
+                  style={{
+                    background: isSecondaryActive
+                      ? "var(--sidebar-active-icon-bg)"
+                      : "var(--sidebar-icon-bg)",
+                    color: isSecondaryActive
+                      ? "var(--sidebar-group-active-text)"
+                      : "var(--sidebar-icon-color)",
+                  }}
+                >
+                  <Layers className="w-4 h-4 shrink-0" />
+                </div>
+                <span className="truncate font-semibold text-[13px]">更多视角</span>
+                <span
+                  className="shrink-0 rounded-full px-1.5 text-[10px] font-extrabold tabular-nums"
+                  style={{
+                    background: "var(--sidebar-icon-bg)",
+                    color: "var(--sidebar-icon-color)",
+                  }}
+                >
+                  {secondaryNav.length}
+                </span>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 opacity-70 motion-safe:transition-transform motion-safe:duration-200 ${
+                  moreOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            <AnimatePresence initial={false}>
+              {moreOpen && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.2, ease: "easeInOut" }}
+                  className="overflow-hidden"
+                >
+                  <div
+                    className="ml-4 pl-3 mt-1 border-l space-y-1"
+                    style={{ borderColor: "var(--sidebar-guide-border)" }}
+                  >
+                    {secondaryNav.map((item) => {
+                      const Icon = item.icon;
+                      const active =
+                        item.href === "/"
+                          ? pathname === "/"
+                          : pathname.startsWith(item.href);
+                      return (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          aria-current={active ? "page" : undefined}
+                          onClick={() => setMobileOpen(false)}
+                          className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
+                            active ? "sidebar-nav-active" : "sidebar-nav-item"
+                          }`}
+                        >
+                          {active && (
+                            <motion.div
+                              layoutId={reduce ? undefined : "sidebar-active-pill"}
+                              transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                              className="absolute inset-0 rounded-xl sidebar-active-pill"
+                            />
+                          )}
+                          <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                            <Icon className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                            <span className="truncate font-semibold text-[13px]">
+                              {item.label}
+                            </span>
+                          </div>
+                          <ChevronRight
+                            className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
+                              active ? "opacity-80" : "opacity-0 group-hover:opacity-60"
+                            }`}
+                          />
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
 
         {visibleSettingsItems.length > 0 && (
           <div className="pt-1">
