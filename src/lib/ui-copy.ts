@@ -1,0 +1,93 @@
+import { ROLES, type RoleKey } from "./domain";
+
+const TEACHER_STAGE_LABELS: Record<string, string> = {
+  待入营: "等待入营",
+  职前培训中: "职前成长营进行中",
+  二培待分班: "等待安排新一轮培训",
+  待总监审批: "入职审核进行中",
+  待人力核验: "入职审核进行中",
+  待校长终审: "入职审核进行中",
+  待入职: "准备入职",
+  岗前培训中: "岗前成长营进行中",
+  项目试用期: "带教成长期",
+  独立阶段: "独立授课阶段",
+  职前淘汰: "本轮培训已结束",
+  试用期淘汰: "试用期已结束",
+  短期离职: "已离职",
+  常规离职: "已离职",
+};
+
+const STAFF_STAGE_LABELS: Record<string, string> = {
+  职前淘汰: "职前未通过",
+  试用期淘汰: "试用期未通过",
+};
+
+/**
+ * 将数据库存储的阶段名称映射为更温暖、直观的界面展示文案；
+ * 不改变筛选值、请求参数或数据库原始枚举。
+ */
+export function displayStageLabel(
+  stage: string,
+  audience: "teacher" | "staff" = "staff"
+): string {
+  const raw = (stage || "").trim();
+  if (!raw) return "状态待更新";
+  if (audience === "teacher") {
+    return TEACHER_STAGE_LABELS[raw] || raw;
+  }
+  return STAFF_STAGE_LABELS[raw] || raw;
+}
+
+const ROLE_DISPLAY_ALIASES: Record<string, string> = {
+  executive: "素养智学部总监",
+  hr: "人力招聘主管",
+  training_ops: "新师培训主管",
+  hr_verify: "人力核验",
+};
+
+/**
+ * 将内部角色英文键名映射为自然中文岗位称呼。
+ */
+export function displayRoleLabel(roleKey?: string | null): string {
+  const key = (roleKey || "").trim();
+  if (!key) return "团队成员";
+  if (key in ROLES) {
+    return ROLES[key as RoleKey].label;
+  }
+  return ROLE_DISPLAY_ALIASES[key] || key;
+}
+
+/**
+ * 温和展示列表或卡片上的提示标签（如将“GPI心理风险:高”转为暖心关注提示），
+ * 不改变底层统计或风险判断逻辑。
+ */
+export function displayRiskBadgeLabel(label: string): string {
+  const raw = (label || "").trim();
+  if (raw === "GPI心理风险:高") return "情绪与适应需重点关注";
+  if (raw === "GPI心理风险:中") return "情绪与适应需关注";
+  if (raw.startsWith("GPI心理风险:")) {
+    return `适应状态关注：${raw.slice("GPI心理风险:".length).trim()}`;
+  }
+  return raw;
+}
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  view_gpi: "查看测评详情",
+  preview_gpi_pdf: "在线预览测评报告",
+  download_gpi_pdf: "下载测评报告",
+  export_excel: "导出报表",
+  unlock_probation: "重新开放转正审批",
+  delete_metrics: "删除月度记录",
+  delete_mentorship_log: "删除带教记录",
+  delete_teacher: "删除未入职档案",
+  revoke_churn: "撤销离职登记",
+  update_churn: "更正离职信息",
+};
+
+/**
+ * 将审计与隐私查看动作英文键映射为易懂的中文说明。
+ */
+export function displayAuditActionLabel(action: string): string {
+  const key = (action || "").trim();
+  return AUDIT_ACTION_LABELS[key] || "系统操作记录";
+}

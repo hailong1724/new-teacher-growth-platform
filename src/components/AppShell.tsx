@@ -76,20 +76,20 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
   },
   {
     href: "/settings/rules",
-    label: "业务规则与字典",
+    label: "业务规则与提醒",
     icon: Sliders,
     permission: "manage_config",
   },
   {
     href: "/settings/import",
-    label: "数据接入与导入",
+    label: "批量导入资料",
     icon: Database,
     permission: "import_data",
     isVisible: can => allowedImportKinds(can).length > 0,
   },
   {
     href: "/settings/audit",
-    label: "敏感数据审计",
+    label: "隐私查看记录",
     icon: FileSearch,
     permission: "view_audit_logs",
   },
@@ -618,6 +618,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className="ml-4 pl-3 mt-1 border-l space-y-1"
                     style={{ borderColor: "var(--sidebar-guide-border)" }}
                   >
+                    <Link
+                      href="/settings"
+                      aria-current={pathname === "/settings" ? "page" : undefined}
+                      onClick={() => setMobileOpen(false)}
+                      className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
+                        pathname === "/settings" ? "sidebar-nav-active" : "sidebar-nav-item"
+                      }`}
+                    >
+                      {pathname === "/settings" && (
+                        <motion.div
+                          layoutId={reduce ? undefined : "sidebar-active-pill"}
+                          transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                          className="absolute inset-0 rounded-xl sidebar-active-pill"
+                        />
+                      )}
+                      <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                        <Settings className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                        <span className="truncate font-semibold text-[13px]">
+                          设置中心总览
+                        </span>
+                      </div>
+                      <ChevronRight
+                        className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
+                          pathname === "/settings" ? "opacity-80" : "opacity-0 group-hover:opacity-60"
+                        }`}
+                      />
+                    </Link>
                     {visibleSettingsItems.map((sub) => {
                       const SubIcon = sub.icon;
                       const active =
