@@ -152,10 +152,10 @@ const REFLECTION_REPLY_STARTERS = [
   "辛苦啦，有疑问随时课后找培训师一起磨课",
 ] as const;
 
-/** 请假审批暖心话术：一键填入审批意见，让学员感受到团队的关照 */
+/** 请假反馈暖心话术：结论中立，方便配合同意或驳回意见一并使用 */
 const LEAVE_REPLY_STARTERS = [
-  "已同意请假，注意休息保重身体，落下的课程资料会同步给你",
-  "已收到并批准，办完事安心回来继续跟上节奏",
+  "已收到请假申请，请提前做好课程资料与工作衔接",
+  "请假事由已阅，如有补充说明或补课安排可随时反馈",
 ] as const;
 
 function parseScores(raw?: string | null): Record<string, number> {

@@ -674,23 +674,6 @@ export default function MentorWorkbenchPage() {
                       <option key={lv} value={lv}>{lv}</option>
                     ))}
                   </SelectField>
-                  <div className="col-span-2">
-                    <ScoreStepper
-                      allowEmpty
-                      min={0}
-                      max={100}
-                      label="评分"
-                      hint="（选填）"
-                      placeholder="未评分"
-                      value={logForm.score === "" ? "" : Number(logForm.score)}
-                      onChange={(v) => setLogForm({ ...logForm, score: v === "" ? "" : String(v) })}
-                      quickValues={[
-                        { label: "80", value: 80 },
-                        { label: "90", value: 90 },
-                        { label: "95", value: 95 },
-                      ]}
-                    />
-                  </div>
                 </div>
 
                 {can("record_mentorship") && <MentorDraft
@@ -781,17 +764,46 @@ export default function MentorWorkbenchPage() {
                   />
                 </div>
 
+                <div className="surface-subtle space-y-2 rounded-xl border border-(--border-subtle) p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold">内部带教评分（选填）</h3>
+                    <StatusBadge
+                      tone="neutral"
+                      icon={<Lock className="size-3" aria-hidden="true" />}
+                      label="单次分对新师隐藏"
+                    />
+                  </div>
+                  <p className="leading-5 text-secondary">
+                    单次评分仅用于内部能力雷达统计，新师不会看到本次具体分数。
+                  </p>
+                  <ScoreStepper
+                    allowEmpty
+                    min={0}
+                    max={100}
+                    label="评分"
+                    hint="（选填）"
+                    placeholder="未评分"
+                    value={logForm.score === "" ? "" : Number(logForm.score)}
+                    onChange={(v) => setLogForm({ ...logForm, score: v === "" ? "" : String(v) })}
+                    quickValues={[
+                      { label: "80", value: 80 },
+                      { label: "90", value: 90 },
+                      { label: "95", value: 95 },
+                    ]}
+                  />
+                </div>
+
                 <div className="surface-warm-soft space-y-2.5 rounded-xl border p-3.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold">需要团队一起帮忙？</h3>
                     <StatusBadge
                       tone="warm"
                       icon={<Lock className="size-3" aria-hidden="true" />}
-                      label="仅导师主管与项目可见，新师不可见"
+                      label="对新师隐藏 · 内部管理协同可见"
                     />
                   </div>
                   <p className="leading-5 text-secondary">
-                    遇到排班压力、教研难点或情绪波动时选一项，主管与项目会收到协同提醒。
+                    遇到排班压力、教研难点或情绪波动时选一项，将同步给项目主管、导师主管、教管及总监团队协同跟进（若已开启群机器人提醒也会同步推送），新师本人不可见。
                   </p>
                   <div>
                     <SelectField
@@ -808,7 +820,7 @@ export default function MentorWorkbenchPage() {
                       ))}
                     </SelectField>
                     <p className="text-muted text-[11px] leading-4 mt-1">
-                      选择跨角色协助后，会自动同步到项目主管的「上岗与支持」跟进队列，无需另填表单。
+                      选择后会自动进入管理协同待办队列，无需另填表单。
                     </p>
                     <div className="mt-1">
                       <InfoTip
@@ -923,8 +935,12 @@ export default function MentorWorkbenchPage() {
                       {l.observation && <p className="text-(--growth-text) break-words">
                         {l.observation.dimension} · {l.observation.setting} · {l.observation.level}　{l.observation.evidence}
                       </p>}
-                      {l.strengths && <p>{l.strengths}</p>}
-                      {l.improvements && <p>{l.improvements}</p>}
+                      {!(l.logType === "新师自打卡" && l.mentorReply) && (
+                        <>
+                          {l.strengths && <p>{l.strengths}</p>}
+                          {l.improvements && <p>{l.improvements}</p>}
+                        </>
+                      )}
                       {l.mentorReply && (
                         <div className="space-y-1.5">
                           {l.logType === "新师自打卡" && (

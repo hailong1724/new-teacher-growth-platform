@@ -564,22 +564,23 @@ export default function DashboardPage() {
             <strong>新师原话：</strong>
             {activeTicket.content}
           </div>
+          <div className="text-xs">
+            <SelectField
+              label="跟进状态（变更后将同步显示在新师的求助记录中）"
+              value={ticketReplyForm.status}
+              onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
+            >
+              <option value="待跟进">待跟进</option>
+              <option value="跟进中">跟进中</option>
+              <option value="已解决">已解决</option>
+            </SelectField>
+          </div>
           <div className="space-y-2.5 rounded-xl border border-(--border-subtle) surface-subtle p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-sm font-bold">
                 <Lock className="w-4 h-4 text-secondary" aria-hidden="true" /> 内部协同备忘
               </h3>
               <StatusBadge tone="neutral" label="仅支持团队可见，新师不可见" />
-            </div>
-            <div className="text-xs">
-              <SelectField label="跟进状态"
-                value={ticketReplyForm.status}
-                onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
-              >
-                <option value="待跟进">待跟进</option>
-                <option value="跟进中">跟进中</option>
-                <option value="已解决">已解决</option>
-              </SelectField>
             </div>
             <div className="text-xs">
               <label className="block font-semibold text-secondary mb-1">内部跟进记录</label>

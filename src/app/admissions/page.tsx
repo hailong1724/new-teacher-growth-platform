@@ -690,12 +690,66 @@ export default function AdmissionsPage() {
                 {/* 4-Step Relay Progress Strip */}
                 {(() => {
                   const flowGates = ["trainer", "director", "hr", "principal"] as const;
+                  const isRejected =
+                    t.admissionGate === "rejected" || ["职前淘汰", "不通过"].includes(t.stage);
+                  const isRetrain = t.stage === "二培待分班";
+                  const isTransferPending = Boolean(t.pendingTransferProject);
+                  const relayDone =
+                    !isRejected &&
+                    !isRetrain &&
+                    (["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage) ||
+                      t.admissionGate === "approved");
+
+                  if (isRejected) {
+                    return (
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                        <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
+                          <XCircle className="w-3 h-3 shrink-0" />
+                          本轮暂不录用（流程已结束）
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (isRetrain) {
+                    return (
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                        <span className="surface-warm-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
+                          已退回二培待分班池（待重新参训后再进入终试定岗）
+                        </span>
+                      </div>
+                    );
+                  }
+
                   const cur = flowGates.indexOf(
                     (flowGates as readonly string[]).includes(t.admissionGate)
                       ? (t.admissionGate as (typeof flowGates)[number])
                       : "trainer"
                   );
-                  const relayDone = ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage);
+
+                  if (isTransferPending) {
+                    return (
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                        <span className="surface-growth-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          1. {GATE_LABEL.trainer}（已通过）
+                        </span>
+                        <span className="h-px w-4 shrink-0 bg-(--growth-color)" />
+                        <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-extrabold whitespace-nowrap">
+                          跨项目接收确认（待「{t.pendingTransferProject}」接收）
+                        </span>
+                        {flowGates.slice(1).map((g, offset) => (
+                          <React.Fragment key={g}>
+                            <span className="h-px w-4 shrink-0 bg-(--border-subtle)" />
+                            <span className="surface-subtle text-muted inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
+                              {offset + 2}. {GATE_LABEL[g]}（待流转）
+                            </span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    );
+                  }
+
                   return (
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
                       {flowGates.map((g, idx) => {
@@ -844,7 +898,11 @@ export default function AdmissionsPage() {
                     </>
                   ) : (
                     <>
-                      <option value="通过">通过（进入下一位审批人）</option>
+                      <option value="通过">
+                        {modalTarget.gate === "principal"
+                          ? "通过（完成录用，转入待入职）"
+                          : "通过（进入下一位审批人）"}
+                      </option>
                       <option
                         value="二培"
                         disabled={modalTarget.teacher.trainingRound > data.maxRetrainRounds}
@@ -877,13 +935,21 @@ export default function AdmissionsPage() {
               <Info className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
                 {decision === "通过"
-                  ? "通过：进入下一位审批人"
+                  ? modalTarget.gate === "principal"
+                    ? "终审通过：候选人正式完成录用，转入「待入职」阶段"
+                    : modalTarget.gate === "hr"
+                      ? "核验通过：提交校长进行最终审批"
+                      : modalTarget.gate === "director"
+                        ? "项目审批通过：进入人力入职资料核验"
+                        : transferProject
+                          ? `定档通过并建议转岗：先送往「${transferProject}」项目主管确认接收`
+                          : "培训师定档通过：进入项目主管审批"
                   : decision === "二培"
                     ? "二培：回到职前二培待分班池，可重新参训"
                     : decision === "不通过"
                       ? "不通过：结束本轮录用流程"
                       : decision === "退回补资料"
-                        ? "退回补资料：退回候选人补充材料后重新提交"
+                        ? "退回补资料：记录需补充资料说明，候选人仍留在人力核验队列待跟进"
                         : "核验备注：仅记录本次核验情况，不推进审批"}
               </span>
             </div>

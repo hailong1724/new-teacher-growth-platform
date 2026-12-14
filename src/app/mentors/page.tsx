@@ -102,6 +102,18 @@ interface AssignLog {
   teacher: { name: string; project: string };
 }
 
+const UNAVAILABLE_MENTOR_STATUSES = ["暂停带教", "暂休", "停用"] as const;
+
+function isMentorUnavailableStatus(status: string): boolean {
+  return UNAVAILABLE_MENTOR_STATUSES.includes(
+    status as (typeof UNAVAILABLE_MENTOR_STATUSES)[number]
+  );
+}
+
+function isMentorAvailable(m: MentorRow): boolean {
+  return !isMentorUnavailableStatus(m.status) && m.activeCount < m.maxCapacity;
+}
+
 export default function MentorManagementPage() {
   const { can } = useAuth();
   const [tab, setTab] = useState<"unassigned" | "pool" | "alerts" | "stats">("unassigned");
@@ -161,6 +173,7 @@ export default function MentorManagementPage() {
     mentor: MentorRow;
   } | null>(null);
   const [pairReason, setPairReason] = useState("");
+  const [pairErr, setPairErr] = useState("");
   const [pairSubmitting, setPairSubmitting] = useState(false);
 
   const canManage = can("manage_mentors");
@@ -205,7 +218,7 @@ export default function MentorManagementPage() {
         const sameProj = m.project === t.project ? 2 : 0;
         const sameCampus =
           t.targetCampus && m.campus && m.campus === t.targetCampus ? 1 : 0;
-        const available = m.status !== "暂停带教" && m.activeCount < m.maxCapacity ? 4 : 0;
+        const available = isMentorAvailable(m) ? 4 : 0;
         return available + sameProj + sameCampus;
       };
       return score(b) - score(a);
@@ -219,10 +232,11 @@ export default function MentorManagementPage() {
     const isCrossProject = mentor.project !== teacher.project;
     const reason = pairReason.trim();
     if (isCrossProject && !reason) {
-      setErr("跨项目借调导师必须填写借调说明");
+      setPairErr("跨项目借调导师必须填写借调说明");
       return;
     }
     setErr("");
+    setPairErr("");
     setMsg("");
     setPairSubmitting(true);
     try {
@@ -235,17 +249,18 @@ export default function MentorManagementPage() {
           reason: isCrossProject ? reason : reason || "新师初始分配",
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErr(data.error || "配对失败");
+        setPairErr(data.error || "配对失败");
         return;
       }
       setPairModalTarget(null);
       setPairReason("");
-      setMsg(
-        `配对成功！已为「${teacher.name}」匹配导师「${mentor.name}」，并同步前 4 周带教重点待导师确认接棒。`
-      );
+      setPairErr("");
+      setMsg(`配对成功！已为「${teacher.name}」匹配导师「${mentor.name}」。`);
       load();
+    } catch {
+      setPairErr("网络异常，配对未能提交，请稍后重试");
     } finally {
       setPairSubmitting(false);
     }
@@ -398,7 +413,7 @@ export default function MentorManagementPage() {
 
   const totalOverdue = mentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
   const remainingSlots = mentors.reduce(
-    (sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount),
+    (sum, m) => sum + (isMentorAvailable(m) ? m.maxCapacity - m.activeCount : 0),
     0
   );
   const poolCampuses = Array.from(
@@ -415,8 +430,7 @@ export default function MentorManagementPage() {
   const candidateMentors = selectedTeacher
     ? sortMentorsForTeacher(selectedTeacher).filter((m) => {
         if (matchFilter === "sameProject") return m.project === selectedTeacher.project;
-        if (matchFilter === "available")
-          return m.status !== "暂停带教" && m.activeCount < m.maxCapacity;
+        if (matchFilter === "available") return isMentorAvailable(m);
         return true;
       })
     : [];
@@ -515,6 +529,7 @@ export default function MentorManagementPage() {
                         aria-pressed={active}
                         onClick={() => setSelectedTeacherId(t.id)}
                         onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             setSelectedTeacherId(t.id);
@@ -590,7 +605,7 @@ export default function MentorManagementPage() {
                           m.campus &&
                           m.campus === selectedTeacher.targetCampus
                       );
-                      const paused = m.status === "暂停带教";
+                      const paused = isMentorUnavailableStatus(m.status);
                       const full = m.activeCount >= m.maxCapacity;
                       return (
                         <div key={m.id} className="card-surface p-4 space-y-3 flex flex-col">
@@ -623,7 +638,7 @@ export default function MentorManagementPage() {
                                 当前带教 {m.activeCount} / {m.maxCapacity} 位
                               </span>
                               {paused ? (
-                                <StatusBadge tone="warm" label="暂停带教" />
+                                <StatusBadge tone="warm" label={m.status} />
                               ) : full ? (
                                 <StatusBadge tone="danger" label="名额已满" />
                               ) : (
@@ -671,6 +686,7 @@ export default function MentorManagementPage() {
                               disabled={paused || full}
                               onClick={() => {
                                 setPairReason("");
+                                setPairErr("");
                                 setErr("");
                                 setMsg("");
                                 setPairModalTarget({ teacher: selectedTeacher, mentor: m });
@@ -845,8 +861,8 @@ export default function MentorManagementPage() {
                     <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs mb-1">
                       <span className="text-secondary">带教名额</span>
                       <span className="font-semibold">
-                        {m.status === "暂停带教" ? (
-                          <StatusBadge tone="warm" label="暂停带教" />
+                        {isMentorUnavailableStatus(m.status) ? (
+                          <StatusBadge tone="warm" label={m.status} />
                         ) : full ? (
                           <StatusBadge tone="danger" label="名额已满" />
                         ) : (
@@ -1090,12 +1106,18 @@ export default function MentorManagementPage() {
         onClose={() => {
           setPairModalTarget(null);
           setPairReason("");
+          setPairErr("");
         }}
         maxWidth="max-w-md"
       >
         {pairModalTarget && (
           <form onSubmit={handlePairSubmit} className="space-y-4">
             <h2 className="text-lg font-extrabold">确认带教配对</h2>
+            {pairErr && (
+              <div role="alert" className="p-3 rounded-xl surface-danger-soft text-xs font-semibold">
+                {pairErr}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl surface-brand-soft p-4 text-sm font-bold">
               <span>
                 {pairModalTarget.teacher.name}（{pairModalTarget.teacher.project}）
@@ -1114,7 +1136,7 @@ export default function MentorManagementPage() {
               </div>
             )}
             <p className="text-xs text-secondary leading-relaxed">
-              确认后，系统会自动通知导师接棒，并在导师工作台同步展示新师的前 4 周带教重点。
+              确认后，系统会建立师徒配对，导师可在工作台看到新师档案与前 4 周带教重点。
             </p>
             {pairModalTarget.mentor.project !== pairModalTarget.teacher.project ? (
               <div>
@@ -1140,14 +1162,14 @@ export default function MentorManagementPage() {
                   htmlFor="pair-reason"
                   className="block text-xs font-semibold text-secondary mb-1"
                 >
-                  给导师的带教寄语或备注（选填）
+                  配对记录备注（选填，将记入配对变更日志，新师在档案日志中亦可见）
                 </label>
                 <textarea
                   id="pair-reason"
                   rows={2}
                   value={pairReason}
                   onChange={(e) => setPairReason(e.target.value)}
-                  placeholder="例如：这位新师沟通表达突出，可多给试讲机会..."
+                  placeholder="例如：同校区同项目就近带教，便于线下磨课交流..."
                   className="input-refined w-full px-3 py-2 text-sm"
                 />
               </div>
@@ -1285,7 +1307,7 @@ export default function MentorManagementPage() {
                   <option
                     key={m.id}
                     value={m.id}
-                    disabled={m.status === "暂停带教" || m.activeCount >= m.maxCapacity}
+                    disabled={isMentorUnavailableStatus(m.status) || m.activeCount >= m.maxCapacity}
                   >
                     {m.name}（{m.project} · {m.activeCount}/{m.maxCapacity}人）
                   </option>
