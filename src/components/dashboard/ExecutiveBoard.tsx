@@ -1,3 +1,4 @@
+import { displayStageLabel } from "@/lib/ui-copy";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
 import { AnimatedNumber } from "@/components/ui/MotionPrimitives";
 import { complaintStatus } from "@/lib/quality";
@@ -117,6 +118,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">新师经营驾驶舱</h1>
+          <p className="mt-1.5 text-sm leading-6 text-secondary">先看整体留存与入职进展，有待处理事项直接点右侧去办。</p>
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted"><CalendarDays size={14}/> 留存统计截至 {today} 零点</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -168,10 +170,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
             </BentoCard>;
           })}
         </div>
-        <div className="px-1 text-xs leading-5 text-muted">
+        <div className="flex items-center px-1 text-xs leading-5 text-muted">
           <button className="mr-2 font-semibold text-brand underline" aria-expanded={detail==="gaps"}
             onClick={()=>setDetail(detail==="gaps"?null:"gaps")}>{stats.reportMonth} 客诉待核对 {stats.gaps.length} 人 · {detail==="gaps"?"收起":"查看名单"}</button>
-          统计上月底前已入职且目前在试用或独立阶段的教师。漏填一项且另一项有客诉时，两份名单均列出。
+          <InfoTip label="查看客诉统计说明" content={<p>统计上月底前已入职且目前在试用或独立阶段的教师。漏填一项且另一项有客诉时，两份名单均列出。</p>} />
         </div>
         {detail && <BentoCard as="section" ariaLabel="指标名单">
           <div className="flex items-center justify-between text-sm font-bold">
@@ -186,7 +188,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
                 href={`/teachers/${t.id}?tab=${detail==="gaps" ? "mentor" : detail === "complaints" || detail === "regular" ? "probation" : "profile"}`}>
                 <span>{t.name}　{t.project}　{t.onboardDate} 入职</span>
                 <b>{detail === "retention" ? w.pending ? "观察中" : w.unknown ? "待核对" : w.left ? "期内离开" : "期末留存" :
-                  detail === "complaints" || detail === "gaps" ? `${stats.reportMonth} ${complaintStatus(report).label} 教学 ${report?.teachingComplaints??"—"} · 服务 ${report?.serviceComplaints??"—"}` : t.stage}</b>
+                  detail === "complaints" || detail === "gaps" ? `${stats.reportMonth} ${complaintStatus(report).label} 教学 ${report?.teachingComplaints??"—"} · 服务 ${report?.serviceComplaints??"—"}` : displayStageLabel(t.stage, "staff")}</b>
               </Link>;
             })}
             {!selectedRows.length && <EmptyState compact title="当前范围没有匹配的档案" />}
@@ -235,7 +237,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
       <section className="card-surface min-w-0 p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1"><h2 className="font-bold">各项目对比</h2>
-          <InfoTip label="查看项目对比统计口径说明" content={<>
+          <InfoTip label="查看项目对比统计说明" content={<>
             <p>括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
           </>} />
           </div>

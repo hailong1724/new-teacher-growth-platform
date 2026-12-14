@@ -1,6 +1,7 @@
 "use client";
 import { BentoCard, EmptyState, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
+import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
 import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
 import type { DashboardTeacher } from "@/lib/workbench";
@@ -73,6 +74,7 @@ interface TeacherItem extends DashboardTeacher {
 }
 
 interface MentorItem {
+  status?: string;
   id: string;
   name: string;
   project: string;
@@ -394,26 +396,25 @@ export default function DashboardPage() {
   );
 
 
-  const availableMentorSlots = mentorsList.reduce(
-    (sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount),
-    0
-  );
+  const availableMentorSlots = mentorsList
+    .filter((m) => !["暂停带教", "暂休", "停用"].includes(m.status ?? ""))
+    .reduce((sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount), 0);
   const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
 
 
   const renderAdmissionBanner = () => {
     const items: Array<{ label: string; count: number; href: string; tone: string }> = [];
     if (effectiveRole === "director" && admissionStats.directorCount > 0) {
-      items.push({ label: "待总监审批（Gate 2）", count: admissionStats.directorCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
+      items.push({ label: "待总监审批", count: admissionStats.directorCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (effectiveRole === "principal" && admissionStats.principalCount > 0) {
-      items.push({ label: "待校长终审确认（Gate 4）", count: admissionStats.principalCount, href: "/admissions", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
+      items.push({ label: "待校长终审", count: admissionStats.principalCount, href: "/admissions", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
     }
     if ((effectiveRole === "hr_lead" || effectiveRole === "hr_specialist") && admissionStats.hrCount > 0) {
-      items.push({ label: "待人力核验提交校长（Gate 3）", count: admissionStats.hrCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
+      items.push({ label: "待人力核验", count: admissionStats.hrCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (effectiveRole === "trainer" && admissionStats.trainerCount > 0) {
-      items.push({ label: "待培训师终试拍板（Gate 1）", count: admissionStats.trainerCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
+      items.push({ label: "待培训师终试定岗", count: admissionStats.trainerCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (
       (effectiveRole === "project_supervisor" || effectiveRole === "project_manager" || effectiveRole === "teaching_center_mgr") &&
@@ -508,7 +509,7 @@ export default function DashboardPage() {
                   </div>
                   <div className="flex flex-wrap gap-1 mt-1.5">
                     {badges.slice(0, 3).map((b, idx) => (
-                      <StatusBadge key={idx} label={b.label}
+                      <StatusBadge key={idx} label={displayRiskBadgeLabel(b.label)}
                         tone={b.severity === "high" ? "danger" : b.severity === "positive" ? "success" : "warm"} />
                     ))}
                   </div>
@@ -996,24 +997,27 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            {user.name} · 导师调度工作台
-          </h1>
+          <div>
+            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+              {user.name} · 导师团队与配对工作台
+            </h1>
+            <p className="mt-1.5 text-sm leading-6 text-secondary">先帮待配对的新师选好导师，再看看哪几位导师最近需要协同支持。</p>
+          </div>
           <Link
             href="/mentors"
             className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
-            <UserCog className="w-4 h-4" /> 进入导师分配台（{unassignedTeachers.length} 待分配）
+            <UserCog className="w-4 h-4" /> 进入导师配对台（{unassignedTeachers.length} 位待配对）
           </Link>
         </div>
 
         <SegmentedTabs
-          ariaLabel="导师调度视图"
+          ariaLabel="导师配对与带教视图"
           value={msTab}
           onChange={setMsTab}
           options={[
-            { value: "todo", label: "待分配与超期带教" },
-            { value: "team", label: "导师负载与档案提醒" },
+            { value: "todo", label: "待配对与带教提醒" },
+            { value: "team", label: "导师带教人数与档案提醒" },
           ]}
         />
 
@@ -1022,7 +1026,7 @@ export default function DashboardPage() {
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem>
             <BentoCard tone="brand" className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">待分配导师新师</div>
+              <div className="text-xs font-semibold text-muted">待配对导师的新师</div>
               <div className="text-3xl font-extrabold text-brand mt-1.5">
                 <AnimatedNumber value={unassignedTeachers.length} suffix=" 人" />
               </div>
@@ -1031,7 +1035,7 @@ export default function DashboardPage() {
           <StaggerItem>
             <BentoCard className="h-full tabular-nums">
               <div className="text-xs font-semibold text-muted">
-                超 {mentorOverdueDays} 天未交记录导师
+                近 {mentorOverdueDays} 天待同步记录的导师
               </div>
               <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
                 <AnimatedNumber value={overdueMentors.length} suffix=" 人" />
@@ -1040,9 +1044,9 @@ export default function DashboardPage() {
           </StaggerItem>
           <StaggerItem>
             <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">导师池剩余空位</div>
+              <div className="text-xs font-semibold text-muted">导师可承接名额</div>
               <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={availableMentorSlots} suffix=" 席" />
+                <AnimatedNumber value={availableMentorSlots} suffix=" 位" />
               </div>
             </BentoCard>
           </StaggerItem>
@@ -1075,14 +1079,14 @@ export default function DashboardPage() {
               <div className="flex items-center justify-between">
                 <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                   <UserCog className="w-4 h-4 text-brand" />
-                  待分配导师新师池
+                  待配对导师的新师
                 </h2>
                 <Link href="/mentors" className="text-xs font-semibold text-brand hover:underline">
                   去一键分配 →
                 </Link>
               </div>
               {unassignedTeachers.length === 0 ? (
-                <EmptyState compact illustration="caught-up" title="当前无待分配导师新师" />
+                <EmptyState compact illustration="caught-up" title="当前没有待配对的新师" />
               ) : (
                 <div className="space-y-2.5">
                   {unassignedTeachers.map((t) => (
@@ -1093,7 +1097,7 @@ export default function DashboardPage() {
                       <div>
                         <strong className="text-(--page-text) text-sm">{t.name}</strong>
                         <span className="text-secondary ml-2">
-                          {t.project} · {t.classRole} · {t.stage}
+                          {t.project} · {t.classRole} · {displayStageLabel(t.stage, "staff")}
                         </span>
                       </div>
                       <Link
@@ -1111,7 +1115,7 @@ export default function DashboardPage() {
             <BentoCard className="min-w-0 space-y-3">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
-                超 {mentorOverdueDays} 天未提交磨课/督课催办名单
+                近 {mentorOverdueDays} 天待同步带教记录的导师
               </h2>
               {overdueMentors.length === 0 ? (
                 <EmptyState compact illustration="caught-up" title={`所有带教导师近 ${mentorOverdueDays} 天均有磨课或督课记录`} />
@@ -1125,7 +1129,7 @@ export default function DashboardPage() {
                       <div>
                         <div className="font-bold text-(--page-text) text-sm">导师：{m.name}</div>
                         <div className="text-(--warm-text) mt-0.5">
-                          超期未记录新师：
+                          待同步记录的新师：
                           {m.overdueMentees
                             .map((t) => `${t.name}（上次：${t.lastLogDate}）`)
                             .join("、")}
@@ -1135,7 +1139,7 @@ export default function DashboardPage() {
                         href="/mentors"
                         className="btn-secondary whitespace-nowrap font-semibold"
                       >
-                        去跟盯处理
+                        去关心跟进
                       </Link>
                     </div>
                   ))}
@@ -1155,8 +1159,8 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             <BentoCard className="min-w-0 space-y-3">
-              <h2 className="font-bold text-(--page-text) text-sm">导师团队带教负载</h2>
-              {!mentorsList.length && <EmptyState compact illustration="garden" title="暂无导师负载数据" />}
+              <h2 className="font-bold text-(--page-text) text-sm">导师当前带教人数</h2>
+              {!mentorsList.length && <EmptyState compact illustration="garden" title="暂无导师带教数据" />}
               <div className="space-y-3 text-xs">
                 {mentorsList.map((m) => (
                   <div key={m.id} className="space-y-1">
@@ -1221,9 +1225,12 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
-          </h1>
+          <div>
+            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+              {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
+            </h1>
+            <p className="mt-1.5 text-sm leading-6 text-secondary">关注当前训练营每位学员的积分与状态，及时拉需要帮一把的新师一把。</p>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Link
               href="/preservice"
@@ -1285,7 +1292,7 @@ export default function DashboardPage() {
           <StaggerItem>
             <BentoCard className="h-full tabular-nums">
               <div className="text-xs font-semibold text-muted">
-                低于本期积分线预警
+                积分暂未达线（需重点辅导）
               </div>
               <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
                 <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
@@ -1308,7 +1315,7 @@ export default function DashboardPage() {
               <div className="flex items-center justify-between">
                 <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                   <ClipboardCheck className="w-4 h-4 text-brand" />
-                  在营期次进度与未达标预警
+                  在营期次进度与辅导提醒
                 </h2>
                 <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
                   管理期次与打分 →
@@ -1430,7 +1437,7 @@ export default function DashboardPage() {
                         <th className="py-2.5 pr-3 font-medium">在营人数</th>
                         <th className="py-2.5 pr-3 font-medium">达线人数</th>
                         <th className="py-2.5 pr-3 font-medium">待审批/待入职</th>
-                        <th className="py-2.5 font-medium">淘汰人数</th>
+                        <th className="py-2.5 font-medium">未通过人数</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-(--border-subtle)">
@@ -1469,9 +1476,12 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            {user.name} · 培训师授课与终试拍板台
-          </h1>
+          <div>
+            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+              {user.name} · 培训师授课与终试工作台
+            </h1>
+            <p className="mt-1.5 text-sm leading-6 text-secondary">日常课堂随时记录表现，达线学员可以直接在这里进入终试评分。</p>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Link
               href="/preservice"
@@ -1483,7 +1493,7 @@ export default function DashboardPage() {
               href="/final-exam"
               className="btn-secondary text-xs font-semibold"
             >
-              <Award className="w-4 h-4 text-brand" /> 终试评委打分与拍板
+              <Award className="w-4 h-4 text-brand" /> 终试评分与定岗
             </Link>
           </div>
         </div>
@@ -1521,7 +1531,7 @@ export default function DashboardPage() {
           <StaggerItem>
             <BentoCard className="h-full tabular-nums">
               <div className="text-xs font-semibold text-muted">
-                积分临界预警（不高于本期门槛）
+                积分临界需重点辅导
               </div>
               <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
                 <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
@@ -1603,7 +1613,7 @@ export default function DashboardPage() {
             <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Award className="w-4 h-4 text-brand" />
-                终试待我打分队列
+                待我评分的终试学员
               </span>
               <StatusBadge tone="brand" label={`${pendingMyExamScore.length}`} />
             </h2>
@@ -1646,7 +1656,7 @@ export default function DashboardPage() {
   }
 
   // ------------------------------------------------------------------
-  // 6. 人力招聘主管 / 专员：招录、Gate 3 核验与入离职台
+  // 6. 人力招聘主管 / 专员：招录、资料核验与入离职台
   // ------------------------------------------------------------------
   const todayStr = businessDate();
   const channelFunnel = (() => {
@@ -1683,15 +1693,18 @@ export default function DashboardPage() {
     <PageWrapper className="space-y-6">
       {renderRoleViewSwitcher()}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-          {user.name} · {ROLES[effectiveRole]?.label || "人力工作台"}
-        </h1>
+        <div>
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+            {user.name} · {ROLES[effectiveRole]?.label || "人力工作台"}
+          </h1>
+          <p className="mt-1.5 text-sm leading-6 text-secondary">帮通过终试的新师顺利办完入职手续，有适应期求助记得及时回应。</p>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Link
             href="/admissions"
             className="btn-secondary text-xs font-semibold"
           >
-            <CheckCircle2 className="w-4 h-4 text-brand" /> Gate 3 录用核验
+            <CheckCircle2 className="w-4 h-4 text-brand" /> 录用资料核验
           </Link>
           {can("manage_teachers") && (
             <Link
@@ -1818,10 +1831,10 @@ export default function DashboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                 <TrendingUp className="w-4 h-4 text-brand" />
-                视图 B：招聘渠道转化漏斗
+                招聘渠道入职转化
               </h2>
               <span className="text-[11px] text-muted">
-                基于当前可见档案的前端统计，渠道缺失记为「渠道待补」
+                按当前可见档案汇总，未填渠道记为「渠道待补」
               </span>
             </div>
             {channelFunnel.length === 0 ? (

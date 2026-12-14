@@ -40,12 +40,13 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
     <section className="card-surface overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-6">
         <div><div className="flex items-center gap-1"><h2 className="text-lg font-bold">上岗与培养进度</h2>
-          <InfoTip label="查看上岗与培养统计口径说明" content={<>
+          <InfoTip label="查看上岗与培养统计说明" content={<>
             <p>
             {!total ? "当前范围暂无已确认入职的在岗新师。" : !recorded ? "当前课型还没有记录。导师可在带教快录中添加观察，项目可在档案中登记上岗节点。" :
-              "同一人可在多项中出现。待试教仅表示已有建议、未记录独立授课或稳定履职。请核实未观察者是否有本课型任务。"}
+              "同一人可在多项中出现。「待试教」指已有试讲建议、但还没记录到独立授课或稳定开课，可核对这些新师是否安排了该课型任务。"}
           </p>
           </>} /></div>
+          <p className="mt-1 text-sm leading-6 text-secondary">选好月份和课型，点击任意指标卡即可在下方查看对应新师名单。</p>
           <p className="mt-1 text-xs leading-5 text-secondary">已入职在岗 {total} 人 · {course}有记录 {recorded} 人</p></div>
         <div className="flex flex-wrap gap-2 text-xs text-secondary">
           <SelectField wrapperClassName="max-w-full" label="入职月份" className={select} value={month} onChange={e => setMonth(e.target.value)}>
@@ -70,7 +71,7 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="card-surface p-4 sm:p-5">
         <h3 className="font-bold">能力难点</h3>
-        <p className="mb-2 mt-1 text-xs leading-5 text-muted">需示范、接手或提示的人数 / 有效观察人数 · 同一能力按人去重</p>
+        <p className="mb-2 mt-1 text-xs leading-5 text-muted">需要示范或手把手带教的人数 / 已有课堂观察的人数</p>
         {skills.map(s => <button key={s.title} {...action(s.title)} className={itemClass}>
           <span className="w-20 shrink-0 font-medium">{s.title}</span>
           <span className="h-2 flex-1 overflow-hidden rounded-full bg-(--surface-subtle)">
@@ -80,8 +81,8 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
           <ChevronRight size={14} className="text-muted"/>
         </button>)}
         <div className="mt-3 border-t border-(--border-subtle) pt-3">
-          <div className="flex items-center gap-1"><h4 className="text-sm font-semibold">同场景跨月对照</h4>
-          <InfoTip label="查看跨月统计口径说明" content={<>
+          <div className="flex items-center gap-1"><h4 className="text-sm font-semibold">同一场景的跨月进步</h4>
+          <InfoTip label="查看跨月对比说明" content={<>
             <p>对比同一能力、同一场景下各月最后一次记录。早前月份需协助，最近一次有明确表现才计入。月份可间隔，同人可因不同能力出现在两项中。</p>
           </>} /></div>
           {monthly.map(m => <button key={m.title} {...action(m.title)} className={itemClass}>
@@ -92,11 +93,11 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
       </section>
       <section className="card-surface p-4 sm:p-5">
         <div className="flex items-center gap-1"><h3 className="font-bold">上岗用时</h3>
-          <InfoTip label="查看上岗用时统计口径说明" content={<>
-            <p>仅计两端日期齐全、顺序有效者。同日为 0 天。
-            {waitDays !== null && <span className="font-semibold text-(--warm-text)">待试教者等待中位数 {waitDays} 天。</span>}</p>
+          <InfoTip label="查看上岗用时说明" content={<>
+            <p>仅统计起止日期完整且顺序合理的记录。
+            {waitDays !== null && <span className="font-semibold text-(--warm-text)">待试教新师已等待约 {waitDays} 天（中位数）。</span>}</p>
           </>} /></div>
-        <p className="mb-2 mt-1 text-xs leading-5 text-muted">有效记录的中位天数 · 点击查看对应人员</p>
+        <p className="mb-2 mt-1 text-xs leading-5 text-muted">一般需要多少天 · 点击任意项看名单</p>
         {times.map(t => <button key={t.title} {...action(t.title)} className={itemClass}>
           <span className="flex-1 font-medium">{t.title}</span><strong>{t.days === null ? "—" : t.days+" 天"}</strong>
           <span className="text-xs text-muted">{t.rows.length} 人</span><ChevronRight size={14} className="text-muted"/>
@@ -105,18 +106,26 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
     </div>
     <section className="card-surface p-4 sm:p-5">
       <div className="flex items-center gap-1"><h3 className="font-bold">支持后的变化</h3>
-          <InfoTip label="查看支持措施统计口径说明" content={<>
-            <p>按安排计次，导师反馈与项目复查可重叠。以项目最后一次复查为准，暂无观察机会不计入可判断次数。改善结果仅供复盘，无法单独证明措施的效果。</p>
+          <InfoTip label="查看支持措施效果说明" content={<>
+            <p>记录了各项支持后的后续表现，仅供参考复盘，需结合日常带教一起看。评估以项目最后一次复查为准，暂无观察机会的安排不计入已评估次数。</p>
           </>} /></div>
-      {measures.length ? <div className="mt-3">
+      {measures.length ? <div className="mt-3 divide-y divide-(--border-subtle) tabular-nums">
         {measures.map(m => <button key={m.title} {...action(m.title)} className={itemClass}>
-          <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-5 sm:items-center">
-            <strong className="col-span-2 sm:col-span-1">{m.title}</strong>
-            <span>{m.rows.length} 次安排</span><span className="font-semibold text-brand">已改善 {m.improved} / 可判断 {m.assessed}</span>
-            <span>导师已反馈 {m.feedback}</span><span>项目已复查 {m.reviewed}</span>
-            <span>仍需支持 {m.needsHelp}</span><span>暂无观察机会 {m.unobserved}</span>
-            <span>待复查 {m.pending}</span><span>复查前调整 {m.changed}</span>
-          </div><ChevronRight size={15}/>
+          <span className="min-w-0 flex-1 space-y-2">
+            <span className="flex flex-wrap items-center gap-2">
+              <strong className="w-full sm:mr-2 sm:w-auto">{m.title}</strong>
+              <span className="rounded-lg bg-(--surface-subtle) px-2 py-1 text-xs">共安排 {m.rows.length} 次</span>
+              <span className="rounded-lg bg-(--brand-soft) px-2 py-1 text-xs font-semibold text-brand">已见改善 {m.improved} / 已评估 {m.assessed}</span>
+              {m.needsHelp > 0 && <span className="rounded-lg bg-(--warm-soft) px-2 py-1 text-xs font-semibold text-(--warm-text)">仍需继续支持 {m.needsHelp}</span>}
+            </span>
+            <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-secondary">
+              <span>导师已反馈 {m.feedback}</span>
+              <span>项目已复查 {m.reviewed}</span>
+              <span>暂无观察机会 {m.unobserved}</span>
+              <span>待复查 {m.pending}</span>
+              <span>复查前已调整 {m.changed}</span>
+            </span>
+          </span><ChevronRight size={15}/>
         </button>)}
       </div> : <p className="mt-3 text-sm text-muted">暂无本课型支持安排。</p>}
     </section>
