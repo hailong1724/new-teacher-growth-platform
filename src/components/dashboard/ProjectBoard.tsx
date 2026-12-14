@@ -1,12 +1,14 @@
+import { BentoCard, EmptyState, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
 import { DevelopmentBoard } from "./DevelopmentBoard";
 import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
 import { useState } from "react";
-import { ArrowUpRight, BookOpenCheck, ClipboardCheck, Search, UsersRound } from "lucide-react";
+import { ArrowUpRight, BookOpenCheck, ClipboardCheck, ChevronDown, Search, UsersRound } from "lucide-react";
 import { buildQueue, matchesQueueFilter, PRIMARY_QUEUE_GROUPS, queueLabels, type QueueKey } from "@/lib/workbench";
 import { meanConversion } from "@/lib/analytics-engine";
 import type { DashboardTeacher } from "@/lib/workbench";
 
+const pillClass = "cursor-pointer rounded-full border border-(--border-subtle) px-3 py-2 text-xs font-medium text-secondary hover:border-(--brand-color) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-color) aria-pressed:text-white";
 const modes = ["跟进清单", "培养成效"] as const;
 
 type Props = Parameters<typeof buildQueue>[1] & {
@@ -45,51 +47,50 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">项目新师管理</h1>
-          <div className="mt-1.5 text-sm text-slate-600">{options.today}　{options.projects.join(" / ") || "暂无负责项目"}</div>
+          <div className="mt-1.5 text-sm text-secondary">{options.today}　{options.projects.join(" / ") || "暂无负责项目"}</div>
         </div>
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
-          <Link className="rounded-xl border border-slate-200 bg-white px-3 py-2.5" href="/final-exam">终试考核 · {examCount} 人待定</Link>
+          <Link className="btn-secondary" href="/final-exam">终试考核 · {examCount} 人待定</Link>
           <Link className="btn-primary-glow flex items-center gap-2 rounded-xl px-4 py-2.5" href="/admissions">录用审批 <ArrowUpRight size={15}/></Link>
         </div>
       </header>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {analytics && <div className="inline-flex gap-1 rounded-xl border border-slate-200 bg-white p-1">
-          {modes.map(v => <button key={v} aria-pressed={mode === v}
-            className="rounded-lg px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 aria-pressed:bg-indigo-600 aria-pressed:text-white"
-            onClick={() => setMode(v)}>{v}</button>)}
-        </div>}
-        {options.projects.length > 1 && <select aria-label="筛选负责项目" value={project}
-              onChange={e => setProject(e.target.value)} className="input-refined rounded-lg px-2 py-2 text-xs">
+        {analytics && <SegmentedTabs ariaLabel="项目视图" value={mode} onChange={setMode}
+          options={modes.map(value => ({ value, label: value }))} />}
+        {options.projects.length > 1 && <SelectField wrapperClassName="max-w-full" aria-label="筛选负责项目" value={project}
+              onChange={e => setProject(e.target.value)} className="!w-auto max-w-full text-xs">
               <option value="">全部负责项目</option>
               {options.projects.map(p => <option key={p}>{p}</option>)}
-            </select>}
-        {campuses.length >= 1 && <select aria-label="按校区筛选" value={campus}
-              onChange={e => setCampus(e.target.value)} className="input-refined rounded-lg px-2 py-2 text-xs">
+            </SelectField>}
+        {campuses.length >= 1 && <SelectField wrapperClassName="max-w-full" aria-label="按校区筛选" value={campus}
+              onChange={e => setCampus(e.target.value)} className="!w-auto max-w-full text-xs">
               <option value="">全部校区</option>
               {campuses.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>}
+            </SelectField>}
       </div>
       {analytics && mode === "培养成效" ? <DevelopmentBoard project={project} pool={pool} today={options.today}/> : <>
-      <section className="card-surface overflow-hidden">
-        <div className="grid grid-cols-3 divide-x divide-slate-100 bg-slate-50/60">
+      <div className="grid grid-cols-3 gap-2 sm:gap-4">
           {cards.map(({label, key, icon: Icon}) => (
-            <button key={key} aria-pressed={filter === key} onClick={() => setFilter(filter === key ? "all" : key)}
-              className="group cursor-pointer p-3 text-left transition-colors hover:bg-indigo-50 aria-pressed:bg-indigo-50 sm:px-6 sm:py-5">
-              <span className="flex items-center justify-between text-xs font-semibold text-slate-600 sm:text-sm">
-                {label}<Icon size={18} className="hidden text-slate-400 sm:block"/>
+          <BentoCard key={key} interactive tone={filter === key ? "brand" : "default"} padding="none">
+            <button aria-pressed={filter === key} onClick={() => setFilter(filter === key ? "all" : key)}
+              className="group h-full w-full cursor-pointer rounded-2xl p-3 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color) sm:px-6 sm:py-5">
+              <span className="flex items-center justify-between text-xs font-semibold text-secondary sm:text-sm">
+                {label}<Icon size={18} className="hidden text-brand sm:block"/>
               </span>
-              <span className="mt-2 block text-3xl font-bold text-slate-950 group-aria-pressed:text-indigo-700">
-                {count(key)}<span className="ml-1 text-xs font-normal text-slate-500">人</span>
+              <span className="mt-2 block text-3xl font-bold text-(--page-text) group-aria-pressed:text-(--brand-text)">
+                {count(key)}<span className="ml-1 text-xs font-normal text-muted">人</span>
               </span>
             </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 sm:px-6">
-          <h2 className="font-bold">新师跟进清单 <span className="ml-1 text-sm font-medium text-slate-500">{list.length} 人</span></h2>
+          </BentoCard>
+        ))}
+      </div>
+      <BentoCard as="section" padding="none" className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-6">
+          <h2 className="font-bold">新师跟进清单 <span className="ml-1 text-sm font-medium text-muted">{list.length} 人</span></h2>
           <div className="flex flex-wrap gap-2">
-            <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 focus-within:border-indigo-500">
-              <Search size={15} className="text-slate-500"/>
+            <label className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--surface-card) px-3 py-2 focus-within:border-(--brand-color)">
+              <Search size={15} className="text-muted"/>
               <input type="search" aria-label="搜索新师或导师" placeholder="搜索新师或导师" className="w-36 text-xs outline-none"
                 value={search} onChange={e => setSearch(e.target.value)}/>
             </label>
@@ -98,41 +99,42 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-4 sm:px-6">
           {PRIMARY_QUEUE_GROUPS.map(g => (
             <button key={g.key} onClick={() => setFilter(g.key)} aria-pressed={filter === g.key}
-              className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-slate-900 aria-pressed:text-white">
+              className={pillClass}>
               {g.label} <span className="ml-0.5 opacity-80">{countFilter(g.key)}</span>
             </button>
           ))}
           <button onClick={() => setShowDetailKeys(v => !v)} aria-expanded={showDetailKeys}
-            className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-semibold text-indigo-700 underline decoration-dotted underline-offset-2">
-            按具体事项细分 {showDetailKeys ? "▲" : "▼"}
+            className="group text-brand inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold hover:bg-(--brand-soft)">
+            按具体事项细分
+            <ChevronDown aria-hidden size={15} className="transition-transform group-aria-expanded:rotate-180" />
           </button>
         </div>
-        {showDetailKeys && <div className="flex flex-wrap gap-1.5 border-t border-slate-100 px-4 py-3 sm:px-6">
+        {showDetailKeys && <div className="surface-subtle flex flex-wrap gap-1.5 border-t border-(--border-subtle) px-4 py-3 sm:px-6">
           {(Object.keys(queueLabels) as QueueKey[]).map(key => (
             <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
-              className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-indigo-600 aria-pressed:text-white">
+              className={pillClass}>
               {queueLabels[key]} <span className="ml-0.5 opacity-80">{count(key)}</span>
             </button>
           ))}
         </div>}
-        <div className="hidden grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] gap-4 border-y border-slate-100 bg-slate-50 px-6 py-3 text-xs font-semibold text-slate-600 lg:grid">
+        <div className="hidden grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] gap-4 border-y border-(--border-subtle) bg-(--surface-subtle) px-6 py-3 text-xs font-semibold text-secondary lg:grid">
           <span>新师 / 项目</span><span>当前阶段</span><span>导师 / 最近带教</span><span>跟进重点</span><span className="text-right">下一步</span>
         </div>
-        <div aria-live="polite" className="divide-y divide-slate-100">
+        <div aria-live="polite" className="divide-y divide-(--border-subtle)">
           {list.map(({teacher: t, actions, date, tenure, note, practice, keys, project: team}) => (
-            <article key={t.id} className="grid grid-cols-2 items-center gap-3 px-4 py-4 text-sm hover:bg-slate-50/60 lg:grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] lg:gap-4 lg:px-6">
+            <article key={t.id} className="grid grid-cols-2 items-center gap-3 px-4 py-4 text-sm hover:bg-(--surface-hover) lg:grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] lg:gap-4 lg:px-6">
               <div><Link className="font-bold hover:underline" href={`/teachers/${t.id}`}>{t.name}</Link>
-                <p className="mt-1 text-xs text-slate-500">{team}</p></div>
+                <p className="mt-1 text-xs text-muted">{team}</p></div>
               <div className="text-right lg:text-left">{t.stage}
-                <p className="mt-1 text-xs text-slate-500">{keys.has("departed") ? (tenure ? `离职时在职 ${tenure} 天` : "离职日期待核对") : tenure ? `入职第 ${tenure} 天` : t.stage === "岗前培训中" ? "待核实入职日期" : "尚未入职"}</p></div>
-              <div className="text-xs text-slate-700"><span className="lg:hidden">导师　</span>{t.mentorName || "未分配"}
-                <p className="mt-1 text-slate-500">{date || "暂无带教记录"}</p></div>
-              <div className="break-words text-xs leading-5 text-slate-600">{note || "暂无补充说明"}
-                {practice.map(p => <p key={p.course} className={p.due ? "mt-1 font-semibold text-amber-800" : "mt-1 text-teal-800"}>
+                <p className="mt-1 text-xs text-muted">{keys.has("departed") ? (tenure ? `离职时在职 ${tenure} 天` : "离职日期待核对") : tenure ? `入职第 ${tenure} 天` : t.stage === "岗前培训中" ? "待核实入职日期" : "尚未入职"}</p></div>
+              <div className="text-xs text-secondary"><span className="lg:hidden">导师　</span>{t.mentorName || "未分配"}
+                <p className="mt-1 text-muted">{date || "暂无带教记录"}</p></div>
+              <div className="break-words text-xs leading-5 text-secondary">{note || "暂无补充说明"}
+                {practice.map(p => <p key={p.course} className={p.due ? "mt-1 font-semibold text-(--warm-text)" : "mt-1 text-brand"}>
                   {p.course} · {p.label} · {p.owner === "导师" ? t.mentorName || "待配导师" : "项目"}
                   {p.dueDate && ` · ${p.dueDate} 复查`}
                 </p>)}
-                {!keys.has("departed") && t.growthSummary && <p className="mt-1 text-indigo-700">
+                {!keys.has("departed") && t.growthSummary && <p className="mt-1 text-brand">
                   {t.mentorId && !t.growthSummary.received && "待交接 · "}
                   {t.growthSummary.open ? `进行中 ${t.growthSummary.open} · 最近验证日 ${t.growthSummary.nextDate}` :
                     t.growthSummary.completed ? `已达成 ${t.growthSummary.completed} 项` : "暂无培养目标"}
@@ -140,18 +142,23 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
               </div>
               <div className="col-span-2 flex flex-wrap items-center gap-2 lg:col-span-1 lg:justify-end">
                 {actions.map(a => <Link key={a.key} href={a.href}
-                  className={`rounded-lg px-2.5 py-2 text-xs font-semibold hover:underline ${a.mine ? "bg-indigo-50 text-indigo-800" : "bg-slate-100 text-slate-600"}`}>{a.label}</Link>)}
-                {!actions.length && <Link className="text-xs font-semibold text-indigo-700 hover:underline" href={`/teachers/${t.id}?tab=mentor`}>查看带教</Link>}
+                  className={`rounded-lg px-2.5 py-2 text-xs font-semibold hover:underline ${a.mine ? "bg-(--brand-soft) text-brand" : "bg-(--surface-subtle) text-secondary"}`}>{a.label}</Link>)}
+                {!actions.length && <Link className="text-xs font-semibold text-brand hover:underline" href={`/teachers/${t.id}?tab=mentor`}>查看带教</Link>}
               </div>
             </article>
           ))}
-          {!list.length && <div className="p-10 text-center text-sm text-slate-500">
-            {q || project || campus || filter !== "all" ? <>当前条件下没有新师。<button className="font-semibold text-indigo-700" onClick={() => {setFilter("all"); setSearch(""); setProject(""); setCampus("");}}>清除筛选</button></> : "当前项目暂无在途新师或待接收人员"}
-          </div>}
+          {!list.length && (q || project || campus || filter !== "all" ?
+            <EmptyState illustration="garden" title="当前条件下没有新师" action={
+              <button className="btn-secondary text-xs font-semibold" onClick={() => {
+                setFilter("all"); setSearch(""); setProject(""); setCampus("");
+              }}>清除筛选</button>
+            } /> :
+            <EmptyState illustration="caught-up" title="当前项目暂无在途新师或待接收人员" />
+          )}
         </div>
-        <p className="border-t border-slate-100 px-5 py-3 text-xs leading-5 text-slate-500">按人去重，同一人可有多件事。离职遗留单列未结协助，不计入在途和当前待办。仅统计导师记录，前四周超过 {options.early} 天、其后超过 {options.late} 天未跟进或仍未首次带教时提示。</p>
-      </section>
-      <div className="flex flex-wrap gap-x-6 gap-y-2 px-1 text-sm text-slate-600">
+        <p className="border-t border-(--border-subtle) px-5 py-3 text-xs leading-5 text-muted">按人去重，同一人可有多件事。离职遗留单列未结协助，不计入在途和当前待办。仅统计导师记录，前四周超过 {options.early} 天、其后超过 {options.late} 天未跟进或仍未首次带教时提示。</p>
+      </BentoCard>
+      <div className="flex flex-wrap gap-x-6 gap-y-2 px-1 text-sm text-secondary">
         <strong>{project || "所辖项目"}概况</strong>
         <span>试用期 {pool.filter(t => t.stage === "项目试用期").length} 人</span>
         <span>独立阶段 {pool.filter(t => t.stage === "独立阶段").length} 人</span>

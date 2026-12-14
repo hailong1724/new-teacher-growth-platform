@@ -1,4 +1,5 @@
 "use client";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
 import type { CohortComparison } from "@/lib/cohort-comparison";
@@ -301,6 +302,22 @@ interface SaveMetricModalPayload {
   previewSummary: string;
 }
 
+const chartAxis = {
+  stroke: "var(--chart-grid)",
+  tick: { fontSize: 11, fill: "var(--text-secondary)" },
+};
+const chartTooltip = {
+  contentStyle: {
+    backgroundColor: "var(--surface-card)",
+    border: "1px solid var(--border-subtle)",
+    borderRadius: 12,
+    boxShadow: "var(--card-shadow)",
+  },
+  labelStyle: { color: "var(--page-text)" },
+  itemStyle: { color: "var(--text-secondary)" },
+  cursor: { fill: "var(--brand-soft)", stroke: "var(--chart-muted)" },
+};
+
 const SHORT_WINDOW_NAMES: Record<string, string> = {
   "入职2周内": "≤14天",
   "接替班窗口(15-60天)": "15-60天",
@@ -319,11 +336,11 @@ export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
   type ViewKey = "overview" | "research" | "explore";
-  const VIEW_TABS: Array<{ key: ViewKey; label: string; hint: string }> = [
-    { key: "overview", label: "经营与留存", hint: "留存矩阵、经营图表与离职分析" },
-    { key: "research", label: "归因研究实验室", hint: "入职背景对照与自定义研究" },
-    { key: "explore", label: "自由透视与 GPI 深挖", hint: "24 维交叉分析、追踪指标与 GPI 对比" },
-  ];
+  const viewTabs = [
+    { value: "overview", label: "总览" },
+    { value: "explore", label: "归因分析" },
+    { value: "research", label: "研究中心" },
+  ] as const;
   const [view, setView] = useState<ViewKey>(() => {
     if (typeof window === "undefined") return "overview";
     const param = new URLSearchParams(window.location.search).get("view");
@@ -422,9 +439,9 @@ export default function AnalyticsPage() {
 
   if (loadError) {
     return (
-      <div role="alert" className="py-12 text-center text-sm text-slate-600">
+      <div role="alert" className="py-12 text-center text-sm text-secondary">
         {loadError}
-        <button className="ml-3 font-bold text-indigo-700" onClick={() =>
+        <button className="ml-3 font-bold text-brand" onClick={() =>
           loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate)
         }>重试</button>
       </div>
@@ -432,7 +449,7 @@ export default function AnalyticsPage() {
   }
 
   if (!data) {
-    return <div className="py-12 text-center text-sm text-slate-500">加载经营分析数据中...</div>;
+    return <div className="py-12 text-center text-sm text-muted">加载经营分析数据中...</div>;
   }
 
   const handleOpenSaveModal = (payload: Omit<SaveMetricModalPayload, "scope">) => {
@@ -762,35 +779,11 @@ export default function AnalyticsPage() {
           history: "order-5",
         };
 
-  const renderViewTabs = () => (
-    <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/70 w-fit">
-      {VIEW_TABS.map((t) => {
-        const active = view === t.key;
-        return (
-          <button
-            key={t.key}
-            type="button"
-            aria-pressed={active}
-            title={t.hint}
-            onClick={() => selectView(t.key)}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-              active
-                ? "bg-white text-indigo-950 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            {t.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-          <BarChart3 className="w-6 h-6 text-indigo-600" />
+        <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight flex items-center gap-2">
+          <BarChart3 className="w-6 h-6 text-brand" />
           人才分析与经营总览
         </h1>
         {can("export_reports") && (
@@ -806,55 +799,49 @@ export default function AnalyticsPage() {
       </div>
 
       {/* 全局筛选器（时间 / 期次 / 项目） */}
-      <div className="card-surface p-4 flex flex-wrap items-end gap-3 text-xs">
-        <div>
-          <label className="block font-semibold text-slate-500 mb-1">培训期次</label>
-          <select
-            value={cohortFilter}
-            onChange={(e) => setCohortFilter(e.target.value)}
-            className="input-refined px-3 py-1.5 font-semibold"
-          >
-            <option value="全部">全部期次</option>
-            {(data.filters?.cohorts || []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="block font-semibold text-slate-500 mb-1">业务项目</label>
-          <select
-            value={projectFilter}
-            onChange={(e) => setProjectFilter(e.target.value)}
-            className="input-refined px-3 py-1.5 font-semibold"
-          >
-            <option value="全部">
-              {data.filters?.isProjectScoped ? "所辖全部项目" : "全部业务项目"}
+      <BentoCard className="min-w-0 flex flex-wrap items-end gap-3 text-xs">
+        <SelectField label="培训期次" wrapperClassName="max-w-full"
+          value={cohortFilter}
+          onChange={(e) => setCohortFilter(e.target.value)}
+          className="!w-auto max-w-full text-xs font-semibold"
+        >
+          <option value="全部">全部期次</option>
+          {(data.filters?.cohorts || []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
             </option>
-            {(data.filters?.availableProjects || []).map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        </div>
+          ))}
+        </SelectField>
+        <SelectField label="业务项目" wrapperClassName="max-w-full"
+          value={projectFilter}
+          onChange={(e) => setProjectFilter(e.target.value)}
+          className="!w-auto max-w-full text-xs font-semibold"
+        >
+          <option value="全部">
+            {data.filters?.isProjectScoped ? "所辖全部项目" : "全部业务项目"}
+          </option>
+          {(data.filters?.availableProjects || []).map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </SelectField>
         <div>
-          <label className="block font-semibold text-slate-500 mb-1">起始日期</label>
-          <input
+          <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-sm font-medium">起始日期</label>
+          <input id="analytics-start"
             type="date"
             value={startDate}
             onChange={(e) => setStartDate(e.target.value)}
-            className="input-refined px-2.5 py-1.5"
+            className="input-refined px-3 py-2.5"
           />
         </div>
         <div>
-          <label className="block font-semibold text-slate-500 mb-1">截止日期</label>
-          <input
+          <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-sm font-medium">截止日期</label>
+          <input id="analytics-end"
             type="date"
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
-            className="input-refined px-2.5 py-1.5"
+            className="input-refined px-3 py-2.5"
           />
         </div>
         {(cohortFilter !== "全部" || projectFilter !== "全部" || startDate || endDate) && (
@@ -866,54 +853,51 @@ export default function AnalyticsPage() {
               setStartDate("");
               setEndDate("");
             }}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-indigo-300 text-slate-600 font-semibold cursor-pointer"
+            className="btn-secondary font-semibold"
           >
             重置筛选
           </button>
         )}
-      </div>
+        <InfoTip label="日期与期次筛选口径" className="mb-2"
+          content="日期按入职日筛选，未入职按建档日。选择培训期次后仅统计当前关联该期的档案和离职记录。导师负载显示项目当前情况，不随日期和期次变化。" />
+      </BentoCard>
 
-      <p className="text-xs leading-5 text-slate-500">
-        日期按入职日筛选，未入职按建档日。选择培训期次后仅统计当前关联该期的档案和离职记录。
-        导师负载显示项目当前情况，不随日期和期次变化。
-      </p>
-
-      {renderViewTabs()}
+      <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
 
       {view === "overview" && <>
 
       {/* 项目主管分级隔离：所辖项目 vs 全事业线均值基准 */}
       {data.filters?.isProjectScoped && data.orgBenchmarks && (
-        <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="p-4 rounded-2xl bg-(--brand-soft) border border-(--brand-soft-border) flex flex-wrap items-center justify-between gap-3 text-xs">
           <div>
-            <div className="font-extrabold text-indigo-950">
+            <div className="font-extrabold text-brand">
               项目主管分级视角 · 对比全事业线均值基准
             </div>
-            <div className="text-indigo-800/80 mt-0.5">
+            <div className="text-brand mt-0.5">
               您当前仅查看所辖项目（{data.filters.scopedProjects.join("、")}）数据明细，右侧为同期全事业线脱敏基准值：
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
-            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-              <span className="text-slate-400">全线建档录用率</span>{" "}
-              <strong className="text-indigo-900">{data.orgBenchmarks.orgPassRate}%</strong>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线建档录用率</span>{" "}
+              <strong className="text-brand">{data.orgBenchmarks.orgPassRate}%</strong>
             </div>
-            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-              <span className="text-slate-400">全线已入职转正率</span>{" "}
-              <strong className="text-emerald-700">{data.orgBenchmarks.orgRegRate}%</strong>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线已入职转正率</span>{" "}
+              <strong className="text-(--growth-text)">{data.orgBenchmarks.orgRegRate}%</strong>
             </div>
-            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-              <span className="text-slate-400">全线短离率</span>{" "}
-              <strong className="text-rose-600">{data.orgBenchmarks.orgShortChurnRate == null ? "—" : `${data.orgBenchmarks.orgShortChurnRate}%`}</strong>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线短离率</span>{" "}
+              <strong className="text-(--danger-text)">{data.orgBenchmarks.orgShortChurnRate == null ? "—" : `${data.orgBenchmarks.orgShortChurnRate}%`}</strong>
             </div>
-            <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-              <span className="text-slate-400">全线平均体验转化</span>{" "}
-              <strong className="text-indigo-900">{data.orgBenchmarks.orgAvgConversion == null ? "—" : `${data.orgBenchmarks.orgAvgConversion}%`}</strong>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线平均体验转化</span>{" "}
+              <strong className="text-brand">{data.orgBenchmarks.orgAvgConversion == null ? "—" : `${data.orgBenchmarks.orgAvgConversion}%`}</strong>
             </div>
             {data.orgBenchmarks.orgAvgDaysToRegularize !== null && (
-              <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-                <span className="text-slate-400">全线平均转正周期</span>{" "}
-                <strong className="text-slate-900">
+              <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+                <span className="text-muted">全线平均转正周期</span>{" "}
+                <strong className="text-(--page-text)">
                   {data.orgBenchmarks.orgAvgDaysToRegularize}天
                 </strong>
               </div>
@@ -923,99 +907,104 @@ export default function AnalyticsPage() {
       )}
 
       {/* 数据积累进度 + 待补齐档案提示 */}
-      <div className="card-surface p-5 space-y-3">
+      <BentoCard className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Database className="w-4 h-4 text-indigo-600" />
+          <div className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
+            <Database className="w-4 h-4 text-brand" />
             <span>
               数据积累进度：{data.dataMaturity.closedLoopCount} /{" "}
               {data.dataMaturity.recommendedBenchmark} 份有转正或离职结果的入职档案
             </span>
           </div>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-muted">
             已入职 {data.dataMaturity.onboardedCount} 人 · 已录入 GPI 报告{" "}
             {data.gpiDeepAnalysis.assessedCount} 份
           </span>
         </div>
-        <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+        <div className="w-full h-2.5 rounded-full bg-(--surface-subtle) overflow-hidden">
           <div
-            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-teal-500 transition-all duration-500"
+            className="h-full rounded-full bg-linear-to-r from-(--brand-color) to-(--chart-primary-light) transition-all duration-500"
             style={{ width: `${data.dataMaturity.progressPct}%` }}
           />
         </div>
         {data.dataMaturity.incompleteTeachers.length > 0 && (
           <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-amber-700 font-semibold">待补齐字段档案：</span>
+            <span className="text-(--warm-text) font-semibold">待补齐字段档案：</span>
             {data.dataMaturity.incompleteTeachers.map((item) => (
               <Link
                 key={item.id}
                 href={`/teachers/${item.id}`}
-                className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100 transition-colors"
+                className="px-2.5 py-1 rounded-lg bg-(--warm-soft) border border-(--warm-border) text-(--warm-text) hover:bg-(--warm-soft) transition-colors"
               >
                 {item.name}（缺：{item.missing.join("、")}）
               </Link>
             ))}
           </div>
         )}
-      </div>
+      </BentoCard>
 
       {/* 实时经营结论 */}
-      <div className="rounded-2xl p-5 bg-slate-900 text-white shadow-md border border-white/10">
+      <BentoCard tone="brand">
         <div className="flex items-start gap-3">
-          <Lightbulb className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+          <Lightbulb className="w-5 h-5 text-brand shrink-0 mt-0.5" />
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-sm">关键数据解读</span>
               {data.summary.sampleSizeWarning && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/30">
-                  当前有结果的入职档案 {data.dataMaturity.closedLoopCount} 份，分组差异仅供探索
-                </span>
+                <StatusBadge tone="warm" label={`当前有结果的入职档案 ${data.dataMaturity.closedLoopCount} 份，分组差异仅供探索`} />
               )}
             </div>
-            <ul className="text-xs text-slate-200 space-y-1 list-disc list-inside leading-relaxed">
+            <ul className="text-xs text-secondary space-y-1 list-disc list-inside leading-relaxed">
+              {!data.dynamicInsights.length && <li className="list-none"><EmptyState compact illustration="compass" title="暂无可解读的经营数据" /></li>}
               {data.dynamicInsights.map((line, idx) => (
                 <li key={idx}>{line}</li>
               ))}
             </ul>
           </div>
         </div>
-      </div>
+      </BentoCard>
 
       {/* KPI Row */}
       <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">累计已入职新师</div>
-          <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
-            <AnimatedNumber value={data.summary.onboardedCount} suffix=" 人" />
-          </div>
+        <StaggerItem>
+          <BentoCard tone="brand" className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">累计已入职新师</div>
+            <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
+              <AnimatedNumber value={data.summary.onboardedCount} suffix=" 人" />
+            </div>
+          </BentoCard>
         </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">
-            {data.summary.shortChurnDays}天内短期离职率
-          </div>
-          <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-            {data.summary.overallTrueShortRate == null ? "—" : (
-              <AnimatedNumber value={data.summary.overallTrueShortRate} decimals={1} suffix="%" />
-            )}
-          </div>
-          <div className="mt-1 text-xs font-normal text-slate-500">
-            期内离开 {data.summary.shortChurnObserved} / 可统计 {data.summary.shortChurnSample} 人 · 观察中 {data.summary.shortChurnPending} 人 · 日期待核对 {data.summary.shortChurnUnknown} 人
-          </div>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-secondary flex items-center gap-1 text-xs font-semibold">
+              {data.summary.shortChurnDays}天内短期离职率
+              <InfoTip label="短期离职率样本说明" content={<>期内离开 {data.summary.shortChurnObserved} / 可统计 {data.summary.shortChurnSample} 人 · 观察中 {data.summary.shortChurnPending} 人 · 日期待核对 {data.summary.shortChurnUnknown} 人</>} />
+            </div>
+            <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+              {data.summary.overallTrueShortRate == null ? "—" : (
+                <AnimatedNumber value={data.summary.overallTrueShortRate} decimals={1} suffix="%" />
+              )}
+            </div>
+          </BentoCard>
         </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">已录入 GPI 报告</div>
-          <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-            <AnimatedNumber value={data.gpiDeepAnalysis.assessedCount} suffix=" 份" />
-          </div>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">已录入 GPI 报告</div>
+            <div className="text-3xl font-extrabold text-brand mt-1.5">
+              <AnimatedNumber value={data.gpiDeepAnalysis.assessedCount} suffix=" 份" />
+            </div>
+          </BentoCard>
         </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">历史离职记录</div>
-          <div className="text-3xl font-extrabold text-slate-800 mt-1.5">
-            <AnimatedNumber value={data.summary.totalChurnRecords} suffix=" 条" />
-          </div>
-          <div className="mt-1 text-xs leading-5 text-slate-500">
-            其中 {data.summary.unlinkedChurnRecords} 条未关联档案，仅计入历史分析。另有 {data.summary.invalidChurnRecords} 条日期异常，未计入。
-          </div>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-secondary flex items-center gap-1 text-xs font-semibold">
+              历史离职记录
+              <InfoTip label="历史离职记录统计口径" content={<>其中 {data.summary.unlinkedChurnRecords} 条未关联档案，仅计入历史分析。另有 {data.summary.invalidChurnRecords} 条日期异常，未计入。</>} />
+            </div>
+            <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
+              <AnimatedNumber value={data.summary.totalChurnRecords} suffix=" 条" />
+            </div>
+          </BentoCard>
         </StaggerItem>
       </StaggerGrid>
 
@@ -1023,30 +1012,30 @@ export default function AnalyticsPage() {
 
       {/* 一线高频关注问题卡（直接响应教培主管与导师最常问的 3 件事） */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="card-surface p-5 space-y-2.5 border-rose-200/70">
+        <BentoCard className="min-w-0 space-y-2.5 border-(--danger-border)">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">近期教学 / 服务客诉追踪</h3>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
+            <h3 className="text-sm font-bold text-(--page-text)">近期教学 / 服务客诉追踪</h3>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--danger-soft) text-(--danger-text) font-bold">
               {(data.complaintHighlights || []).length} 人有客诉记录
             </span>
           </div>
           {(data.complaintHighlights || []).length === 0 ? (
-            <div className="py-4 text-xs text-slate-400">近 3 个自然月未见已填报客诉，缺报或漏填部分无法判断。</div>
+            <EmptyState compact illustration="compass" title="近 3 个自然月未见已填报客诉，缺报或漏填部分无法判断。" />
           ) : (
             <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
               {(data.complaintHighlights || []).map((c) => (
                 <Link
                   key={c.id}
                   href={`/teachers/${c.id}?tab=probation`}
-                  className="block p-2.5 rounded-xl bg-rose-50/50 border border-rose-200/80 hover:bg-rose-100/50 transition-colors"
+                  className="block p-2.5 rounded-xl bg-(--danger-soft) border border-(--danger-border) hover:bg-(--danger-soft) transition-colors"
                 >
-                  <div className="flex justify-between font-bold text-slate-900">
+                  <div className="flex justify-between font-bold text-(--page-text)">
                     <span>
                       {c.name} · {c.project}
                     </span>
-                    <span className="text-rose-700">近3月已报 {c.recent3mTotal} 次</span>
+                    <span className="text-(--danger-text)">近3月已报 {c.recent3mTotal} 次</span>
                   </div>
-                  <div className="text-[11px] text-slate-600 mt-0.5">
+                  <div className="text-[11px] text-secondary mt-0.5">
                     近3月已报教学{c.teachingComplaints??"—"} / 服务{c.serviceComplaints??"—"} · 最近有客诉 {c.period} · {c.incomplete} 个月待核对
                     {c.complaintSummary ? ` · ${c.complaintSummary}` : ""}
                   </div>
@@ -1054,33 +1043,33 @@ export default function AnalyticsPage() {
               ))}
             </div>
           )}
-        </div>
+        </BentoCard>
 
-        <div className="card-surface p-5 space-y-2.5">
+        <BentoCard className="min-w-0 space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">多校区留存与短期流失概览</h3>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
+            <h3 className="text-sm font-bold text-(--page-text)">多校区留存与短期流失概览</h3>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-bold">
               {(data.campusSummary || []).length} 个活跃校区
             </span>
           </div>
           {(data.campusSummary || []).length === 0 ? (
-            <div className="py-4 text-xs text-slate-400">暂无分校区统计数据</div>
+            <EmptyState compact illustration="compass" title="暂无分校区统计数据" />
           ) : (
             <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
               {(data.campusSummary || []).slice(0, 6).map((cs) => (
                 <div
                   key={cs.campus}
-                  className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200/60"
+                  className="flex items-center justify-between p-2 rounded-lg bg-(--surface-subtle) border border-(--border-subtle)"
                 >
-                  <span className="font-semibold text-slate-800 truncate max-w-[110px]" title={cs.campus}>
+                  <span className="font-semibold text-(--page-text) truncate max-w-[110px]" title={cs.campus}>
                     {cs.campus}
                   </span>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-muted">
                     入职 {cs.onboarded} · 转正 {cs.regularized}
                   </span>
                   <span
                     className={`font-bold text-[11px] ${
-                      cs.shortChurnRate == null ? "text-slate-500" : cs.shortChurnRate >= 25 ? "text-rose-600" : "text-emerald-700"
+                      cs.shortChurnRate == null ? "text-muted" : cs.shortChurnRate >= 25 ? "text-(--danger-text)" : "text-(--growth-text)"
                     }`}
                   >
                     短离 {cs.shortChurnRate == null ? "—" : `${cs.shortChurnRate}% (${cs.shortChurn}/${cs.sample})`}
@@ -1089,57 +1078,57 @@ export default function AnalyticsPage() {
               ))}
             </div>
           )}
-        </div>
+        </BentoCard>
 
-        <div className="card-surface p-5 space-y-2.5 border-amber-200/70">
+        <BentoCard className="min-w-0 space-y-2.5 border-(--warm-border)">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-900">需重点稳留与跨角色协助闭环</h3>
-            <Link href="/mentors" className="text-[11px] text-indigo-600 font-bold hover:underline">
+            <h3 className="text-sm font-bold text-(--page-text)">需重点稳留与跨角色协助闭环</h3>
+            <Link href="/mentors" className="text-[11px] text-brand font-bold hover:underline">
               去协同工作台 →
             </Link>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
-              <div className="text-[11px] text-amber-800">预警解除率</div>
-              <div className="text-lg font-extrabold text-amber-950 mt-0.5">
+            <div className="p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border)">
+              <div className="text-[11px] text-(--warm-text)">预警解除率</div>
+              <div className="text-lg font-extrabold text-(--warm-text) mt-0.5">
                 {data.interventionClosure?.alertClosureRate == null ? "暂无预警" : `${data.interventionClosure.alertClosureRate}%`}
               </div>
-              <div className="text-[10px] text-amber-800/80">
+              <div className="text-[10px] text-(--warm-text)">
                 {data.interventionClosure?.alertResolved ?? 0} / {data.interventionClosure?.alertTotal ?? 0} 条已跟进
               </div>
             </div>
-            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-              <div className="text-[11px] text-slate-600">保密求助解决率</div>
-              <div className="text-lg font-extrabold text-slate-900 mt-0.5">
+            <div className="p-2.5 rounded-xl bg-(--surface-subtle) border border-(--border-subtle)">
+              <div className="text-[11px] text-secondary">保密求助解决率</div>
+              <div className="text-lg font-extrabold text-(--page-text) mt-0.5">
                 {data.interventionClosure?.ticketClosureRate != null
                   ? `${data.interventionClosure.ticketClosureRate}%`
                   : data.interventionClosure?.ticketTotal === 0 ? "暂无求助" : "已保护"}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-muted">
                 {data.interventionClosure?.ticketTotal != null
                   ? `累计 ${data.interventionClosure.ticketTotal} 条求助`
                   : "仅授权处理人可见"}
               </div>
             </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] pt-1 text-slate-500">
+          <div className="flex items-center justify-between text-[11px] pt-1 text-muted">
             <span>试用期待补全/重点人群可在档案库按风险筛查</span>
-            <Link href="/teachers" className="text-indigo-600 font-semibold hover:underline">
+            <Link href="/teachers" className="text-brand font-semibold hover:underline">
               档案库 →
             </Link>
           </div>
-        </div>
+        </BentoCard>
       </div>
       </>}
 
       {view === "research" && (
-        <div className="rounded-2xl p-5 bg-teal-50/70 border border-teal-200 text-xs leading-6 text-teal-900">
-          <strong className="text-sm">归因研究实验室</strong>
+        <BentoCard tone="brand" className="min-w-0 text-xs leading-6">
+          <strong className="text-sm text-brand">入职背景对照与自定义研究</strong>
           <p className="mt-1">
             当前支持使用配置化对比和入职背景对照。建议真实闭环样本积累满 50+ 人后再做跨批次推断，
             小样本结果仅供参考，不能用于个人预测或因果结论。
           </p>
-        </div>
+        </BentoCard>
       )}
 
       {view === "research" && <CohortComparisonPanel data={data.comparison}/>}
@@ -1150,33 +1139,30 @@ export default function AnalyticsPage() {
       {/* 按角色重排核心分析区块 */}
       <div className="flex flex-col gap-6">
       {/* ① 自由组合分析 */}
-      <div id="pivot-explorer-section" className={`card-surface p-6 space-y-4 ${roleOrder.pivot}`}>
+      <BentoCard id="pivot-explorer-section" className={`space-y-4 ${roleOrder.pivot}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-bold text-slate-900 flex items-center gap-2 text-base">
-              <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
+            <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-base">
+              <SlidersHorizontal className="w-4 h-4 text-brand" />
               ① 自由组合分析（当前阶段分布）
               {refreshing && (
-                <RefreshCw className="w-3.5 h-3.5 text-indigo-500 animate-spin ml-1" />
+                <RefreshCw className="w-3.5 h-3.5 text-brand animate-spin ml-1" />
               )}
+              <InfoTip label="当前阶段分布统计口径" content="按档案当前阶段计数，包含常规离职。查看固定天数内的短离率，请使用入职月份留存表。" />
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              按档案当前阶段计数，包含常规离职。查看固定天数内的短离率，请使用入职月份留存表。
-            </p>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+          <span className="text-xs px-2.5 py-1 rounded-full bg-(--growth-soft) text-(--growth-text) border border-(--growth-border) font-semibold">
             {data.pivotResult.scopeLabel}
           </span>
         </div>
 
         {/* 维度与统计范围选择器 */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 p-3.5 rounded-2xl bg-(--surface-subtle) border border-(--border-subtle)">
           <div className="lg:col-span-3">
-            <label className="block text-[11px] font-bold text-slate-500 mb-1">按什么分组</label>
-            <select
+            <SelectField label="按什么分组"
               value={dim1}
               onChange={(e) => setDim1(e.target.value)}
-              className="input-refined w-full px-3 py-1.5 text-xs font-semibold bg-white"
+              className="text-xs font-semibold"
             >
               {GROUP_ORDER.map((g) => (
                 <optgroup key={g.key} label={g.label}>
@@ -1189,17 +1175,14 @@ export default function AnalyticsPage() {
                     ))}
                 </optgroup>
               ))}
-            </select>
+            </SelectField>
           </div>
 
           <div className="lg:col-span-3">
-            <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              再叠加一个条件（可选）
-            </label>
-            <select
+            <SelectField label="再叠加一个条件（可选）"
               value={dim2}
               onChange={(e) => setDim2(e.target.value)}
-              className="input-refined w-full px-3 py-1.5 text-xs font-semibold bg-white"
+              className="text-xs font-semibold"
             >
               <option value="">不叠加（单条件对比）</option>
               {GROUP_ORDER.map((g) => (
@@ -1213,11 +1196,11 @@ export default function AnalyticsPage() {
                     ))}
                 </optgroup>
               ))}
-            </select>
+            </SelectField>
           </div>
 
           <div className="lg:col-span-6">
-            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+            <label className="block text-[11px] font-bold text-muted mb-1">
               统计范围
             </label>
             <div className="grid grid-cols-3 gap-1.5">
@@ -1228,11 +1211,12 @@ export default function AnalyticsPage() {
                     key={sc.key}
                     type="button"
                     onClick={() => setScope(sc.key)}
+                    aria-pressed={active}
                     title={sc.description}
                     className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer truncate ${
                       active
-                        ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                        : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300"
+                        ? "bg-(--brand-color) text-white border-(--brand-color) shadow-sm"
+                        : "bg-(--surface-card) text-secondary border-(--border-subtle) hover:border-(--brand-color)"
                     }`}
                   >
                     {sc.shortLabel}
@@ -1244,35 +1228,33 @@ export default function AnalyticsPage() {
         </div>
 
         {/* 整体平均水平对比条 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3.5 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 text-indigo-950">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3.5 py-2.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-brand">
           <div className="flex flex-wrap items-center gap-4">
             <span>
               当前统计范围：共 <strong>{data.pivotResult.baseline.total} 人</strong>
             </span>
             <span>
               独立阶段占比
-              <strong className="text-emerald-700 ml-1">
+              <strong className="text-(--growth-text) ml-1">
                 {data.pivotResult.baseline.total ? data.pivotResult.baseline.regRate+"%" : "—"}
               </strong>
               （{data.pivotResult.baseline.regularized} 人）
             </span>
             <span>
               离职或淘汰占比
-              <strong className="text-rose-700 ml-1">
+              <strong className="text-(--danger-text) ml-1">
                 {data.pivotResult.baseline.total ? data.pivotResult.baseline.negativeRate+"%" : "—"}
               </strong>
               （{data.pivotResult.baseline.negativeCount} 人）
             </span>
           </div>
-          <span className="text-[11px] text-indigo-700/80">
-            {data.pivotResult.scopeDescription}
-          </span>
+          <InfoTip label="当前统计范围说明" content={data.pivotResult.scopeDescription} />
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
                 <th className="py-2.5 px-3">
                   {data.pivotResult.dim2
                     ? `${data.pivotResult.dim1.label} × ${data.pivotResult.dim2.label}`
@@ -1293,24 +1275,24 @@ export default function AnalyticsPage() {
                 <th className="py-2.5 px-3 text-right">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-(--border-subtle)">
               {data.pivotResult.rows.length === 0 ? (
                 <tr>
                   <td
                     colSpan={scope !== "closed_only" ? 10 : 9}
-                    className="py-8 text-center text-slate-400"
+                    className="py-8 text-center text-muted"
                   >
-                    当前统计范围内暂无符合条件的新师
+                    <EmptyState compact illustration="compass" title="当前统计范围内暂无符合条件的新师" />
                   </td>
                 </tr>
               ) : (
                 data.pivotResult.rows.map((row) => (
-                  <tr key={row.label} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-3 font-bold text-slate-900">
+                  <tr key={row.label} className="hover:bg-(--surface-hover)">
+                    <td className="py-2.5 px-3 font-bold text-(--page-text)">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{row.label}</span>
                         {row.lowSample && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-normal">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-(--surface-subtle) text-muted font-normal">
                             人数较少
                           </span>
                         )}
@@ -1318,24 +1300,24 @@ export default function AnalyticsPage() {
                     </td>
                     <td className="py-2.5 px-3 font-semibold">{row.total} 人</td>
                     {scope !== "closed_only" && (
-                      <td className="py-2.5 px-3 text-indigo-700">{row.inProbation}</td>
+                      <td className="py-2.5 px-3 text-brand">{row.inProbation}</td>
                     )}
-                    <td className="py-2.5 px-3 text-emerald-700 font-bold">{row.regularized}</td>
-                    <td className="py-2.5 px-3 text-rose-600 font-bold">
+                    <td className="py-2.5 px-3 text-(--growth-text) font-bold">{row.regularized}</td>
+                    <td className="py-2.5 px-3 text-(--danger-text) font-bold">
                       {row.negativeCount}
                       {scope === "full_lifecycle" && row.eliminated > 0 && (
-                        <span className="text-[10px] text-slate-400 font-normal ml-1">
+                        <span className="text-[10px] text-muted font-normal ml-1">
                           (含淘汰{row.eliminated})
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-emerald-700 font-bold">{row.regRate}%</td>
+                    <td className="py-2.5 px-3 text-(--growth-text) font-bold">{row.regRate}%</td>
                     <td className="py-2.5 px-3">
                       <span
                         className={`px-2 py-0.5 rounded-full font-bold ${
                           row.negativeRate > data.pivotResult.baseline.negativeRate
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-slate-100 text-slate-700"
+                            ? "bg-(--danger-soft) text-(--danger-text)"
+                            : "bg-(--surface-subtle) text-secondary"
                         }`}
                       >
                         {row.negativeRate}%
@@ -1346,17 +1328,17 @@ export default function AnalyticsPage() {
                         <span
                           className={
                             row.lift >= 1.5
-                              ? "text-rose-700 font-bold"
-                              : "text-slate-600"
+                              ? "text-(--danger-text) font-bold"
+                              : "text-secondary"
                           }
                         >
                           {row.lift}倍
                         </span>
                       ) : (
-                        <span className="text-slate-400">-</span>
+                        <span className="text-muted">-</span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-700">
+                    <td className="py-2.5 px-3 font-semibold text-secondary">
                       {row.avgConversion != null ? `${row.avgConversion}%` : "-"}
                     </td>
                     <td className="py-2.5 px-3 text-right">
@@ -1380,7 +1362,7 @@ export default function AnalyticsPage() {
                             previewSummary: `共 ${row.total} 人 · 独立阶段占比 ${row.regRate}% · 离职或淘汰占比 ${row.negativeRate}%`,
                           })
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-semibold whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-(--brand-soft-border) text-brand hover:bg-(--brand-soft-border) font-semibold whitespace-nowrap cursor-pointer"
                       >
                         <Plus className="w-3 h-3" /> 追踪
                       </button>
@@ -1391,36 +1373,35 @@ export default function AnalyticsPage() {
             </tbody>
           </table>
         </div>
-      </div>
+      </BentoCard>
 
       {/* ② 我关注的重点追踪指标 + 当前阶段探索 */}
       <div className={`space-y-4 ${roleOrder.tracking}`}>
-        <div className="card-surface p-6 space-y-4">
+        <BentoCard className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-bold text-slate-900 flex items-center gap-2 text-base">
-                <Bookmark className="w-4 h-4 text-indigo-600" />
+              <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-base">
+                <Bookmark className="w-4 h-4 text-brand" />
                 ② 我关注的重点追踪指标
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-muted mt-0.5">
                 固定追踪当前阶段的分组占比，随档案变化更新。
               </p>
             </div>
-            <span className="text-xs text-slate-500 font-semibold">
+            <span className="text-xs text-muted font-semibold">
               共 {data.savedMetrics.length} 项追踪指标
             </span>
           </div>
 
           {metricActionError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+            <div className="p-3 rounded-xl bg-(--danger-soft) border border-(--danger-border) text-(--danger-text) text-xs font-semibold">
               {metricActionError}
             </div>
           )}
 
           {data.savedMetrics.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 py-6 px-4 text-center text-xs text-slate-500">
-              还没有收藏追踪指标。可以在上面表格点 <strong className="text-indigo-700">+ 追踪</strong>，或在下面系统找出的规律里点「固定追踪」。
-            </div>
+            <EmptyState compact illustration="compass" title="还没有收藏追踪指标"
+              description="可以在上面表格点「+ 追踪」，或在下方分组中点「固定追踪」。" />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {data.savedMetrics.map((m) => {
@@ -1430,11 +1411,11 @@ export default function AnalyticsPage() {
                 return (
                   <div
                     key={m.id}
-                    className="rounded-2xl border border-slate-200 bg-white p-4 flex flex-col justify-between gap-3 shadow-xs"
+                    className="rounded-2xl border border-(--border-subtle) bg-(--surface-card) p-4 flex flex-col justify-between gap-3 shadow-xs"
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <div className="font-bold text-slate-900 text-sm leading-snug">
+                        <div className="font-bold text-(--page-text) text-sm leading-snug">
                           {m.name}
                         </div>
                         {((m.scope === "official" && data.canManageOfficialMetrics) ||
@@ -1445,7 +1426,7 @@ export default function AnalyticsPage() {
                               type="button"
                               onClick={() => handleOpenEditMetric(m)}
                               title="编辑该追踪指标"
-                              className="text-slate-400 hover:text-indigo-600 p-1 rounded-lg hover:bg-indigo-50 transition-colors cursor-pointer"
+                              className="text-muted hover:text-(--brand-text) p-1 rounded-lg hover:bg-(--brand-soft-border) transition-colors cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -1453,7 +1434,7 @@ export default function AnalyticsPage() {
                               type="button"
                               onClick={() => handleDeleteMetric(m.id)}
                               title="移除该追踪指标"
-                              className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                              className="text-muted hover:text-(--danger-text) p-1 rounded-lg hover:bg-(--danger-soft) transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1464,8 +1445,8 @@ export default function AnalyticsPage() {
                         <span
                           className={`px-2 py-0.5 rounded-full font-semibold ${
                             m.scope === "official"
-                              ? "bg-indigo-50 text-indigo-800 border border-indigo-200"
-                              : "bg-slate-100 text-slate-700 border border-slate-200"
+                              ? "bg-(--brand-soft) text-brand border border-(--brand-soft-border)"
+                              : "bg-(--surface-subtle) text-secondary border border-(--border-subtle)"
                           }`}
                         >
                           {m.scope === "official" ? "官方全局标签（反写档案）" : "个人收藏视角"}
@@ -1473,46 +1454,46 @@ export default function AnalyticsPage() {
                         <span
                           className={`px-2 py-0.5 rounded-full font-semibold ${
                             isChurnFocus
-                              ? "bg-rose-50 text-rose-700 border border-rose-200"
-                              : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              ? "bg-(--danger-soft) text-(--danger-text) border border-(--danger-border)"
+                              : "bg-(--growth-soft) text-(--growth-text) border border-(--growth-border)"
                           }`}
                         >
                           {isChurnFocus ? "离职或淘汰占比" : "独立阶段占比"}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                        <span className="px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary">
                           {m.cohortScopeLabel}
                         </span>
                         {m.lowSample && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700">
+                          <span className="px-2 py-0.5 rounded-full bg-(--warm-soft) text-(--warm-text)">
                             人数少({m.total}人)
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        条件：{m.dim1Label} = <strong className="text-slate-700">{m.targetValue1}</strong>
+                      <div className="text-[11px] text-muted">
+                        条件：{m.dim1Label} = <strong className="text-secondary">{m.targetValue1}</strong>
                         {m.dim2Label && m.targetValue2 && (
                           <>
                             {" "}
                             且 {m.dim2Label} ={" "}
-                            <strong className="text-slate-700">{m.targetValue2}</strong>
+                            <strong className="text-secondary">{m.targetValue2}</strong>
                           </>
                         )}
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="pt-2 border-t border-(--border-subtle) space-y-2">
                       <div className="flex items-baseline justify-between text-xs">
-                        <span className="text-slate-500">
+                        <span className="text-muted">
                           符合条件 <strong>{m.total}</strong> 人 ·{" "}
                           {isChurnFocus ? `离职/淘汰 ${m.negativeCount} 人` : `独立阶段 ${m.regularized} 人`}
                         </span>
                         <span
                           className={`font-extrabold text-sm ${
-                            isChurnFocus ? "text-rose-600" : "text-emerald-600"
+                            isChurnFocus ? "text-(--danger-text)" : "text-(--growth-text)"
                           }`}
                         >
                           {mainRate}%
-                          <span className="text-[11px] font-semibold text-slate-400 ml-1">
+                          <span className="text-[11px] font-semibold text-muted ml-1">
                             (平均 {baseRate}% · {m.lift}倍)
                           </span>
                         </span>
@@ -1524,20 +1505,20 @@ export default function AnalyticsPage() {
                             <Link
                               key={t.id}
                               href={`/teachers/${t.id}`}
-                              className="text-[11px] px-2 py-0.5 rounded-md bg-slate-50 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 transition-colors"
+                              className="text-[11px] px-2 py-0.5 rounded-md bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary hover:text-(--brand-text) border border-(--border-subtle) transition-colors"
                             >
                               {t.name} · {t.stage}
                             </Link>
                           ))}
                           {m.matchedTeachers.length > 4 && (
-                            <span className="text-[11px] text-slate-400 py-0.5">
+                            <span className="text-[11px] text-muted py-0.5">
                               +{m.matchedTeachers.length - 4}人
                             </span>
                           )}
                         </div>
                       )}
                       {m.note && (
-                        <div className="text-[11px] text-slate-500 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                        <div className="text-[11px] text-muted bg-(--surface-subtle) rounded-lg px-2.5 py-1.5">
                           备注：{m.note}
                         </div>
                       )}
@@ -1547,49 +1528,49 @@ export default function AnalyticsPage() {
               })}
             </div>
           )}
-        </div>
+        </BentoCard>
 
-        <p className="text-xs leading-5 text-slate-600">下方按当前阶段探索差异，比较同一条件下本组与其余资料完整者。两组各满 5 人才展示，按百分点差排序。观察时长可能不同，不能据此判断短离概率、持续优秀或因果关系。</p>
+        <div className="flex items-center gap-1 text-sm font-bold">
+          阶段分组对比 <InfoTip label="阶段分组对比统计口径" content="按当前阶段探索差异，比较同一条件下本组与其余资料完整者。两组各满 5 人才展示，按百分点差排序。观察时长可能不同，不能据此判断短离概率、持续优秀或因果关系。" />
+        </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="card-surface p-6 space-y-3">
+          <BentoCard className="min-w-0 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
-                <Sparkles className="w-4 h-4 text-rose-600" />
+              <h3 className="font-bold text-(--page-text) flex items-center gap-2 text-sm">
+                <Sparkles className="w-4 h-4 text-(--danger-text)" />
                 阶段对比 · 离职或淘汰占比较高
               </h3>
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-muted">
                 整体 {data.pivotResult.baseline.total ? data.discoveries.baselineNegativeRate+"%" : "—"}
               </span>
             </div>
             {data.discoveries.riskSignals.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
-                暂无符合人数要求且占比高于对照组的分组
-              </div>
+              <EmptyState compact illustration="compass" title="暂无符合人数要求且占比高于对照组的分组" />
             ) : (
               <div className="space-y-2.5">
                 {data.discoveries.riskSignals.map((sig) => (
                   <div
                     key={sig.id}
-                    className="p-3 rounded-xl border border-rose-100 bg-rose-50/40 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl border border-(--danger-border) bg-(--danger-soft) flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded bg-white border border-rose-200 text-rose-700 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-(--surface-card) border border-(--danger-border) text-(--danger-text) text-[10px] font-semibold">
                           {sig.categoryLabel}
                         </span>
-                        <span className="font-bold text-slate-900">{sig.label}</span>
+                        <span className="font-bold text-(--page-text)">{sig.label}</span>
                       </div>
-                      <div className="text-slate-600">
+                      <div className="text-secondary">
                         符合条件 <strong>{sig.total}</strong> 人，离职/淘汰{" "}
-                        <strong className="text-rose-700">{sig.negativeCount}</strong> 人（
-                        <strong className="text-rose-700">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
+                        <strong className="text-(--danger-text)">{sig.negativeCount}</strong> 人（
+                        <strong className="text-(--danger-text)">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleSwitchPivot(sig.dimension1, sig.dimension2)}
-                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) hover:border-(--brand-color) text-secondary font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         展开对比 <ArrowUpRight className="w-3 h-3" />
                       </button>
@@ -1608,7 +1589,7 @@ export default function AnalyticsPage() {
                             previewSummary: `共 ${sig.total} 人 · 离职或淘汰占比 ${sig.rate}% (其余有效样本 ${sig.baselineRate}%)`,
                           })
                         }
-                        className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                        className="px-2 py-1 rounded-lg btn-primary-glow font-semibold cursor-pointer"
                       >
                         固定追踪
                       </button>
@@ -1617,47 +1598,45 @@ export default function AnalyticsPage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
 
-          <div className="card-surface p-6 space-y-3">
+          <BentoCard className="min-w-0 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
-                <TrendingUp className="w-4 h-4 text-emerald-600" />
+              <h3 className="font-bold text-(--page-text) flex items-center gap-2 text-sm">
+                <TrendingUp className="w-4 h-4 text-(--growth-text)" />
                 阶段对比 · 独立阶段占比较高
               </h3>
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-muted">
                 整体 {data.pivotResult.baseline.total ? data.discoveries.baselineRegRate+"%" : "—"}
               </span>
             </div>
             {data.discoveries.strengthSignals.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
-                暂无符合人数要求且占比高于对照组的分组
-              </div>
+              <EmptyState compact illustration="compass" title="暂无符合人数要求且占比高于对照组的分组" />
             ) : (
               <div className="space-y-2.5">
                 {data.discoveries.strengthSignals.map((sig) => (
                   <div
                     key={sig.id}
-                    className="p-3 rounded-xl border border-emerald-100 bg-emerald-50/40 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl border border-(--growth-border) bg-(--growth-soft) flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-(--surface-card) border border-(--growth-border) text-(--growth-text) text-[10px] font-semibold">
                           {sig.categoryLabel}
                         </span>
-                        <span className="font-bold text-slate-900">{sig.label}</span>
+                        <span className="font-bold text-(--page-text)">{sig.label}</span>
                       </div>
-                      <div className="text-slate-600">
+                      <div className="text-secondary">
                         符合条件 <strong>{sig.total}</strong> 人，当前独立阶段{" "}
-                        <strong className="text-emerald-700">{sig.regularized}</strong> 人（占比{" "}
-                        <strong className="text-emerald-700">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
+                        <strong className="text-(--growth-text)">{sig.regularized}</strong> 人（占比{" "}
+                        <strong className="text-(--growth-text)">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleSwitchPivot(sig.dimension1, sig.dimension2)}
-                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) hover:border-(--brand-color) text-secondary font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         展开对比 <ArrowUpRight className="w-3 h-3" />
                       </button>
@@ -1676,7 +1655,7 @@ export default function AnalyticsPage() {
                             previewSummary: `共 ${sig.total} 人 · 独立阶段占比 ${sig.rate}% (其余有效样本 ${sig.baselineRate}%)`,
                           })
                         }
-                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                        className="px-2 py-1 rounded-lg btn-primary-glow font-semibold cursor-pointer"
                       >
                         固定追踪
                       </button>
@@ -1685,40 +1664,38 @@ export default function AnalyticsPage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
         </div>
       </div>
 
       {/* ③ 新师 GPI 报告对比分析 */}
-      <div className={`card-surface p-6 space-y-5 ${roleOrder.gpi}`}>
+      <BentoCard className={`space-y-5 ${roleOrder.gpi}`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-bold text-slate-900 flex items-center gap-2 text-base">
-              <Brain className="w-4 h-4 text-indigo-600" />
+            <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-base">
+              <Brain className="w-4 h-4 text-brand" />
               ③ 新师 GPI 报告对比分析
+              <InfoTip label="GPI 对比统计口径" content="按当前阶段分组，离职或淘汰包含职前淘汰。每项两组各有至少 5 份有效评分才比较，试用期不足 5 份不显示均分。分差仅描述样本。历史导入的核心评分可能含默认值，需核对原始报告。" />
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              按当前阶段分组，离职或淘汰包含职前淘汰。每项两组各有至少 5 份有效评分才比较，试用期不足 5 份不显示均分。分差仅描述样本。历史导入的核心评分可能含默认值，需核对原始报告。
-            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">
+            <span className="px-2.5 py-1 rounded-full bg-(--brand-soft) text-brand border border-(--brand-soft-border) font-semibold">
               已统计：{data.gpiDeepAnalysis.assessedCount} 份
             </span>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
+            <span className="px-2.5 py-1 rounded-full bg-(--growth-soft) text-(--growth-text) font-semibold">
               独立阶段 {data.gpiDeepAnalysis.retainedCount}
             </span>
-            <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold">
+            <span className="px-2.5 py-1 rounded-full bg-(--danger-soft) text-(--danger-text) font-semibold">
               离职/淘汰 {data.gpiDeepAnalysis.lostCount}
             </span>
           </div>
         </div>
 
-        {!data.showSensitiveGpi ? <p className="text-sm text-slate-500">当前账号无测评对比权限。</p> :
-          !activeGpiRows.length ? <p className="text-sm text-slate-500">当前视图暂无满足样本要求的评分对比。</p> : null}
+        {!data.showSensitiveGpi ? <p className="text-sm text-muted">当前账号无测评对比权限。</p> :
+          !activeGpiRows.length ? <EmptyState compact illustration="compass" title="当前视图暂无满足样本要求的评分对比。" /> : null}
         {data.gpiDeepAnalysis.topPredictors.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <span className="font-bold text-slate-700">目前差距最明显的 GPI 指标：</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle)">
+            <span className="font-bold text-secondary">目前差距最明显的 GPI 指标：</span>
             {data.gpiDeepAnalysis.topPredictors.map((tp) => (
               <button
                 key={`${tp.category}-${tp.dimension}`}
@@ -1734,12 +1711,12 @@ export default function AnalyticsPage() {
                           : "overview"
                   )
                 }
-                className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-slate-800 font-semibold transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) hover:border-(--brand-color) text-(--page-text) font-semibold transition-colors cursor-pointer"
               >
                 {tp.dimension}
                 <span
                   className={`ml-1.5 font-bold ${
-                    tp.category === "risk" ? "text-rose-600" : "text-indigo-700"
+                    tp.category === "risk" ? "text-(--danger-text)" : "text-brand"
                   }`}
                 >
                   差 {tp.absDiff} 分
@@ -1750,7 +1727,7 @@ export default function AnalyticsPage() {
         )}
 
         {/* 4 Tabs */}
-        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap gap-2 border-b border-(--border-subtle) pb-3">
           {[
             { key: "overview", label: "总览与推荐/风险分层" },
             { key: "risk", label: `风险项明细 (${data.gpiDeepAnalysis.riskItems.length} 项)` },
@@ -1763,11 +1740,12 @@ export default function AnalyticsPage() {
             <button
               key={t.key}
               type="button"
+              aria-pressed={gpiTab === t.key}
               onClick={() => setGpiTab(t.key as typeof gpiTab)}
               className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
                 gpiTab === t.key
-                  ? "bg-slate-900 text-white border-slate-900"
-                  : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                  ? "bg-(--brand-color) text-white border-(--brand-color)"
+                  : "bg-(--surface-card) text-secondary border-(--border-subtle) hover:border-(--border-strong)"
               }`}
             >
               {t.label}
@@ -1780,18 +1758,18 @@ export default function AnalyticsPage() {
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-bold text-slate-700">按 GPI 推荐等级看阶段分布</h3>
+                  <h3 className="text-xs font-bold text-secondary">按 GPI 推荐等级看阶段分布</h3>
                   <button
                     type="button"
                     onClick={() => handleSwitchPivot("gpi_recommendation")}
-                    className="text-[11px] text-indigo-600 hover:underline cursor-pointer"
+                    className="text-[11px] text-brand hover:underline cursor-pointer"
                   >
                     展开对比
                   </button>
                 </div>
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                    <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted">
                       <th className="py-2 px-2.5">推荐等级</th>
                       <th className="py-2 px-2.5">总人数</th>
                       <th className="py-2 px-2.5">独立阶段</th>
@@ -1800,16 +1778,16 @@ export default function AnalyticsPage() {
                       <th className="py-2 px-2.5">离职或淘汰占比</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-(--border-subtle)">
                     {data.gpiDeepAnalysis.byRecommendation.map((r) => (
                       <tr key={r.label}>
-                        <td className="py-2 px-2.5 font-bold text-slate-900">{r.label}</td>
+                        <td className="py-2 px-2.5 font-bold text-(--page-text)">{r.label}</td>
                         <td className="py-2 px-2.5">{r.total}</td>
-                        <td className="py-2 px-2.5 text-emerald-700 font-semibold">
+                        <td className="py-2 px-2.5 text-(--growth-text) font-semibold">
                           {r.regularized}
                         </td>
-                        <td className="py-2 px-2.5 text-indigo-700">{r.probation}</td>
-                        <td className="py-2 px-2.5 text-rose-600 font-semibold">{r.lost}</td>
+                        <td className="py-2 px-2.5 text-brand">{r.probation}</td>
+                        <td className="py-2 px-2.5 text-(--danger-text) font-semibold">{r.lost}</td>
                         <td className="py-2 px-2.5 font-bold">{r.lostRate}%</td>
                       </tr>
                     ))}
@@ -1819,18 +1797,18 @@ export default function AnalyticsPage() {
 
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-bold text-slate-700">按 GPI 心理风险等级看阶段分布</h3>
+                  <h3 className="text-xs font-bold text-secondary">按 GPI 心理风险等级看阶段分布</h3>
                   <button
                     type="button"
                     onClick={() => handleSwitchPivot("gpi_risk_level")}
-                    className="text-[11px] text-indigo-600 hover:underline cursor-pointer"
+                    className="text-[11px] text-brand hover:underline cursor-pointer"
                   >
                     展开对比
                   </button>
                 </div>
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                    <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted">
                       <th className="py-2 px-2.5">风险等级</th>
                       <th className="py-2 px-2.5">总人数</th>
                       <th className="py-2 px-2.5">独立阶段</th>
@@ -1839,16 +1817,16 @@ export default function AnalyticsPage() {
                       <th className="py-2 px-2.5">离职或淘汰占比</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-(--border-subtle)">
                     {data.gpiDeepAnalysis.byRiskLevel.map((r) => (
                       <tr key={r.label}>
-                        <td className="py-2 px-2.5 font-bold text-slate-900">{r.label}风险</td>
+                        <td className="py-2 px-2.5 font-bold text-(--page-text)">{r.label}风险</td>
                         <td className="py-2 px-2.5">{r.total}</td>
-                        <td className="py-2 px-2.5 text-emerald-700 font-semibold">
+                        <td className="py-2 px-2.5 text-(--growth-text) font-semibold">
                           {r.regularized}
                         </td>
-                        <td className="py-2 px-2.5 text-indigo-700">{r.probation}</td>
-                        <td className="py-2 px-2.5 text-rose-600 font-semibold">{r.lost}</td>
+                        <td className="py-2 px-2.5 text-brand">{r.probation}</td>
+                        <td className="py-2 px-2.5 text-(--danger-text) font-semibold">{r.lost}</td>
                         <td className="py-2 px-2.5 font-bold">{r.lostRate}%</td>
                       </tr>
                     ))}
@@ -1858,7 +1836,7 @@ export default function AnalyticsPage() {
             </div>
 
             <div>
-              <h3 className="text-xs font-bold text-slate-700 mb-3">
+              <h3 className="text-xs font-bold text-secondary mb-3">
                 核心 5 项均分对比：独立阶段 vs 离职/淘汰
               </h3>
               <div className="h-72">
@@ -1867,27 +1845,27 @@ export default function AnalyticsPage() {
                     data={data.gpiDeepAnalysis.core}
                     margin={{ bottom: 8, left: -16, right: 12 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                    <XAxis dataKey="dimension" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 10]} tick={{ fontSize: 11 }} />
-                    <Tooltip />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+                    <XAxis dataKey="dimension" {...chartAxis} />
+                    <YAxis domain={[0, 10]} {...chartAxis} />
+                    <Tooltip {...chartTooltip} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Bar
                       dataKey="retainedAvg"
                       name="独立阶段均分"
-                      fill="#10b981"
+                      fill="var(--chart-primary)"
                       radius={[6, 6, 0, 0]}
                     />
                     <Bar
                       dataKey="probationAvg"
                       name="试用期均分"
-                      fill="#6366f1"
+                      fill="var(--chart-tertiary)"
                       radius={[6, 6, 0, 0]}
                     />
                     <Bar
                       dataKey="lostAvg"
                       name="离职/淘汰均分"
-                      fill="#f43f5e"
+                      fill="var(--chart-secondary)"
                       radius={[6, 6, 0, 0]}
                     />
                   </BarChart>
@@ -1898,7 +1876,7 @@ export default function AnalyticsPage() {
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div>
-              <h3 className="text-xs font-bold text-slate-700 mb-3">
+              <h3 className="text-xs font-bold text-secondary mb-3">
                 {gpiTab === "risk"
                   ? "风险项均分对比（分数越高风险倾向越强）"
                   : gpiTab === "competency"
@@ -1912,27 +1890,27 @@ export default function AnalyticsPage() {
                     layout="vertical"
                     margin={{ left: 16, right: 16 }}
                   >
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" horizontal={false} />
-                    <XAxis type="number" domain={[0, 10]} tick={{ fontSize: 11 }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" horizontal={false} />
+                    <XAxis type="number" domain={[0, 10]} {...chartAxis} />
                     <YAxis
                       type="category"
                       dataKey="dimension"
                       width={86}
-                      tick={{ fontSize: 11 }}
+                      {...chartAxis}
                     />
-                    <Tooltip />
+                    <Tooltip {...chartTooltip} />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Bar
                       dataKey="retainedAvg"
                       name="独立阶段均分"
-                      fill="#10b981"
+                      fill="var(--chart-primary)"
                       radius={[0, 4, 4, 0]}
                       barSize={10}
                     />
                     <Bar
                       dataKey="lostAvg"
                       name="离职/淘汰均分"
-                      fill="#f43f5e"
+                      fill="var(--chart-secondary)"
                       radius={[0, 4, 4, 0]}
                       barSize={10}
                     />
@@ -1943,8 +1921,8 @@ export default function AnalyticsPage() {
 
             <div className="overflow-x-auto max-h-88 overflow-y-auto">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="sticky top-0 bg-slate-50">
-                  <tr className="border-b border-slate-200 text-slate-500 font-bold">
+                <thead className="sticky top-0 bg-(--surface-subtle)">
+                  <tr className="border-b border-(--border-subtle) text-muted font-bold">
                     <th className="py-2 px-2.5">测评项</th>
                     <th className="py-2 px-2.5">独立阶段均分</th>
                     <th className="py-2 px-2.5">试用期均分</th>
@@ -1953,23 +1931,23 @@ export default function AnalyticsPage() {
                     <th className="py-2 px-2.5 text-right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-(--border-subtle)">
                   {activeGpiRows.map((row) => (
-                    <tr key={row.dimension} className="hover:bg-slate-50/70">
-                      <td className="py-2 px-2.5 font-bold text-slate-900">{row.dimension}</td>
-                      <td className="py-2 px-2.5 text-emerald-700 font-semibold">
+                    <tr key={row.dimension} className="hover:bg-(--surface-hover)">
+                      <td className="py-2 px-2.5 font-bold text-(--page-text)">{row.dimension}</td>
+                      <td className="py-2 px-2.5 text-(--growth-text) font-semibold">
                         {row.retainedAvg}（{row.independentN}人）
                       </td>
-                      <td className="py-2 px-2.5 text-indigo-700">{row.probationAvg ?? "—"}</td>
-                      <td className="py-2 px-2.5 text-rose-600 font-semibold">{row.lostAvg}（{row.lostN}人）</td>
+                      <td className="py-2 px-2.5 text-brand">{row.probationAvg ?? "—"}</td>
+                      <td className="py-2 px-2.5 text-(--danger-text) font-semibold">{row.lostAvg}（{row.lostN}人）</td>
                       <td className="py-2 px-2.5">
                         <span
                           className={`px-2 py-0.5 rounded-full font-bold ${
                             row.diff > 0
                               ? gpiTab === "risk"
-                                ? "bg-rose-100 text-rose-800"
-                                : "bg-emerald-100 text-emerald-800"
-                              : "bg-slate-100 text-slate-700"
+                                ? "bg-(--danger-soft) text-(--danger-text)"
+                                : "bg-(--growth-soft) text-(--growth-text)"
+                              : "bg-(--surface-subtle) text-secondary"
                           }`}
                         >
                           {row.diff > 0 ? `+${row.diff}` : row.diff}
@@ -1980,12 +1958,12 @@ export default function AnalyticsPage() {
                           <button
                             type="button"
                             onClick={() => handleSwitchPivot(row.pivotDimKey!)}
-                            className="text-indigo-600 hover:underline font-semibold cursor-pointer whitespace-nowrap"
+                            className="text-brand hover:underline font-semibold cursor-pointer whitespace-nowrap"
                           >
                             展开对比
                           </button>
                         ) : (
-                          <span className="text-slate-300">-</span>
+                          <span className="text-muted">-</span>
                         )}
                       </td>
                     </tr>
@@ -1995,7 +1973,7 @@ export default function AnalyticsPage() {
             </div>
           </div>
         ))}
-      </div>
+      </BentoCard>
       </div>
       </>}
 
@@ -2005,58 +1983,58 @@ export default function AnalyticsPage() {
       <div className={`space-y-6 ${roleOrder.execRows}`}>
       {/* Executive Row 1: Funnel + Quarter Trend */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-4">培养各阶段人数快照</h2>
-          <div className="h-60">
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">培养各阶段人数快照</h2>
+          {data.funnel.length ? <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.funnel} margin={{ left: -16, right: 12 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="stage" interval={0} tick={{ fontSize: 11, fill: "#475569" }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count" name="人数" fill="#4f46e5" radius={[6, 6, 0, 0]} barSize={32} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+                <XAxis dataKey="stage" interval={0} {...chartAxis} />
+                <YAxis allowDecimals={false} {...chartAxis} />
+                <Tooltip {...chartTooltip} />
+                <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} barSize={32} />
               </BarChart>
             </ResponsiveContainer>
-          </div>
-        </div>
+          </div> : <EmptyState illustration="compass" title="暂无阶段人数数据" />}
+        </BentoCard>
 
-        <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-4">跨财季离职与短离占比趋势</h2>
-          <div className="h-60">
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">跨财季离职与短离占比趋势</h2>
+          {data.quarterTrend.length ? <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data.quarterTrend} margin={{ left: -12, right: 16 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="quarter" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis dataKey="quarter" {...chartAxis} />
+                <YAxis {...chartAxis} />
+                <Tooltip {...chartTooltip} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Line
                   type="monotone"
                   dataKey="shortRate"
                   name="短离占比(%)"
-                  stroke="#f43f5e"
+                  stroke="var(--chart-secondary)"
                   strokeWidth={2.5}
                 />
                 <Line
                   type="monotone"
                   dataKey="totalChurn"
                   name="总离职人数"
-                  stroke="#4f46e5"
+                  stroke="var(--chart-primary)"
                   strokeWidth={2}
                 />
               </LineChart>
             </ResponsiveContainer>
-          </div>
-        </div>
+          </div> : <EmptyState illustration="compass" title="暂无财季趋势数据" />}
+        </BentoCard>
       </div>
 
       {/* Executive Row 2: Cross-Project Comparison + Mentor Team Load */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 card-surface p-6 overflow-x-auto">
-          <h2 className="font-bold text-slate-900 mb-4">各项目横向对比</h2>
+        <BentoCard className="min-w-0 lg:col-span-2 overflow-x-auto">
+          <h2 className="font-bold text-(--page-text) mb-4">各项目横向对比</h2>
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
                 <th className="py-2.5 px-3">项目</th>
                 <th className="py-2.5 px-3">建档人数</th>
                 <th className="py-2.5 px-3">建档录用率</th>
@@ -2066,24 +2044,25 @@ export default function AnalyticsPage() {
                 <th className="py-2.5 px-3">平均体验课转化</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-(--border-subtle)">
+              {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目对比数据" /></td></tr>}
               {data.projectComparison.map((p) => (
                 <tr key={p.project}>
-                  <td className="py-2.5 px-3 font-bold text-slate-900">{p.project}</td>
+                  <td className="py-2.5 px-3 font-bold text-(--page-text)">{p.project}</td>
                   <td className="py-2.5 px-3">{p.total}</td>
-                  <td className="py-2.5 px-3 font-semibold text-indigo-700">{p.passRate}%</td>
-                  <td className="py-2.5 px-3 font-semibold text-emerald-700">
+                  <td className="py-2.5 px-3 font-semibold text-brand">{p.passRate}%</td>
+                  <td className="py-2.5 px-3 font-semibold text-(--growth-text)">
                     {p.regularized}
                     {p.regRate !== undefined && (
-                      <span className="text-[10px] text-slate-400 ml-1">({p.regRate}%)</span>
+                      <span className="text-[10px] text-muted ml-1">({p.regRate}%)</span>
                     )}
                   </td>
-                  <td className="py-2.5 px-3 font-semibold text-slate-700">
+                  <td className="py-2.5 px-3 font-semibold text-secondary">
                     {p.avgDaysToRegularize !== null && p.avgDaysToRegularize !== undefined
                       ? `${p.avgDaysToRegularize}天`
                       : "-"}
                   </td>
-                  <td className="py-2.5 px-3 font-semibold text-rose-600">{p.shortChurnCount}</td>
+                  <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{p.shortChurnCount}</td>
                   <td className="py-2.5 px-3 font-bold">
                     {p.avgConversion != null ? `${p.avgConversion}%` : "-"}
                   </td>
@@ -2091,25 +2070,26 @@ export default function AnalyticsPage() {
               ))}
             </tbody>
           </table>
-        </div>
+        </BentoCard>
 
-        <div className="card-surface p-6 space-y-3">
-          <h2 className="font-bold text-slate-900">导师团队负载概况</h2>
+        <BentoCard className="min-w-0 space-y-3">
+          <h2 className="font-bold text-(--page-text)">导师团队负载概况</h2>
           <div className="space-y-2.5 text-xs">
+            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师负载数据" />}
             {data.mentorSummary.map((m) => (
               <div key={m.name} className="space-y-1">
                 <div className="flex justify-between">
-                  <span className="font-semibold text-slate-800">
+                  <span className="font-semibold text-(--page-text)">
                     {m.name}（{m.project}）
                   </span>
-                  <span className="text-slate-500">
+                  <span className="text-muted">
                     在带 {m.active}/{m.maxCapacity} · 转正 {m.regularized}
                   </span>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
                   <div
                     className={`h-full rounded-full ${
-                      m.active >= m.maxCapacity ? "bg-rose-500" : "bg-indigo-500"
+                      m.active >= m.maxCapacity ? "bg-(--danger-color)" : "bg-(--brand-color)"
                     }`}
                     style={{
                       width: `${Math.min(100, Math.round((m.active / m.maxCapacity) * 100))}%`,
@@ -2119,23 +2099,23 @@ export default function AnalyticsPage() {
               </div>
             ))}
           </div>
-        </div>
+        </BentoCard>
       </div>
 
       {/* Executive Row 3: 招聘渠道当前独立阶段占比、平均转正周期与干预闭环率 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 card-surface p-6 overflow-x-auto space-y-3">
+        <BentoCard className="min-w-0 lg:col-span-2 overflow-x-auto space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-slate-900">
+            <h2 className="font-bold text-(--page-text)">
               高层经营效能 · 招聘渠道当前独立阶段占比与产能对比
             </h2>
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-muted">
               衡量各来源渠道「建档 → 实际入营 → 入职 → 最终转正」的当前阶段分布
             </span>
           </div>
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
                 <th className="py-2.5 px-3">招聘渠道</th>
                 <th className="py-2.5 px-3">建档</th>
                 <th className="py-2.5 px-3">入营</th>
@@ -2146,18 +2126,19 @@ export default function AnalyticsPage() {
                 <th className="py-2.5 px-3">均转化率</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-(--border-subtle)">
+              {!(data.channelPerformance || []).length && <tr><td colSpan={8}><EmptyState compact illustration="compass" title="暂无招聘渠道数据" /></td></tr>}
               {(data.channelPerformance || []).map((c) => (
                 <tr key={c.channel}>
-                  <td className="py-2.5 px-3 font-bold text-slate-900">{c.channel}</td>
+                  <td className="py-2.5 px-3 font-bold text-(--page-text)">{c.channel}</td>
                   <td className="py-2.5 px-3">{c.total}</td>
                   <td className="py-2.5 px-3">{c.enrolled}</td>
                   <td className="py-2.5 px-3">{c.onboarded}</td>
-                  <td className="py-2.5 px-3 font-semibold text-emerald-700">{c.regularized}</td>
-                  <td className="py-2.5 px-3 font-extrabold text-indigo-700">
+                  <td className="py-2.5 px-3 font-semibold text-(--growth-text)">{c.regularized}</td>
+                  <td className="py-2.5 px-3 font-extrabold text-brand">
                     {c.effectiveRegRate}%
                   </td>
-                  <td className="py-2.5 px-3 font-semibold text-rose-600">{c.shortChurn}</td>
+                  <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{c.shortChurn}</td>
                   <td className="py-2.5 px-3">
                     {c.avgConversion != null ? `${c.avgConversion}%` : "-"}
                   </td>
@@ -2165,35 +2146,35 @@ export default function AnalyticsPage() {
               ))}
             </tbody>
           </table>
-        </div>
+        </BentoCard>
 
-        <div className="card-surface p-6 space-y-4">
-          <h2 className="font-bold text-slate-900">转正周期与风险干预闭环</h2>
-          <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between">
+        <BentoCard className="min-w-0 space-y-4">
+          <h2 className="font-bold text-(--page-text)">转正周期与风险干预闭环</h2>
+          <div className="p-3.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between">
             <div>
-              <div className="text-xs text-indigo-700 font-semibold">平均转正周期</div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
+              <div className="text-xs text-brand font-semibold">平均转正周期</div>
+              <div className="text-[11px] text-muted mt-0.5">
                 入职日期至审批转正天数
                 {data.orgBenchmarks?.orgAvgDaysToRegularize !== null &&
                   data.orgBenchmarks?.orgAvgDaysToRegularize !== undefined &&
                   `（全线均值 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）`}
               </div>
             </div>
-            <div className="text-2xl font-extrabold text-indigo-900">
+            <div className="text-2xl font-extrabold text-brand">
               {data.avgDaysToRegularize !== null && data.avgDaysToRegularize !== undefined
                 ? `${data.avgDaysToRegularize}天`
                 : "暂无"}
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs">
+          <div className="p-3.5 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) space-y-1.5 text-xs">
             <div className="flex justify-between items-center">
-              <span className="font-semibold text-slate-700">预警解除率</span>
-              <strong className="text-emerald-700 text-sm">
+              <span className="font-semibold text-secondary">预警解除率</span>
+              <strong className="text-(--growth-text) text-sm">
                 {data.interventionClosure?.alertClosureRate == null ? "暂无预警" : `${data.interventionClosure.alertClosureRate}%`}
               </strong>
             </div>
-            <div className="text-[11px] text-slate-500">
+            <div className="text-[11px] text-muted">
               累计预警 {data.interventionClosure?.alertTotal ?? 0} 条 · 已解除{" "}
               {data.interventionClosure?.alertResolved ?? 0} 条
             </div>
@@ -2201,95 +2182,97 @@ export default function AnalyticsPage() {
 
           {data.interventionClosure &&
             data.interventionClosure.ticketTotal !== null && (
-              <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200/70 space-y-1.5 text-xs">
+              <div className="p-3.5 rounded-xl bg-(--danger-soft) border border-(--danger-border) space-y-1.5 text-xs">
                 <div className="flex justify-between items-center">
-                  <span className="font-semibold text-rose-900">新师私密适应求助解决率</span>
-                  <strong className="text-rose-700 text-sm">
+                  <span className="font-semibold text-(--danger-text)">新师私密适应求助解决率</span>
+                  <strong className="text-(--danger-text) text-sm">
                     {data.interventionClosure.ticketClosureRate == null ? "暂无求助" : `${data.interventionClosure.ticketClosureRate}%`}
                   </strong>
                 </div>
-                <div className="text-[11px] text-slate-600">
+                <div className="text-[11px] text-secondary">
                   累计求助 {data.interventionClosure.ticketTotal} 条 · 已处理{" "}
                   {data.interventionClosure.ticketHandled} 条 · 已解决{" "}
                   {data.interventionClosure.ticketResolved} 条
                 </div>
               </div>
             )}
-        </div>
+        </BentoCard>
       </div>
 
       </div>
 
       {/* 历史离职分析与原因排行 */}
       <div className={`grid grid-cols-1 lg:grid-cols-3 gap-6 ${roleOrder.history}`}>
-        <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-4">历史离职在职时长分布</h2>
-          <div className="h-60">
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">历史离职在职时长分布</h2>
+          {formattedWindows.length ? <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={formattedWindows} margin={{ bottom: 8, left: -16, right: 12 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="shortLabel" interval={0} tick={{ fontSize: 11, fill: "#475569" }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count" name="离职人数" fill="#4f46e5" radius={[8, 8, 0, 0]} barSize={40} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+                <XAxis dataKey="shortLabel" interval={0} {...chartAxis} />
+                <YAxis allowDecimals={false} {...chartAxis} />
+                <Tooltip {...chartTooltip} />
+                <Bar dataKey="count" name="离职人数" fill="var(--chart-primary)" radius={[8, 8, 0, 0]} barSize={40} />
               </BarChart>
             </ResponsiveContainer>
-          </div>
-        </div>
+          </div> : <EmptyState illustration="compass" title="暂无在职时长数据" />}
+        </BentoCard>
 
-        <div className="card-surface p-6 overflow-x-auto space-y-3">
+        <BentoCard className="min-w-0 overflow-x-auto space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-slate-900 flex items-center gap-1.5 text-sm">
-              <AlertTriangle className="w-4 h-4 text-amber-500" />
+            <h2 className="font-bold text-(--page-text) flex items-center gap-1.5 text-sm">
+              <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
               历史离职人员分布
             </h2>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--warm-soft) text-(--warm-text) border border-(--warm-border) font-semibold">
               仅统计已离职人员
             </span>
           </div>
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
                 <th className="py-2 px-2">学校标签</th>
                 <th className="py-2 px-2">离职</th>
                 <th className="py-2 px-2">短离</th>
                 <th className="py-2 px-2">占比</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-(--border-subtle)">
+              {!data.crossBySchool.length && <tr><td colSpan={4}><EmptyState compact illustration="compass" title="暂无学校标签数据" /></td></tr>}
               {data.crossBySchool.map((row) => (
                 <tr key={row.schoolTag}>
-                  <td className="py-2 px-2 font-bold text-slate-900">{row.schoolTag}</td>
+                  <td className="py-2 px-2 font-bold text-(--page-text)">{row.schoolTag}</td>
                   <td className="py-2 px-2">{row.totalChurn}</td>
-                  <td className="py-2 px-2 font-bold text-rose-600">{row.shortChurn}</td>
+                  <td className="py-2 px-2 font-bold text-(--danger-text)">{row.shortChurn}</td>
                   <td className="py-2 px-2 font-bold">{row.shortShareWithinChurn}%</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        </div>
+        </BentoCard>
 
-        <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-4">离职原因排行</h2>
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">离职原因排行</h2>
           <div className="space-y-3">
+            {!data.topReasons.length && <EmptyState compact illustration="compass" title="暂无离职原因数据" />}
             {data.topReasons.map((r, idx) => (
               <div key={r.reason} className="space-y-1 text-xs">
                 <div className="flex justify-between">
-                  <span className="font-semibold text-slate-700">
+                  <span className="font-semibold text-secondary">
                     0{idx + 1} {r.reason}
                   </span>
-                  <span className="font-bold text-slate-900">{r.count} 人</span>
+                  <span className="font-bold text-(--page-text)">{r.count} 人</span>
                 </div>
-                <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-indigo-500"
+                    className="h-full rounded-full bg-(--brand-color)"
                     style={{ width: `${Math.round((r.count / maxReason) * 100)}%` }}
                   />
                 </div>
               </div>
             ))}
           </div>
-        </div>
+        </BentoCard>
       </div>
       </div>
       </>}
@@ -2298,18 +2281,18 @@ export default function AnalyticsPage() {
       <ModalPortal open={Boolean(saveModal)} onClose={() => setSaveModal(null)} maxWidth="max-w-lg">
         {saveModal && (
           <form onSubmit={handleConfirmSaveMetric} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">保存为重点追踪指标</h2>
-            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-900">
+            <h2 className="text-lg font-extrabold text-(--page-text)">保存为重点追踪指标</h2>
+            <div className="p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs text-brand">
               {saveModal.previewSummary}
             </div>
             {saveError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+              <div className="p-2.5 rounded-xl bg-(--danger-soft) text-(--danger-text) text-xs font-semibold">
                 {saveError}
               </div>
             )}
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">指标名称 *</label>
+                <label className="block font-semibold text-secondary mb-1">指标名称 *</label>
                 <input
                   required
                   value={saveModal.name}
@@ -2319,8 +2302,7 @@ export default function AnalyticsPage() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">关注方向</label>
-                  <select
+                  <SelectField label="关注方向"
                     value={saveModal.focusTarget}
                     onChange={(e) =>
                       setSaveModal({
@@ -2328,15 +2310,14 @@ export default function AnalyticsPage() {
                         focusTarget: e.target.value as "churn" | "retention",
                       })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     <option value="churn">离职或淘汰占比</option>
                     <option value="retention">独立阶段占比</option>
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">指标治理层级</label>
-                  <select
+                  <SelectField label="指标治理层级"
                     value={saveModal.scope}
                     disabled={!data.canManageOfficialMetrics}
                     onChange={(e) =>
@@ -2345,17 +2326,16 @@ export default function AnalyticsPage() {
                         scope: e.target.value as "official" | "personal",
                       })
                     }
-                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                    className="text-xs font-semibold disabled:bg-(--surface-subtle)"
                   >
                     {data.canManageOfficialMetrics && (
                       <option value="official">官方全局标签（反写档案）</option>
                     )}
                     <option value="personal">个人收藏视角（仅本人可见）</option>
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">统计范围</label>
-                  <select
+                  <SelectField label="统计范围"
                     value={saveModal.cohortScope}
                     onChange={(e) =>
                       setSaveModal({
@@ -2363,18 +2343,18 @@ export default function AnalyticsPage() {
                         cohortScope: e.target.value as SaveMetricModalPayload["cohortScope"],
                       })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     {data.cohortScopes.map((s) => (
                       <option key={s.key} value={s.key}>
                         {s.shortLabel}
                       </option>
                     ))}
-                  </select>
+                  </SelectField>
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">业务观察备注</label>
+                <label className="block font-semibold text-secondary mb-1">业务观察备注</label>
                 <textarea
                   rows={2}
                   value={saveModal.note}
@@ -2388,7 +2368,7 @@ export default function AnalyticsPage() {
               <button
                 type="button"
                 onClick={() => setSaveModal(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
               >
                 取消
               </button>
@@ -2412,8 +2392,8 @@ export default function AnalyticsPage() {
       >
         {editMetricTarget && (
           <form onSubmit={handleConfirmEditMetric} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">编辑追踪指标</h2>
-            <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-100 text-xs text-indigo-900">
+            <h2 className="text-lg font-extrabold text-(--page-text)">编辑追踪指标</h2>
+            <div className="p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs text-brand">
               {editMetricTarget.dim1Label} = {editMetricTarget.targetValue1}
               {editMetricTarget.dim2Label && editMetricTarget.targetValue2
                 ? ` 且 ${editMetricTarget.dim2Label} = ${editMetricTarget.targetValue2}`
@@ -2421,13 +2401,13 @@ export default function AnalyticsPage() {
               （当前：{editMetricTarget.cohortScopeLabel} · 创建人 {editMetricTarget.createdBy}）
             </div>
             {editMetricError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+              <div className="p-2.5 rounded-xl bg-(--danger-soft) text-(--danger-text) text-xs font-semibold">
                 {editMetricError}
               </div>
             )}
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">指标名称 *</label>
+                <label className="block font-semibold text-secondary mb-1">指标名称 *</label>
                 <input
                   required
                   value={editMetricForm.name}
@@ -2437,24 +2417,23 @@ export default function AnalyticsPage() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">主维度 *</label>
-                  <select
+                  <SelectField label="主维度 *"
                     required
                     value={editMetricForm.dimension1}
                     onChange={(e) =>
                       setEditMetricForm({ ...editMetricForm, dimension1: e.target.value })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     {data.dimensionCatalog.map((d) => (
                       <option key={d.key} value={d.key}>
                         {d.label}
                       </option>
                     ))}
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">主维度目标分组值 *</label>
+                  <label className="block font-semibold text-secondary mb-1">主维度目标分组值 *</label>
                   <input
                     required
                     value={editMetricForm.targetValue1}
@@ -2465,13 +2444,12 @@ export default function AnalyticsPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">叠加维度（可选）</label>
-                  <select
+                  <SelectField label="叠加维度（可选）"
                     value={editMetricForm.dimension2}
                     onChange={(e) =>
                       setEditMetricForm({ ...editMetricForm, dimension2: e.target.value })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     <option value="">不叠加（单条件）</option>
                     {data.dimensionCatalog
@@ -2481,24 +2459,23 @@ export default function AnalyticsPage() {
                           {d.label}
                         </option>
                       ))}
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">叠加维度分组值</label>
+                  <label className="block font-semibold text-secondary mb-1">叠加维度分组值</label>
                   <input
                     value={editMetricForm.targetValue2}
                     disabled={!editMetricForm.dimension2}
                     onChange={(e) =>
                       setEditMetricForm({ ...editMetricForm, targetValue2: e.target.value })
                     }
-                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                    className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
                   />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">关注方向</label>
-                  <select
+                  <SelectField label="关注方向"
                     value={editMetricForm.focusTarget}
                     onChange={(e) =>
                       setEditMetricForm({
@@ -2506,15 +2483,14 @@ export default function AnalyticsPage() {
                         focusTarget: e.target.value as "churn" | "retention",
                       })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     <option value="churn">离职或淘汰占比</option>
                     <option value="retention">独立阶段占比</option>
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">指标治理层级</label>
-                  <select
+                  <SelectField label="指标治理层级"
                     value={editMetricForm.scope}
                     disabled={!data.canManageOfficialMetrics}
                     onChange={(e) =>
@@ -2523,17 +2499,16 @@ export default function AnalyticsPage() {
                         scope: e.target.value as "official" | "personal",
                       })
                     }
-                    className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                    className="text-xs font-semibold disabled:bg-(--surface-subtle)"
                   >
                     {data.canManageOfficialMetrics && (
                       <option value="official">官方全局标签（反写档案）</option>
                     )}
                     <option value="personal">个人收藏视角（仅本人可见）</option>
-                  </select>
+                  </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">统计范围</label>
-                  <select
+                  <SelectField label="统计范围"
                     value={editMetricForm.cohortScope}
                     onChange={(e) =>
                       setEditMetricForm({
@@ -2541,18 +2516,18 @@ export default function AnalyticsPage() {
                         cohortScope: e.target.value as SaveMetricModalPayload["cohortScope"],
                       })
                     }
-                    className="input-refined w-full px-3 py-2"
+                    className="text-xs font-semibold"
                   >
                     {data.cohortScopes.map((s) => (
                       <option key={s.key} value={s.key}>
                         {s.shortLabel}
                       </option>
                     ))}
-                  </select>
+                  </SelectField>
                 </div>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">业务观察备注</label>
+                <label className="block font-semibold text-secondary mb-1">业务观察备注</label>
                 <textarea
                   rows={2}
                   value={editMetricForm.note}
@@ -2566,7 +2541,7 @@ export default function AnalyticsPage() {
               <button
                 type="button"
                 onClick={() => setEditMetricTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-(--border-subtle) text-sm cursor-pointer"
               >
                 取消
               </button>
