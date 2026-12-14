@@ -1758,7 +1758,7 @@ export default function DashboardPage() {
             <div className="space-y-1.5 text-xs font-semibold">
               <Link
                 href="/teachers"
-                className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary"
+                className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft) text-secondary"
               >
                 <span>新师档案库</span>
                 <ArrowRight className="w-3.5 h-3.5 text-muted" />
@@ -1766,7 +1766,7 @@ export default function DashboardPage() {
               {can("view_analytics") && (
                 <Link
                   href="/analytics"
-                  className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary"
+                  className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft) text-secondary"
                 >
                   <span>人才分析与 GPI 报告对比</span>
                   <ArrowRight className="w-3.5 h-3.5 text-muted" />

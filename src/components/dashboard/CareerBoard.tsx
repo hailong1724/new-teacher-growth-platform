@@ -75,7 +75,7 @@ export function CareerBoard({ teachers, today, month }: {
             {s.cells.map((cell,i)=><td key={cell.title}>
               <button aria-label={cell.title+" "+cell.rows.length+" 人"} aria-expanded={metric===cell.title}
                 onClick={()=>setMetric(metric===cell.title?"":cell.title)}
-                className={"min-h-10 w-full rounded-md font-semibold hover:bg-(--brand-soft-border) aria-expanded:bg-(--brand-soft) "+(i===0 && cell.rows.length?"text-(--warm-text)":"text-secondary")}>
+                className={"min-h-10 w-full rounded-md font-semibold hover:bg-(--brand-soft) aria-expanded:bg-(--brand-soft) "+(i===0 && cell.rows.length?"text-(--warm-text)":"text-secondary")}>
                 {cell.rows.length}
               </button>
             </td>)}

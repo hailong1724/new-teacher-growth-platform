@@ -58,7 +58,7 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
       </div>
       <div className="grid grid-cols-2 border-y border-(--border-subtle) bg-(--surface-subtle) sm:grid-cols-3 lg:grid-cols-6">
         {cards.map(c => <button key={c.title} {...action(c.title)}
-          className="group border-b-2 border-transparent px-4 py-3 text-left hover:bg-(--brand-soft-border) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-soft) sm:p-5">
+          className="group border-b-2 border-transparent px-4 py-3 text-left hover:bg-(--brand-soft) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-soft) sm:p-5">
           <span className="text-xs font-semibold text-secondary group-aria-pressed:text-(--brand-text)">{c.title}</span>
           <span className="mt-1 block text-2xl font-bold group-aria-pressed:text-(--brand-text)">{c.rows.length}<span className="ml-1 text-xs font-normal">人</span></span>
         </button>)}
@@ -125,7 +125,7 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
       <div className="mt-3 divide-y divide-(--border-subtle)">
         {selected.rows.map(({ teacher:t,text },i) => <Link key={t.id + "-" + i}
           href={`/teachers/${t.id}?tab=mentor&course=${encodeURIComponent(course)}#practice`}
-          className="grid grid-cols-[1fr_auto] items-center gap-2 py-3 text-sm hover:bg-(--brand-soft-border) sm:grid-cols-[1fr_2fr_auto]">
+          className="grid grid-cols-[1fr_auto] items-center gap-2 py-3 text-sm hover:bg-(--brand-soft) sm:grid-cols-[1fr_2fr_auto]">
           <div><strong>{t.name}</strong><p className="mt-1 text-xs text-muted">{t.project} · {t.classRole} · {t.mentorName || "未配导师"}</p></div>
           <p className="col-start-1 text-xs leading-5 text-secondary sm:col-start-auto">{text}</p>
           <span className="col-start-2 row-start-1 inline-flex items-center gap-1 text-xs font-semibold text-brand sm:col-start-auto sm:row-start-auto">查看档案<ArrowUpRight size={14}/></span>

@@ -87,7 +87,7 @@ export function SproutGrowthPath({ currentStep, steps = stages, className = "" }
           } ${index === current ? "ring-2 ring-(--brand-color) ring-offset-2" : ""}`}>
             <StageIcon index={index} />
           </span>
-          <span className={`mt-1 text-sm ${index === current ? "text-brand font-bold underline underline-offset-4" : "font-medium"}`}>{step.title}</span>
+          <span className={`mt-1 text-sm ${index === current ? "text-brand font-bold underline underline-offset-4" : "font-medium text-(--page-text)"}`}>{step.title}</span>
           <span className="text-secondary text-xs">{step.subtitle}</span>
         </li>
       ))}

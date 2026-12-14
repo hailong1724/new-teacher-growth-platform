@@ -1362,7 +1362,7 @@ export default function AnalyticsPage() {
                             previewSummary: `共 ${row.total} 人 · 独立阶段占比 ${row.regRate}% · 离职或淘汰占比 ${row.negativeRate}%`,
                           })
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-(--brand-soft-border) text-brand hover:bg-(--brand-soft-border) font-semibold whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-(--brand-soft-border) text-brand hover:bg-(--brand-soft) font-semibold whitespace-nowrap cursor-pointer"
                       >
                         <Plus className="w-3 h-3" /> 追踪
                       </button>
@@ -1426,7 +1426,7 @@ export default function AnalyticsPage() {
                               type="button"
                               onClick={() => handleOpenEditMetric(m)}
                               title="编辑该追踪指标"
-                              className="text-muted hover:text-(--brand-text) p-1 rounded-lg hover:bg-(--brand-soft-border) transition-colors cursor-pointer"
+                              className="text-muted hover:text-(--brand-text) p-1 rounded-lg hover:bg-(--brand-soft) transition-colors cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -1505,7 +1505,7 @@ export default function AnalyticsPage() {
                             <Link
                               key={t.id}
                               href={`/teachers/${t.id}`}
-                              className="text-[11px] px-2 py-0.5 rounded-md bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary hover:text-(--brand-text) border border-(--border-subtle) transition-colors"
+                              className="text-[11px] px-2 py-0.5 rounded-md bg-(--surface-subtle) hover:bg-(--brand-soft) text-secondary hover:text-(--brand-text) border border-(--border-subtle) transition-colors"
                             >
                               {t.name} · {t.stage}
                             </Link>

@@ -89,7 +89,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-6">
           <h2 className="font-bold">新师跟进清单 <span className="ml-1 text-sm font-medium text-muted">{list.length} 人</span></h2>
           <div className="flex flex-wrap gap-2">
-            <label className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--surface-card) px-3 py-2 focus-within:border-(--brand-color)">
+            <label className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--surface-card) px-3 py-2 focus-within:border-(--brand-color) focus-within:ring-2 focus-within:ring-(--brand-color)/25">
               <Search size={15} className="text-muted"/>
               <input type="search" aria-label="搜索新师或导师" placeholder="搜索新师或导师" className="w-36 text-xs outline-none"
                 value={search} onChange={e => setSearch(e.target.value)}/>

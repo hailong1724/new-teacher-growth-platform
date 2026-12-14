@@ -674,7 +674,7 @@ export default function OnboardingCampPage() {
             return (
               <React.Fragment key={step.dayKey}>
                 {idx > 0 && (
-                  <span
+                  <li
                     aria-hidden="true"
                     className="mt-[1.85rem] hidden w-3 -mx-1.5 self-start border-t-2 border-dashed border-white/40 lg:block"
                   />

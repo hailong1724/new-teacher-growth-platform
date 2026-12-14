@@ -494,25 +494,25 @@ export default function MyGrowthPage() {
             </div>
             <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
           </div>
-          <div className="bg-white/12 border border-white/20 rounded-2xl px-4 py-3 flex items-center gap-3">
+          <div className="bg-white/95 text-(--page-text) border border-white/40 rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xs">
             <ScoreRing
               value={me.preService?.totalPoints ?? 0}
               max={preTotalMax}
               size={48}
               strokeWidth={5}
-              color="var(--chart-primary-light)"
-              trackColor="rgba(255,255,255,0.22)"
+              color="var(--brand-color)"
+              trackColor="var(--border-subtle)"
             />
             <div>
-              <div className="text-xs text-white/80">职前积分</div>
-              <div className="text-base font-extrabold">
+              <div className="text-xs text-secondary font-medium">职前积分</div>
+              <div className="text-base font-extrabold tabular-nums">
                 {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
               </div>
             </div>
           </div>
         </div>
 
-        <div className="mt-5 rounded-2xl bg-white/92 p-4 shadow-xs">
+        <div className="mt-5 rounded-2xl bg-white/95 text-(--page-text) p-4 shadow-xs">
           <SproutGrowthPath currentStep={Math.min(3, getStageStepIndex(me.stage))} />
         </div>
       </div>
