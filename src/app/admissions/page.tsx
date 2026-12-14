@@ -33,6 +33,7 @@ interface AdmissionApprovalItem {
 }
 
 interface EnrollmentItem {
+  cohortId: string;
   id: string;
   round: number;
   status: string;
@@ -74,6 +75,7 @@ interface CandidatePacket {
   major: string;
   certStatus: string;
   trainingRound: number;
+  cohortId: string | null;
   admissionGate: string;
   pendingTransferProject: string;
   transferRequestedBy: string;
@@ -197,14 +199,24 @@ export default function AdmissionsPage() {
   useEffect(() => {
     if (!user || tabInitialized) return;
     setTabInitialized(true);
-    if (hasRole("principal")) setActiveTab("principal");
+    const queue = new URLSearchParams(window.location.search).get("queue");
+    if (queue === "transfer" && can("approve_probation")) setActiveTab("transfer");
+    else if (queue === "director" && can("approve_admission_director")) setActiveTab("director");
+    else if (queue === "principal" && can("approve_admission_principal")) setActiveTab("principal");
+    else if (hasRole("principal")) setActiveTab("principal");
     else if (hasRole("director")) setActiveTab("director");
     else if (hasRole("hr_lead", "hr_specialist")) setActiveTab("hr");
     else if (hasRole("trainer")) setActiveTab("trainer");
     else if (hasRole("project_supervisor", "project_manager")) setActiveTab("transfer");
     else if (hasRole("training_lead", "training_specialist")) setActiveTab("retrain");
     else setActiveTab("history");
-  }, [user, hasRole, tabInitialized]);
+  }, [user, hasRole, can, tabInitialized]);
+
+  useEffect(() => {
+    if (loading || activeTab !== "transfer") return;
+    const id = new URLSearchParams(window.location.search).get("candidate");
+    if (id) document.getElementById(`candidate-${id}`)?.focus();
+  }, [loading, activeTab]);
 
   const currentList = useMemo(() => {
     switch (activeTab) {
@@ -264,6 +276,8 @@ export default function AdmissionsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           teacherId: modalTarget.teacher.id,
+          trainingRound: modalTarget.teacher.trainingRound,
+          cohortId: modalTarget.teacher.cohortId,
           gate: modalTarget.gate,
           decision,
           comment,
@@ -464,12 +478,13 @@ export default function AdmissionsPage() {
         <div className="space-y-4">
           {currentList.map((t) => {
             const latestRound = t.trainingRound || 1;
-            const currentEnr = t.enrollments.find((e) => e.round === latestRound) || t.enrollments[t.enrollments.length - 1];
-            const pts = currentEnr?.totalPoints ?? t.preService?.totalPoints ?? 0;
-            const subTest = currentEnr?.subjectTestScore ?? t.preService?.subjectTestScore;
+            const currentEnr = t.enrollments.find(e => e.round === latestRound && e.cohortId === t.cohortId);
+            const score = currentEnr ?? (latestRound === 1 && !t.enrollments.length ? t.preService : null);
+            const pts = score?.totalPoints ?? "—";
+            const subTest = score?.subjectTestScore;
 
             return (
-              <div key={t.id} className="card-surface p-5 space-y-4">
+              <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-5 space-y-4 focus:ring-2 focus:ring-indigo-500">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
                     {canBatchApproveTab && (

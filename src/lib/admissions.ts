@@ -1,3 +1,7 @@
+import type { Prisma } from "@prisma/client";
+import { entryInclude, entryError, examEntry } from "@/lib/exam-entry";
+import { profileChanges, careerEntry } from "./career";
+import { businessDate } from "./retention";
 import { prisma } from "@/lib/prisma";
 import { ROLES } from "@/lib/domain";
 import {
@@ -14,6 +18,8 @@ export type AdmissionDecision = "通过" | "二培" | "不通过" | "退回补�
 
 export interface GateActionInput {
   teacherId: string;
+  trainingRound?: number;
+  cohortId?: string | null;
   gate: AdmissionGate;
   decision: AdmissionDecision;
   comment: string;
@@ -28,7 +34,7 @@ export async function applyAdmissionGateDecision(
 ): Promise<{ ok: true; teacher: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   const teacher = await prisma.teacherProfile.findUnique({
     where: { id: input.teacherId },
-    include: { cohort: true },
+    include: entryInclude,
   });
   if (!teacher) {
     return { ok: false, status: 404, error: "候选人档案不存在" };
@@ -37,7 +43,7 @@ export async function applyAdmissionGateDecision(
   const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
   const maxRetrainRounds = config?.maxRetrainRounds ?? 1;
   const currentRound = teacher.trainingRound || 1;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = businessDate();
   const actorRoleLabel = user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/");
   const cleanComment = String(input.comment || "").trim();
 
@@ -49,6 +55,29 @@ export async function applyAdmissionGateDecision(
         where: { teacherId: teacher.id, round: currentRound },
         orderBy: { createdAt: "desc" },
       });
+
+  // 同时提交本轮结论、报名状态和档案，过期操作不产生孤立审批记录。
+  const commitDecision = async (decision: "通过" | "二培" | "不通过",
+    data: Prisma.TeacherProfileUncheckedUpdateInput, suggestedTransferProject = "") => {
+    return prisma.$transaction(async tx => {
+      const claim = await tx.teacherProfile.updateMany({
+        where: {id:teacher.id, stage:teacher.stage, trainingRound:currentRound, updatedAt:teacher.updatedAt},
+        data: {updatedAt:new Date()},
+      });
+      if (!claim.count) return null;
+      await tx.admissionApproval.create({data:{
+        teacherId:teacher.id, enrollmentId:currentEnrollment?.id ?? null, round:currentRound,
+        gate:input.gate, decision, comment:cleanComment, suggestedTransferProject,
+        actorId:user.id, actorName:user.name, actorRole:actorRoleLabel,
+      }});
+      if (currentEnrollment) await tx.preServiceEnrollment.update({
+        where:{id:currentEnrollment.id}, data:{status:"完成"},
+      });
+      if (decision === "不通过") await deactivateTeacherAccount(teacher.id, tx);
+      return tx.teacherProfile.update({where:{id:teacher.id},data});
+    });
+  };
+  const stale = {ok:false, status:409, error:"学员状态已变化，请刷新后重试"} as const;
 
   // 辅助：进入二培回流池
   const handleRetrain = async (gateLabel: string) => {
@@ -63,43 +92,22 @@ export async function applyAdmissionGateDecision(
       return { ok: false as const, status: 400, error: "选择「二培」必须填写具体薄弱原因与复培建议" };
     }
 
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: input.gate,
-        decision: "二培",
-        comment: cleanComment,
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
+    const updated = await commitDecision("二培", {
+      stage: "二培待分班",
+      campStatus: "已确认",
+      trainingRound: currentRound + 1,
+      specialExamOverride: false,
+      specialExamOverrideReason: "",
+      cohortId: null,
+      drawOrder: null,
+      admissionGate: "",
+      pendingTransferProject: "",
+      finalDecisionStatus: "二培",
+      finalDecisionBy: user.name,
+      finalDecisionNote: `${gateLabel}建议二培：${cleanComment}`,
+      finalDecisionAt: today,
     });
-
-    if (currentEnrollment) {
-      await prisma.preServiceEnrollment.update({
-        where: { id: currentEnrollment.id },
-        data: { status: "完成" },
-      });
-    }
-
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "二培待分班",
-        campStatus: "已确认",
-        trainingRound: currentRound + 1,
-        cohortId: null,
-        drawOrder: null,
-        admissionGate: "",
-        pendingTransferProject: "",
-        finalDecisionStatus: "二培",
-        finalDecisionBy: user.name,
-        finalDecisionNote: `${gateLabel}建议二培：${cleanComment}`,
-        finalDecisionAt: today,
-      },
-    });
+    if (!updated) return stale;
 
     await notifyBusinessEvent({
       eventType: "admission_retrain",
@@ -129,41 +137,16 @@ export async function applyAdmissionGateDecision(
       return { ok: false as const, status: 400, error: "一票否决「不通过」必须填写否决评价理由" };
     }
 
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: input.gate,
-        decision: "不通过",
-        comment: cleanComment,
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
+    const updated = await commitDecision("不通过", {
+      stage: "职前淘汰",
+      admissionGate: "rejected",
+      pendingTransferProject: "",
+      finalDecisionStatus: "不通过",
+      finalDecisionBy: user.name,
+      finalDecisionNote: `${gateLabel}否决：${cleanComment}`,
+      finalDecisionAt: today,
     });
-
-    if (currentEnrollment) {
-      await prisma.preServiceEnrollment.update({
-        where: { id: currentEnrollment.id },
-        data: { status: "完成" },
-      });
-    }
-
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "职前淘汰",
-        admissionGate: "rejected",
-        pendingTransferProject: "",
-        finalDecisionStatus: "不通过",
-        finalDecisionBy: user.name,
-        finalDecisionNote: `${gateLabel}否决：${cleanComment}`,
-        finalDecisionAt: today,
-      },
-    });
-
-    await deactivateTeacherAccount(teacher.id);
+    if (!updated) return stale;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
@@ -191,6 +174,12 @@ export async function applyAdmissionGateDecision(
     if (teacher.stage !== "职前培训中") {
       return { ok: false, status: 400, error: `当前阶段为「${teacher.stage}」，不可执行终试拍板` };
     }
+    if ((input.trainingRound !== undefined && teacher.trainingRound !== input.trainingRound) ||
+        (input.cohortId !== undefined && teacher.cohortId !== input.cohortId) ||
+        teacher.pendingTransferProject || teacher.finalDecisionStatus !== "待定") {
+      return { ok: false, status: 409, error: "终试状态已变化，请刷新后重试" };
+    }
+    if (!examEntry(teacher).eligible) return { ok: false, status: 400, error: entryError };
     if (input.decision === "二培") return handleRetrain("培训师终试");
     if (input.decision === "不通过") return handleReject("培训师终试");
     if (!cleanComment) {
@@ -200,42 +189,18 @@ export async function applyAdmissionGateDecision(
     const transferTarget = String(input.suggestedTransferProject || "").trim();
     const isCrossTransfer = Boolean(transferTarget && transferTarget !== teacher.project);
 
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: "trainer",
-        decision: "通过",
-        comment: cleanComment,
-        suggestedTransferProject: isCrossTransfer ? transferTarget : "",
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
-    });
-
-    if (currentEnrollment) {
-      await prisma.preServiceEnrollment.update({
-        where: { id: currentEnrollment.id },
-        data: { status: "完成" },
-      });
-    }
-
     if (isCrossTransfer) {
-      const updated = await prisma.teacherProfile.update({
-        where: { id: teacher.id },
-        data: {
-          finalDecisionStatus: "待目标项目确认接收",
-          pendingTransferProject: transferTarget,
-          transferRequestedBy: user.name,
-          transferRequestNote: cleanComment,
-          finalDecisionBy: user.name,
-          finalDecisionNote: cleanComment,
-          finalDecisionAt: today,
-          ...(input.finalClassRole ? { classRole: input.finalClassRole } : {}),
-        },
-      });
+      const updated = await commitDecision("通过", {
+        finalDecisionStatus: "待目标项目确认接收",
+        pendingTransferProject: transferTarget,
+        transferRequestedBy: user.name,
+        transferRequestNote: cleanComment,
+        finalDecisionBy: user.name,
+        finalDecisionNote: cleanComment,
+        finalDecisionAt: today,
+        ...(input.finalClassRole ? { classRole: input.finalClassRole, careerEvents:profileChanges(teacher,user.id,{classRole:input.finalClassRole},"admission") } : {}),
+      }, transferTarget);
+      if (!updated) return stale;
       await notifyBusinessEvent({
         eventType: "cross_transfer",
         title: `跨项目转岗待接收：${teacher.name}（${teacher.project} → ${transferTarget}）`,
@@ -251,19 +216,17 @@ export async function applyAdmissionGateDecision(
       return { ok: true, teacher: updated as unknown as Record<string, unknown> };
     }
 
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "待总监审批",
-        admissionGate: "director",
-        finalDecisionStatus: "通过",
-        pendingTransferProject: "",
-        finalDecisionBy: user.name,
-        finalDecisionNote: cleanComment,
-        finalDecisionAt: today,
-        ...(input.finalClassRole ? { classRole: input.finalClassRole } : {}),
-      },
+    const updated = await commitDecision("通过", {
+      stage: "待总监审批",
+      admissionGate: "director",
+      finalDecisionStatus: "通过",
+      pendingTransferProject: "",
+      finalDecisionBy: user.name,
+      finalDecisionNote: cleanComment,
+      finalDecisionAt: today,
+      ...(input.finalClassRole ? { classRole: input.finalClassRole, careerEvents:profileChanges(teacher,user.id,{classRole:input.finalClassRole},"admission") } : {}),
     });
+    if (!updated) return stale;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
@@ -471,27 +434,30 @@ export async function applyAdmissionGateDecision(
     if (input.decision === "不通过") return handleReject("校长终审");
 
     const commentText = cleanComment || "校长最终审批通过，准予入职";
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: "principal",
-        decision: "通过",
-        comment: commentText,
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
-    });
+    const updated = await prisma.$transaction(async tx => {
+      const approval = await tx.admissionApproval.create({
+        data: {
+          teacherId: teacher.id,
+          enrollmentId: currentEnrollment?.id ?? null,
+          round: currentRound,
+          gate: "principal",
+          decision: "通过",
+          comment: commentText,
+          actorId: user.id,
+          actorName: user.name,
+          actorRole: actorRoleLabel,
+        },
+      });
 
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "待入职",
-        admissionGate: "approved",
-        poolExitDate: today,
-      },
+      return tx.teacherProfile.update({
+        where: { id: teacher.id, stage:teacher.stage, admissionGate:teacher.admissionGate, updatedAt:teacher.updatedAt },
+        data: {
+          stage: "待入职",
+          admissionGate: "approved",
+          poolExitDate: today,
+          careerEvents:{ create:careerEntry(teacher,user.id,approval.id,"录用",today) },
+        },
+      });
     });
 
     await notifyBusinessEvent({

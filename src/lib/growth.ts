@@ -1,0 +1,44 @@
+import type { SessionUser } from "./auth";
+
+export const growthStages = ["待入职", "岗前培训中", "项目试用期", "独立阶段"];
+export const openGoals = ["待练习", "待验证", "继续练习"];
+export const goalSources = ["导师观察", "职前培训", "终试反馈", "岗前赛课"] as const;
+
+type Profile = { id: string; mentorId: string | null; project: string; stage: string };
+type Viewer = Pick<SessionUser, "roles" | "permissions" | "teacherProfileId" | "mentorProfileId" | "projects">;
+
+export function growthAccess(user: Viewer, teacher: Profile) {
+  const self = user.roles.includes("new_teacher") && user.teacherProfileId === teacher.id;
+  const assigned = !!teacher.mentorId && user.roles.includes("mentor") && user.mentorProfileId === teacher.mentorId;
+  const supervisor = user.roles.some(r => ["director", "teaching_center_mgr", "mentor_supervisor", "principal"].includes(r)) ||
+    (user.roles.some(r => ["project_manager", "project_supervisor"].includes(r)) && user.projects.includes(teacher.project));
+  const active = growthStages.includes(teacher.stage);
+  const staff = !self && (assigned || supervisor);
+  return { self, staff, active, write: staff && active && assigned && user.permissions.includes("record_mentorship") };
+}
+
+export type GrowthSummary = {
+  received: boolean;
+  open: number;
+  completed: number;
+  pending: number;
+  due: number;
+  nextDate?: string;
+};
+
+export function growthSummary(t: {
+  mentorId: string | null;
+  assignmentLogs: { id: string }[];
+  handoffReceipts: { mentorId: string; assignmentId: string }[];
+  growthGoals: { status: string; dueDate: string }[];
+}, today: string): GrowthSummary {
+  const active = t.growthGoals.filter(g => openGoals.includes(g.status));
+  return {
+    received: t.handoffReceipts.some(r => r.mentorId === t.mentorId && r.assignmentId === (t.assignmentLogs[0]?.id ?? "")),
+    open: active.length,
+    completed: t.growthGoals.filter(g => g.status === "已达成").length,
+    pending: active.filter(g => g.status === "待验证").length,
+    due: active.filter(g => g.dueDate <= today).length,
+    nextDate: active.map(g => g.dueDate).sort()[0],
+  };
+}

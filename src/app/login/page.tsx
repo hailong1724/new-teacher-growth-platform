@@ -19,6 +19,9 @@ export default function LoginPage() {
   const router = useRouter();
   const { user, refresh } = useAuth();
   const [username, setUsername] = useState("");
+  const [activating,setActivating]=useState(false);
+  const [code,setCode]=useState("");
+  const [activated,setActivated]=useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -42,6 +45,20 @@ export default function LoginPage() {
     setError("");
     setSubmitting(true);
     try {
+      if (activating) {
+        const res=await fetch("/api/auth/activate",{
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({username,code,password}),
+        });
+        const data=await res.json();
+        setSubmitting(false);
+        if (!res.ok) return setError(data.error || "激活失败");
+        setActivated(true);
+        setActivating(false);
+        setCode("");
+        setPassword("");
+        return;
+      }
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -80,6 +97,8 @@ export default function LoginPage() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {activated && <p role="status" className="text-sm text-teal-800">已设置个人密码，请使用新密码登录。</p>}
+            {activating && <p className="text-sm text-slate-600">首次使用或重置密码时，请向账号管理员单独领取激活码。有效期为 24 小时。</p>}
             {error && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                 {error}
@@ -96,12 +115,16 @@ export default function LoginPage() {
                 className="input-refined w-full px-3.5 py-2.5 text-sm"
               />
             </div>
+            {activating && <label className="block text-xs font-semibold text-slate-600">个人激活码
+              <input required autoComplete="one-time-code" value={code} onChange={e=>setCode(e.target.value)}
+                placeholder="粘贴个人激活码" className="input-refined mt-1.5 w-full px-3.5 py-2.5 text-sm"/>
+            </label>}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">密码</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">{activating?"个人新密码（12 至 128 位）":"密码"}</label>
               <input
                 required
                 type="password"
-                autoComplete="current-password"
+                autoComplete={activating?"new-password":"current-password"} minLength={activating?12:undefined} maxLength={activating?128:undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="请输入密码"
@@ -114,12 +137,16 @@ export default function LoginPage() {
               className="btn-primary-glow w-full py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
-              {submitting ? "登录中..." : "登录系统"}
+              {submitting ? "提交中…" : activating ? "确认设置个人密码" : "登录系统"}
             </button>
           </form>
+          <button type="button" disabled={submitting} className="w-full text-sm font-semibold text-indigo-700"
+            onClick={()=>{setActivating(!activating);setError("");setActivated(false);setCode("");setPassword("");}}>
+            {activating?"返回账号登录":"新师首次激活或重置密码"}
+          </button>
 
           {/* 仅在 ENABLE_DEMO_ACCOUNTS=true 环境显示测试账号快捷填入 */}
-          {demoAccounts.length > 0 && (
+          {!activating && demoAccounts.length > 0 && (
             <div className="pt-4 border-t border-slate-100">
               <button
                 type="button"

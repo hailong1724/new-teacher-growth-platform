@@ -207,6 +207,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   const [showPwdModal, setShowPwdModal] = useState(false);
+  const minimumPassword=hasRole("new_teacher")?12:6;
   const [pwdForm, setPwdForm] = useState({ oldPassword: "", newPassword: "", confirmPassword: "" });
   const [pwdMsg, setPwdMsg] = useState("");
   const [pwdErr, setPwdErr] = useState("");
@@ -287,8 +288,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     e.preventDefault();
     setPwdMsg("");
     setPwdErr("");
-    if (pwdForm.newPassword.length < 6) {
-      setPwdErr("新密码长度不能少于 6 位");
+    if (pwdForm.newPassword.length < minimumPassword) {
+      setPwdErr(`新密码长度不能少于 ${minimumPassword} 位`);
       return;
     }
     if (pwdForm.newPassword !== pwdForm.confirmPassword) {
@@ -310,6 +311,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         setPwdErr(data.error || "修改密码失败");
         return;
       }
+      if (hasRole("new_teacher")) { await logout(); return; }
       setPwdMsg("密码已更新");
       setPwdForm({ oldPassword: "", newPassword: "", confirmPassword: "" });
     } finally {
@@ -560,21 +562,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-4 lg:px-6 py-3 flex items-center justify-between gap-3 transition-colors duration-200">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 md:flex-wrap">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600"
+              className="lg:hidden shrink-0 p-1.5 rounded-lg border border-slate-200 text-slate-600"
               aria-label="打开菜单"
             >
               <Menu className="w-4 h-4" />
             </button>
+            <span className="truncate text-xs font-bold text-slate-700 md:hidden">{user.name}</span>
             {userRoles.map((rk) => {
               const r = ROLES[rk];
               return (
                 <span
                   key={rk}
-                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${
+                  className={`hidden md:inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${
                     r?.badgeColor || roleInfo.badgeColor
                   }`}
                 >
@@ -583,13 +586,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               );
             })}
             {userProjects.length > 0 && (
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="hidden md:inline text-xs text-slate-500 font-medium">
                 管辖项目：{userProjects.join("、")}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -607,7 +610,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </button>
             <ThemeSwitcher />
-            <span className="text-xs font-semibold text-slate-700 hidden sm:inline">
+            <span className="text-xs font-semibold text-slate-700 hidden md:inline">
               {user.name}
             </span>
             {user.authSource !== "sso" && (
@@ -620,7 +623,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white/80 text-xs font-semibold text-slate-600 hover:text-indigo-700 hover:border-indigo-200 transition-colors cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" /> 改密
+                <Lock className="w-3.5 h-3.5" /><span className="sr-only sm:not-sr-only">改密</span>
               </button>
             )}
             <button
@@ -628,7 +631,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onClick={logout}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white/80 text-xs font-semibold text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50/50 transition-colors cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" /> 退出登录
+              <LogOut className="w-3.5 h-3.5" /><span className="sr-only sm:not-sr-only">退出登录</span>
             </button>
           </div>
         </header>
@@ -664,11 +667,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">新密码（至少 6 位）</label>
+              <label className="block font-semibold text-slate-600 mb-1">新密码（至少 {minimumPassword} 位）</label>
               <input
                 required
                 type="password"
-                minLength={6}
+                minLength={minimumPassword}
                 value={pwdForm.newPassword}
                 onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -679,7 +682,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <input
                 required
                 type="password"
-                minLength={6}
+                minLength={minimumPassword}
                 value={pwdForm.confirmPassword}
                 onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
                 className="input-refined w-full px-3 py-2"

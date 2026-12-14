@@ -111,7 +111,7 @@ stateDiagram-v2
 | **新教师（`new_teacher`）** | **I** | 登录 `/my-growth` 查看本人职前积分分项明细与自动点亮的「1. 入营启航」里程碑 |
 
 - **核心功能需求明细**：
-  1. **批量入营与自动化开号**：师训运营在 `/preservice` 勾选待入营候选人批量分配期次后，后端 `/api/preservice` 调用 `ensureNewTeacherAccount` 自动创建启用态 `new_teacher` 登录账号并返回首登初始密码清单（支持一键导出通知）。
+  1. **批量入营与自动化开号**：师训运营在 `/preservice` 勾选待入营候选人批量分配期次后，后端 `/api/preservice` 调用 `ensureNewTeacherAccount` 自动创建启用态 `new_teacher` 登录账号，名册仅返回姓名和账号。企业身份可用时走企业登录。本地首次设密或重置由账号管理员核验身份后单独签发一次性激活码，新师在登录页自行设密。
   2. **动态期次门槛 + 3 天 8 项积分模板**：
      - 8 项构成：Day1 出勤（5）+ 任务（5）+ 视频（9）；Day2 出勤（5）+ 任务（5）+ 演练（9）+ 视频（9）；Day3 出勤（5）+ 补录微调，合计 **55 分**。
      - 淘汰/过线判定彻底移除硬编码，动态读取 `cohort.pointsThreshold ?? config.pointsThreshold`（默认 50 分）。

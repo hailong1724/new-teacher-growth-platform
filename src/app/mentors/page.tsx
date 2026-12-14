@@ -49,7 +49,7 @@ interface MentorRow {
   regularizedCount: number;
   churnedCount: number;
   regularizationRate: number | null;
-  avgConversion: number;
+  avgConversion: number | null;
 }
 
 interface UnassignedTeacher {
@@ -832,7 +832,7 @@ export default function MentorManagementPage() {
                       onChange={(e) =>
                         setAlertNoteMap({ ...alertNoteMap, [al.id]: e.target.value })
                       }
-                      placeholder="选填：补充企微/教研协同记录（留空将自动记录已企微沟通）..."
+                      placeholder="选填：补充企微/教研协同记录（留空仅记录解除操作）..."
                       className="input-refined flex-1 px-3 py-1.5 text-xs bg-white"
                     />
                     <button
@@ -881,7 +881,7 @@ export default function MentorManagementPage() {
                     {m.regularizationRate !== null ? `${m.regularizationRate}%` : "暂无完结样本"}
                   </td>
                   <td className="py-3.5 px-5 font-bold text-indigo-700">
-                    {m.avgConversion > 0 ? `${m.avgConversion}%` : "-"}
+                    {m.avgConversion != null ? `${m.avgConversion}%` : "-"}
                   </td>
                 </tr>
               ))}

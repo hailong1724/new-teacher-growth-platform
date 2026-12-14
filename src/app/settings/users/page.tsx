@@ -77,6 +77,9 @@ export default function SettingsUsersPage() {
   });
 
   const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
+  const [issuing,setIssuing]=useState(false);
+  const [activation,setActivation]=useState<{code:string;expiresAt:number}|null>(null);
+  const closeReset=()=>{if (!issuing) {setResetTarget(null);setActivation(null);setResetPwd("");}};
   const [resetPwd, setResetPwd] = useState("");
 
   const loadUsers = useCallback(() => {
@@ -196,7 +199,26 @@ export default function SettingsUsersPage() {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || issuing || activation) return;
+    if (resetTarget.roles.includes("new_teacher")) {
+      setIssuing(true);
+      setUserErr("");
+      setUserMsg("");
+      try {
+        const res=await fetch("/api/users",{
+          method:"PATCH",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({id:resetTarget.id,action:"issue_activation"}),
+        });
+        const data=await res.json();
+        if (!res.ok) return setUserErr(data.error || "签发失败");
+        setActivation(data);
+      } catch {
+        setUserErr("未收到签发结果，请重新签发并仅使用最新的激活码");
+      } finally {
+        setIssuing(false);
+      }
+      return;
+    }
     setUserMsg("");
     setUserErr("");
     const res = await fetch("/api/users", {
@@ -360,12 +382,13 @@ export default function SettingsUsersPage() {
                             type="button"
                             onClick={() => {
                               setUserErr("");
+                              setActivation(null);
                               setResetPwd("");
                               setResetTarget(u);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer"
                           >
-                            <KeyRound className="w-3 h-3" /> 重置密码
+                            <KeyRound className="w-3 h-3" /> {u.roles.includes("new_teacher")?"个人激活码":"重置密码"}
                           </button>
                           <button
                             type="button"
@@ -413,6 +436,7 @@ export default function SettingsUsersPage() {
               />
             </div>
             <div>
+              {newUserForm.roles.includes("new_teacher") ? <p>新师创建后请单独签发个人激活码。</p> : <>
               <label className="block font-semibold text-slate-600 mb-1">初始密码（至少6位）*</label>
               <input
                 required
@@ -421,7 +445,7 @@ export default function SettingsUsersPage() {
                 value={newUserForm.password}
                 onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
                 className="input-refined w-full px-3 py-2"
-              />
+              /></>}
             </div>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">所属部门</label>
@@ -715,14 +739,28 @@ export default function SettingsUsersPage() {
       {/* 重置密码弹窗 */}
       <ModalPortal
         open={Boolean(resetTarget)}
-        onClose={() => setResetTarget(null)}
+        onClose={closeReset}
         maxWidth="max-w-md"
       >
         {resetTarget && (
           <form onSubmit={handleResetPassword} className="space-y-4">
             <h2 className="text-lg font-extrabold text-slate-900">
-              重置密码：{resetTarget.name}（{resetTarget.username}）
+              {resetTarget.roles.includes("new_teacher")?"个人激活码":"重置密码"} · {resetTarget.name}（{resetTarget.username}）
             </h2>
+            {userErr && <p role="alert" className="text-rose-700 text-sm">{userErr}</p>}
+            {resetTarget.roles.includes("new_teacher") ? <div className="space-y-3 text-sm leading-6">
+              {!resetTarget.isActive ? <p>账号已停用，无法签发。</p> : activation ? <>
+                <p>请仅私下交给本人。关闭后无法再次查看。</p>
+                <code className="block select-all break-all rounded-lg bg-slate-100 p-3">{activation.code}</code>
+                <p>有效至 {new Date(activation.expiresAt).toLocaleString("zh-CN")}，使用一次后失效。</p>
+                <p>请本人在登录页选择「新师首次激活或重置密码」设置个人密码。</p>
+              </> : <>
+                <p>请先核对本人身份。签发后原本地密码、登录会话和旧激活码立即失效。企业登录不受影响。</p>
+                <p>激活码仅显示一次，有效期 24 小时。</p>
+                <button type="submit" disabled={issuing} className="btn-primary-glow rounded-xl px-4 py-2">{issuing?"签发中…":"确认签发"}</button>
+              </>}
+              <button type="button" disabled={issuing} onClick={closeReset} className="block text-slate-700 underline">关闭</button>
+            </div> : <>
             <div className="text-xs">
               <label className="block font-semibold text-slate-600 mb-1">
                 新密码（至少 6 位）*
@@ -751,7 +789,7 @@ export default function SettingsUsersPage() {
               >
                 确认重置
               </button>
-            </div>
+            </div></>}
           </form>
         )}
       </ModalPortal>

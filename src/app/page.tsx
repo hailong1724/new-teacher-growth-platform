@@ -1,5 +1,9 @@
 "use client";
 
+import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
+import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
+import type { DashboardTeacher } from "@/lib/workbench";
+import { businessDate } from "@/lib/retention";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -25,7 +29,6 @@ import {
   PROJECT_LEAD_ROLES,
   ROLES,
   RoleKey,
-  TRAINING_OPS_ROLES,
   getDefaultHomePath,
   getTeacherRiskBadges,
 } from "@/lib/domain";
@@ -38,26 +41,22 @@ import {
   StaggerItem,
 } from "@/components/ui/MotionPrimitives";
 
-interface TeacherItem {
-  id: string;
-  name: string;
-  project: string;
+interface TeacherItem extends DashboardTeacher {
   classRole: string;
-  stage: string;
-  mentorName: string;
   onboardWeeks: number;
+  examEntry: { eligible: boolean; points: number };
+  trainingRound: number;
+  cohort?: { pointsThreshold: number; template?: { passMode: string } | null } | null;
   isUngraduated: boolean;
   majorCategory: string;
   hasCivilServicePlan: boolean;
   isExcellent: boolean;
   finalDecisionStatus?: string;
-  pendingTransferProject?: string | null;
   transferRequestedBy?: string | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
   preService?: { totalPoints: number; subjectTestScore: number | null } | null;
-  finalExams?: Array<{ id: string; judgeName: string }>;
-  teachingMetrics?: Array<{ trialConversionRate: number }>;
-  probationReview?: { status: string; weightedTotal: number; mentorRecommend: string } | null;
+  finalExams?: Array<{ id: string; judgeName: string; round: number }>;
+  probationReview: { status: string; weightedTotal: number; mentorRecommend: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
 }
 
@@ -78,15 +77,6 @@ interface CohortItem {
   status: string;
   drawLocked: boolean;
   pointsThreshold: number;
-}
-
-interface ProjectCompItem {
-  project: string;
-  total: number;
-  passRate: number;
-  regularized: number;
-  shortChurnCount: number;
-  avgConversion: number;
 }
 
 interface SavedMetricItem {
@@ -163,9 +153,13 @@ export default function DashboardPage() {
 
   const [analyticsSummary, setAnalyticsSummary] = useState<{
     onboardedCount: number;
-    overallTrueShortRate: number;
+    overallTrueShortRate: number | null;
+    shortChurnSample: number;
   } | null>(null);
-  const [projectComparison, setProjectComparison] = useState<ProjectCompItem[]>([]);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [lateDays, setLateDays] = useState(14);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, retry] = useState(0);
   const [savedMetrics, setSavedMetrics] = useState<SavedMetricItem[]>([]);
   const [incompleteTeachers, setIncompleteTeachers] = useState<IncompleteTeacher[]>([]);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertItem[]>([]);
@@ -188,8 +182,9 @@ export default function DashboardPage() {
 
   const reloadTickets = () => {
     fetch("/api/support-tickets")
-      .then((r) => (r.ok ? r.json() : { tickets: [] }))
-      .then((d) => setSupportTickets(d.tickets || []));
+      .then((r) => { if (!r.ok) throw new Error("tickets"); return r.json(); })
+      .then((d) => setSupportTickets(d.tickets || []))
+      .catch(() => setLoadFailed(true));
   };
 
   useEffect(() => {
@@ -204,16 +199,21 @@ export default function DashboardPage() {
     const dashboardRoles = userRoles.filter(
       (r) => !["sys_admin", "new_teacher", "mentor"].includes(r)
     );
-    if (dashboardRoles.length > 0 && (!activeViewRole || !dashboardRoles.includes(activeViewRole))) {
-      setActiveViewRole(dashboardRoles[0]);
-    }
+    const savedRole = window.history.state?.dashboard?.role;
+    setActiveViewRole(current => current && dashboardRoles.includes(current) ? current :
+      dashboardRoles.includes(savedRole) ? savedRole : dashboardRoles[0]);
 
-    const fetchMentors =
-      hasRole("mentor_supervisor", ...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES) || can("manage_mentors");
+    setLoading(true);
+    setLoadFailed(false);
+    const controller = new AbortController();
+    const read = async (path: string) => {
+      const response = await fetch(path, { signal: controller.signal });
+      if (!response.ok) throw new Error(path);
+      return response.json();
+    };
+    const fetchMentors = can("manage_mentors") || can("view_analytics") || can("approve_probation");
     const fetchAnalytics = can("view_analytics");
-    const fetchTickets =
-      can("handle_support_tickets") ||
-      hasRole("hr_lead", "hr_specialist", "mentor_supervisor", ...GLOBAL_SCOPE_ROLES);
+    const fetchTickets = can("handle_support_tickets");
     const fetchAdmissions =
       can("decide_final_exam") ||
       can("approve_admission_director") ||
@@ -222,15 +222,15 @@ export default function DashboardPage() {
       hasRole("hr_specialist", "training_lead", "teaching_center_mgr", ...PROJECT_LEAD_ROLES);
 
     const tasks: Array<Promise<void>> = [
-      fetch("/api/teachers")
-        .then((r) => r.json())
+      read("/api/teachers")
         .then((d) => {
           setTeachers(d.teachers || []);
         }),
-      fetch("/api/config")
-        .then((r) => r.json())
+      read("/api/config")
         .then((d) => {
           setCohorts(d.cohorts || []);
+          setProjects(d.projects || []);
+          setLateDays(d.config?.mentorOverdueDaysLate ?? 14);
           if (d.config) {
             setPointsThreshold(d.config.pointsThreshold ?? 50);
             setShortChurnDays(d.config.shortChurnDays ?? 90);
@@ -241,8 +241,7 @@ export default function DashboardPage() {
 
     if (fetchMentors) {
       tasks.push(
-        fetch("/api/mentors")
-          .then((r) => r.json())
+        read("/api/mentors")
           .then((mData) => {
             const list = (mData?.mentors || []) as MentorItem[];
             setMentorsList(list);
@@ -258,8 +257,7 @@ export default function DashboardPage() {
 
     if (fetchTickets) {
       tasks.push(
-        fetch("/api/support-tickets")
-          .then((r) => (r.ok ? r.json() : { tickets: [] }))
+        read("/api/support-tickets")
           .then((tkData) => {
             setSupportTickets(tkData?.tickets || []);
           })
@@ -268,16 +266,15 @@ export default function DashboardPage() {
 
     if (fetchAnalytics) {
       tasks.push(
-        fetch("/api/analytics")
-          .then((r) => r.json())
+        read("/api/analytics")
           .then((aData) => {
             if (aData?.summary) {
               setAnalyticsSummary({
                 onboardedCount: aData.summary.onboardedCount ?? 0,
-                overallTrueShortRate: aData.summary.overallTrueShortRate ?? 0,
+                overallTrueShortRate: aData.summary.overallTrueShortRate ?? null,
+                shortChurnSample: aData.summary.shortChurnSample,
               });
             }
-            setProjectComparison(aData?.projectComparison || []);
             setSavedMetrics(aData?.savedMetrics || []);
             setIncompleteTeachers(aData?.dataMaturity?.incompleteTeachers || []);
           })
@@ -286,8 +283,7 @@ export default function DashboardPage() {
 
     if (fetchAdmissions) {
       tasks.push(
-        fetch("/api/admissions")
-          .then((r) => (r.ok ? r.json() : null))
+        read("/api/admissions")
           .then((ad) => {
             if (ad) {
               setAdmissionStats({
@@ -303,8 +299,18 @@ export default function DashboardPage() {
       );
     }
 
-    Promise.all(tasks).finally(() => setLoading(false));
-  }, [user, can, hasRole, activeViewRole, router]);
+    Promise.all(tasks)
+      .catch(() => { if (!controller.signal.aborted) setLoadFailed(true); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [user, can, hasRole, router, attempt]);
+
+  if (loadFailed) {
+    return <div role="alert" className="card-surface p-8 text-center text-sm">
+      未能加载完整工作台，请检查连接或访问权限。
+      <button className="ml-3 font-bold text-indigo-700" onClick={() => retry(n => n + 1)}>重新加载</button>
+    </div>;
+  }
 
   if (!user || !roleInfo || loading) {
     return <div className="py-12 text-center text-sm text-slate-500">加载工作台中...</div>;
@@ -326,10 +332,8 @@ export default function DashboardPage() {
       : dashboardRoles[0] || user.role;
 
   const inPreService = teachers.filter((t) => t.stage === "职前培训中");
-  const pendingOnboard = teachers.filter((t) => t.stage === "待入职");
+  const pendingOnboard = teachers.filter((t) => t.stage === "待入职" || (t.stage === "岗前培训中" && !t.onboardDate));
   const inProbation = teachers.filter((t) => t.stage === "项目试用期");
-  const independent = teachers.filter((t) => t.stage === "独立阶段");
-  const excellentCount = teachers.filter((t) => t.isExcellent).length;
   const pendingApproval = teachers.filter(
     (t) => t.probationReview?.status === "待主管审批" || t.probationReview?.status === "待复核"
   );
@@ -345,31 +349,26 @@ export default function DashboardPage() {
   // Role-specific computed buckets
   const activeCohorts = cohorts.filter((c) => c.status === "进行中");
   const lowPointsTrainees = inPreService.filter(
-    (t) => (t.preService?.totalPoints ?? 0) < pointsThreshold
+    (t) => t.cohort && t.cohort.template?.passMode !== "none" && t.examEntry.points < t.cohort.pointsThreshold
   );
   const missingTestTrainees = inPreService.filter(
     (t) => t.preService?.subjectTestScore === null || t.preService?.subjectTestScore === undefined
   );
   const borderlineTrainees = inPreService.filter(
-    (t) => (t.preService?.totalPoints ?? 0) <= pointsThreshold
+    (t) => t.cohort && t.cohort.template?.passMode !== "none" && t.examEntry.points <= t.cohort.pointsThreshold
   );
+  const eligible = (t: TeacherItem) => !t.pendingTransferProject && t.examEntry.eligible;
   const pendingMyExamScore = inPreService.filter(
     (t) =>
-      (t.preService?.totalPoints ?? 0) >= pointsThreshold &&
-      !(t.finalExams || []).some((ex) => ex.judgeName === user.name)
+      eligible(t) &&
+      !(t.finalExams || []).some((ex) => ex.round === t.trainingRound && ex.judgeName === user.name)
   );
   const pendingFinalDecision = inPreService.filter(
     (t) =>
-      (t.preService?.totalPoints ?? 0) >= pointsThreshold &&
+      eligible(t) &&
       (!t.finalDecisionStatus || t.finalDecisionStatus === "待定")
   );
 
-  const convValues = teachers
-    .map((t) => t.teachingMetrics?.[0]?.trialConversionRate)
-    .filter((v): v is number => typeof v === "number" && v > 0);
-  const avgConversion = convValues.length
-    ? Number((convValues.reduce((a, b) => a + b, 0) / convValues.length).toFixed(1))
-    : 0;
 
   const availableMentorSlots = mentorsList.reduce(
     (sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount),
@@ -377,12 +376,6 @@ export default function DashboardPage() {
   );
   const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
 
-  const projectIncomplete =
-    (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") &&
-    userProjects.length > 0 &&
-    !hasRole(...GLOBAL_SCOPE_ROLES, ...TRAINING_OPS_ROLES)
-      ? incompleteTeachers.filter((item) => userProjects.includes(item.project))
-      : incompleteTeachers;
 
   const renderAdmissionBanner = () => {
     const items: Array<{ label: string; count: number; href: string; tone: string }> = [];
@@ -440,7 +433,12 @@ export default function DashboardPage() {
           <button
             key={r}
             type="button"
-            onClick={() => setActiveViewRole(r)}
+            aria-pressed={effectiveRole === r}
+            onClick={() => {
+              setActiveViewRole(r);
+              const { history } = window;
+              history.replaceState({ ...history.state, dashboard: { ...history.state?.dashboard, role: r } }, "");
+            }}
             className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
               effectiveRole === r
                 ? "bg-white text-indigo-950 shadow-xs"
@@ -453,7 +451,7 @@ export default function DashboardPage() {
       </div>
     ) : null;
 
-  const renderRiskCard = (title = "重点关注新师") => (
+  const renderRiskCard = (title = "重点关注新师", items = riskTeachers) => (
     <div className="card-surface p-5 space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
@@ -464,11 +462,11 @@ export default function DashboardPage() {
           查看全部
         </Link>
       </div>
-      {riskTeachers.length === 0 ? (
+      {items.length === 0 ? (
         <div className="py-4 text-center text-xs text-slate-400">当前无重点关注新师</div>
       ) : (
         <div className="space-y-2.5">
-          {riskTeachers.slice(0, 5).map((t) => {
+          {items.slice(0, 5).map((t) => {
             const badges = getTeacherRiskBadges(t, userRoles, showSensitive, pointsThreshold);
             return (
               <div
@@ -516,7 +514,7 @@ export default function DashboardPage() {
     </div>
   );
 
-  const pendingTransfers = teachers.filter((t) => Boolean(t.pendingTransferProject));
+  const pendingTransfers = teachers.filter(t => Boolean(t.pendingTransferProject));
   const openTickets = supportTickets.filter((tk) => tk.status !== "已解决");
 
   const handleSaveTicketReply = async (e: React.FormEvent) => {
@@ -613,7 +611,7 @@ export default function DashboardPage() {
 
   const renderSupportTicketsCard = () =>
     supportTickets.length > 0 && (
-      <div className="card-surface p-5 space-y-3 border-rose-200/80">
+      <div id="support-queue" className="card-surface scroll-mt-24 p-5 space-y-3 border-rose-200/80">
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
             <MessageCircleHeart className="w-4 h-4 text-rose-500" />
@@ -624,7 +622,7 @@ export default function DashboardPage() {
           </span>
         </div>
         <div className="space-y-2 max-h-60 overflow-y-auto">
-          {supportTickets.slice(0, 6).map((tk) => (
+          {supportTickets.map((tk) => (
             <div
               key={tk.id}
               className="p-3 rounded-xl bg-rose-50/40 border border-rose-200/80 text-xs space-y-1.5"
@@ -680,7 +678,7 @@ export default function DashboardPage() {
 
   const renderDynamicAlertsCard = () =>
     pendingAlerts.length > 0 && (
-      <div className="card-surface p-5 space-y-3 border-amber-200/80">
+      <div id="alert-queue" className="card-surface scroll-mt-24 p-5 space-y-3 border-amber-200/80">
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
             <BellRing className="w-4 h-4 text-amber-600" />
@@ -691,7 +689,7 @@ export default function DashboardPage() {
           </Link>
         </div>
         <div className="space-y-2 max-h-52 overflow-y-auto">
-          {pendingAlerts.slice(0, 5).map((al) => (
+          {pendingAlerts.map((al) => (
             <Link
               key={al.id}
               href={`/teachers/${al.teacher.id}?tab=mentor`}
@@ -734,7 +732,7 @@ export default function DashboardPage() {
             <ArrowRightLeft className="w-4 h-4 text-amber-600" />
             待确认跨项目转岗接收
           </h2>
-          <Link href="/final-exam" className="text-xs text-indigo-600 font-bold hover:underline">
+          <Link href="/admissions?queue=transfer" className="text-xs text-indigo-600 font-bold hover:underline">
             前往确认 →
           </Link>
         </div>
@@ -742,7 +740,7 @@ export default function DashboardPage() {
           {pendingTransfers.map((t) => (
             <Link
               key={t.id}
-              href="/final-exam"
+              href={`/admissions?queue=transfer&candidate=${t.id}`}
               className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs hover:bg-amber-100/60"
             >
               <div className="font-bold text-slate-900">
@@ -794,98 +792,36 @@ export default function DashboardPage() {
     effectiveRole === "director" ||
     effectiveRole === "teaching_center_mgr"
   ) {
+    const tasks = [];
+    if (effectiveRole === "principal" && can("approve_admission_principal")) {
+      tasks.push({ label: "校长终审", count: admissionStats.principalCount, href: "/admissions?queue=principal" });
+    }
+    if (effectiveRole === "director" && can("approve_admission_director")) {
+      tasks.push({ label: "录用审批", count: admissionStats.directorCount, href: "/admissions?queue=director" });
+    }
+    const canReview = can("approve_probation") && effectiveRole !== "principal";
+    if (canReview) {
+      if (pendingApproval.length) tasks.push({ label: "转正审批与复核", count: pendingApproval.length, href: "#review-queue" });
+      if (admissionStats.transferCount) tasks.push({ label: "跨项目接收", count: admissionStats.transferCount, href: "/admissions?queue=transfer" });
+    }
+    if (pendingAlerts.length && (canReview || can("manage_mentors"))) {
+      tasks.push({ label: "带教协助", count: pendingAlerts.length, href: "#alert-queue" });
+    }
+    if (openTickets.length && can("handle_support_tickets")) {
+      tasks.push({ label: "保密求助", count: openTickets.length, href: "#support-queue" });
+    }
     return (
-      <PageWrapper className="space-y-6">
+      <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · {ROLES[effectiveRole]?.label || "管理总览台"}
-          </h1>
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/admissions"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
-            >
-              <CheckCircle2 className="w-4 h-4 text-indigo-600" /> 录用审批工作台
-            </Link>
-            <Link
-              href="/analytics"
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-            >
-              <BarChart3 className="w-4 h-4" /> 进入人才分析与经营总览
-            </Link>
-          </div>
-        </div>
-        {renderAdmissionBanner()}
-
-        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">累计已入职新师</div>
-            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
-              <AnimatedNumber value={analyticsSummary?.onboardedCount ?? 0} suffix=" 人" />
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">{shortChurnDays}天短期离职率</div>
-            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-              <AnimatedNumber value={analyticsSummary?.overallTrueShortRate ?? 0} suffix="%" />
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">已转正（独立阶段）</div>
-            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
-              <AnimatedNumber value={independent.length} suffix=" 人" />
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">优秀新师人数</div>
-            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-              <AnimatedNumber value={excellentCount} suffix=" 人" />
-            </div>
-          </StaggerItem>
-        </StaggerGrid>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
-            <div className="card-surface p-6 overflow-x-auto space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-indigo-600" />
-                  各项目经营横向对比
-                </h2>
-                <Link href="/analytics" className="text-xs font-semibold text-indigo-600 hover:underline">
-                  查看详细归因 →
-                </Link>
-              </div>
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
-                    <th className="py-2.5 px-3">项目</th>
-                    <th className="py-2.5 px-3">建档</th>
-                    <th className="py-2.5 px-3">终试通过率</th>
-                    <th className="py-2.5 px-3">已转正</th>
-                    <th className="py-2.5 px-3">历史短离</th>
-                    <th className="py-2.5 px-3">平均体验课转化</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {projectComparison.map((p) => (
-                    <tr key={p.project} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-3 font-bold text-slate-900">{p.project}</td>
-                      <td className="py-2.5 px-3">{p.total}</td>
-                      <td className="py-2.5 px-3 font-semibold text-indigo-700">{p.passRate}%</td>
-                      <td className="py-2.5 px-3 font-semibold text-emerald-700">{p.regularized}</td>
-                      <td className="py-2.5 px-3 font-semibold text-rose-600">{p.shortChurnCount}</td>
-                      <td className="py-2.5 px-3 font-bold">
-                        {p.avgConversion > 0 ? `${p.avgConversion}%` : "-"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
+        {can("view_analytics") ? (
+          <ExecutiveBoard teachers={teachers} today={businessDate()} tasks={tasks}
+            projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))} />
+        ) : renderAdmissionBanner()}
+        <h2 className="pt-2 text-lg font-bold">全线跟进与追踪</h2>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="space-y-4">
             {renderRiskCard("全线重点关注新师")}
+            {renderIncompleteCard(incompleteTeachers, "profile")}
           </div>
 
           <div className="space-y-4">
@@ -930,10 +866,10 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {pendingApproval.length > 0 && (
-              <div className="card-surface p-5 space-y-3">
+            {canReview && pendingApproval.length > 0 && (
+              <div id="review-queue" className="card-surface scroll-mt-24 p-5 space-y-3">
                 <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
-                  <span>待终审转正（特批兜底）</span>
+                  <span>转正审批与复核</span>
                   <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
                     {pendingApproval.length}
                   </span>
@@ -946,7 +882,7 @@ export default function DashboardPage() {
                     <div>
                       <div className="text-sm font-bold text-slate-900">{t.name}</div>
                       <div className="text-[11px] text-slate-600">
-                        {t.project} · {t.probationReview?.mentorRecommend}
+                        {t.project} · {t.probationReview?.status} · {t.probationReview?.mentorRecommend}
                       </div>
                     </div>
                     <Link
@@ -962,8 +898,7 @@ export default function DashboardPage() {
 
             {renderSupportTicketsCard()}
             {renderDynamicAlertsCard()}
-            {renderTransferConfirmCard()}
-            {renderIncompleteCard(incompleteTeachers, "profile")}
+
           </div>
         </div>
         {renderTicketModal()}
@@ -975,156 +910,17 @@ export default function DashboardPage() {
   // 2. 项目经理 / 项目主管：本项目管理与转正复核台
   // ------------------------------------------------------------------
   if (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") {
-    const projectLabel =
-      userProjects.length > 0 ? userProjects.join(" / ") : "本项目";
+    const scope = userProjects.length ? userProjects : hasRole(...GLOBAL_SCOPE_ROLES) ? projects : [];
     return (
-      <PageWrapper className="space-y-6">
+      <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            {user.name} · {projectLabel}{ROLES[effectiveRole]?.shortLabel || "项目"}工作台
-          </h1>
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/admissions"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
-            >
-              <CheckCircle2 className="w-4 h-4 text-indigo-600" /> 录用审批与跨项目接收
-            </Link>
-            <Link
-              href="/final-exam"
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-            >
-              <Award className="w-4 h-4" /> 终试考核查看
-            </Link>
-          </div>
-        </div>
-        {renderAdmissionBanner()}
-
-        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">本项目试用期人数</div>
-            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
-              <AnimatedNumber value={inProbation.length} suffix=" 人" />
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">待我终审转正</div>
-            <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
-              <AnimatedNumber value={pendingApproval.length} suffix=" 人" />
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">本项目平均体验课转化</div>
-            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-              {avgConversion > 0 ? `${avgConversion}%` : "-"}
-            </div>
-          </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">本项目已转正</div>
-            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
-              <AnimatedNumber value={independent.length} suffix=" 人" />
-            </div>
-          </StaggerItem>
-        </StaggerGrid>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
-            <div className="card-surface p-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-indigo-600" />
-                  待我终审转正清单
-                </h2>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
-                  {pendingApproval.length} 人待批
-                </span>
-              </div>
-              {pendingApproval.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">暂无待审批转正单据</div>
-              ) : (
-                <div className="space-y-3">
-                  {pendingApproval.map((t) => (
-                    <div
-                      key={t.id}
-                      className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200/80 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <ScoreRing
-                          value={t.probationReview?.weightedTotal ?? 0}
-                          max={100}
-                          size={48}
-                          strokeWidth={4}
-                          color="#4f46e5"
-                        />
-                        <div>
-                          <div className="text-sm font-bold text-slate-900">
-                            {t.name} · {t.classRole}
-                          </div>
-                          <div className="text-xs text-slate-600 mt-0.5">
-                            导师：{t.mentorName || "-"} · {t.probationReview?.mentorRecommend}
-                          </div>
-                        </div>
-                      </div>
-                      <Link
-                        href={`/teachers/${t.id}?tab=probation`}
-                        className="btn-primary-glow text-xs px-4 py-2 rounded-xl font-semibold whitespace-nowrap"
-                      >
-                        去审批
-                      </Link>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="card-surface p-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <Award className="w-4 h-4 text-amber-600" />
-                  待终试综合拍板名单（积分≥{pointsThreshold}分）
-                </h2>
-                <Link href="/final-exam" className="text-xs font-semibold text-indigo-600 hover:underline">
-                  去终试工作台 →
-                </Link>
-              </div>
-              {pendingFinalDecision.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">
-                  当前本项目暂无待终试拍板的学员
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {pendingFinalDecision.map((t) => (
-                    <div
-                      key={t.id}
-                      className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <strong className="text-slate-900">{t.name}</strong>
-                        <span className="text-slate-500 ml-2">
-                          {t.project} · 积分 {t.preService?.totalPoints ?? 0} 分 · 已收{" "}
-                          {t.finalExams?.length ?? 0} 份评委打分
-                        </span>
-                      </div>
-                      <Link
-                        href="/final-exam"
-                        className="px-3 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-indigo-700 font-semibold"
-                      >
-                        去拍板
-                      </Link>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            {renderDynamicAlertsCard()}
-            {renderTransferConfirmCard()}
-            {renderRiskCard(`${projectLabel}重点关注新师`)}
-            {renderIncompleteCard(projectIncomplete, "mentor")}
-          </div>
+        <ProjectBoard analytics={can("view_analytics")} managePractice={can("manage_practice")} teachers={teachers} projects={scope} role={effectiveRole}
+          approve={can("approve_probation")} manageMentors={can("manage_mentors")}
+          today={businessDate()} early={mentorOverdueDays} late={lateDays}
+          examCount={pendingFinalDecision.filter(t => scope.includes(t.project)).length} />
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {renderRiskCard("所辖项目重点关注", riskTeachers.filter(t => scope.includes(t.project)))}
+          {renderIncompleteCard(incompleteTeachers.filter(t => scope.includes(t.project)), "mentor")}
         </div>
       </PageWrapper>
     );
@@ -1336,7 +1132,7 @@ export default function DashboardPage() {
           </StaggerItem>
           <StaggerItem className="card-surface p-5">
             <div className="text-xs font-semibold text-slate-500">
-              积分低于 {pointsThreshold} 分预警
+              低于本期积分线预警
             </div>
             <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
               <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
@@ -1384,8 +1180,8 @@ export default function DashboardPage() {
               ) : (
                 <div className="space-y-2.5">
                   {inPreService.map((t) => {
-                    const pts = t.preService?.totalPoints ?? 0;
-                    const below = pts < pointsThreshold;
+                    const pts = t.examEntry.points;
+                    const below = pts < (t.cohort?.pointsThreshold ?? pointsThreshold);
                     return (
                       <div
                         key={t.id}
@@ -1499,7 +1295,7 @@ export default function DashboardPage() {
           </StaggerItem>
           <StaggerItem className="card-surface p-5">
             <div className="text-xs font-semibold text-slate-500">
-              积分临界预警 (≤{pointsThreshold}分)
+              积分临界预警（不高于本期门槛）
             </div>
             <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
               <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
@@ -1529,7 +1325,7 @@ export default function DashboardPage() {
             ) : (
               <div className="space-y-2.5">
                 {inPreService.map((t) => {
-                  const pts = t.preService?.totalPoints ?? 0;
+                  const pts = t.examEntry.points;
                   return (
                     <div
                       key={t.id}
@@ -1541,7 +1337,7 @@ export default function DashboardPage() {
                           max={55}
                           size={44}
                           strokeWidth={4}
-                          color={pts >= pointsThreshold ? "#10b981" : "#f43f5e"}
+                          color={pts >= (t.cohort?.pointsThreshold ?? pointsThreshold) ? "#10b981" : "#f43f5e"}
                         />
                         <div>
                           <div className="font-bold text-slate-900 text-sm">{t.name}</div>
@@ -1592,7 +1388,7 @@ export default function DashboardPage() {
                     <div>
                       <div className="font-bold text-slate-900">{t.name}</div>
                       <div className="text-slate-600 mt-0.5">
-                        {t.project} · 积分 {t.preService?.totalPoints ?? 0} 分
+                        {t.project} · 积分 {t.examEntry.points} 分
                       </div>
                     </div>
                     <Link
@@ -1670,7 +1466,12 @@ export default function DashboardPage() {
         <StaggerItem className="card-surface p-5">
           <div className="text-xs font-semibold text-slate-500">{shortChurnDays}天短期离职率</div>
           <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-            <AnimatedNumber value={analyticsSummary?.overallTrueShortRate ?? 0} suffix="%" />
+            {analyticsSummary?.overallTrueShortRate == null ? "—" : (
+              <AnimatedNumber value={analyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
+            )}
+            <div className="text-xs font-normal text-slate-500">
+              {analyticsSummary ? `已满观察期且结果可核实 ${analyticsSummary.shortChurnSample} 人` : "暂无统计"}
+            </div>
           </div>
         </StaggerItem>
       </StaggerGrid>

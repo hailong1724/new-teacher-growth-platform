@@ -58,24 +58,28 @@ export async function POST(req: NextRequest) {
       ? `[跨项目借调] ${trimmedReason}`
       : trimmedReason || "新师初始分配";
 
-    await prisma.teacherProfile.update({
-      where: { id: teacherId },
-      data: {
-        mentorId: mentor.id,
-        mentorName: mentor.name,
-      },
-    });
-
-    await prisma.mentorAssignmentLog.create({
-      data: {
-        teacherId: teacher.id,
-        fromMentor: teacher.mentorName || "",
-        toMentorId: mentor.id,
-        toMentorName: mentor.name,
-        assignedBy: user.name,
-        reason: finalReason,
-      },
-    });
+    // 确认交接按分配记录生效，重复选择同一导师不应重置回执。
+    if (teacher.mentorId !== mentor.id) {
+      const assigned = await prisma.$transaction(async tx => {
+        const updated = await tx.teacherProfile.updateMany({
+          where: { id: teacher.id, mentorId: teacher.mentorId },
+          data: { mentorId: mentor.id, mentorName: mentor.name },
+        });
+        if (!updated.count) return false;
+        await tx.mentorAssignmentLog.create({
+          data: {
+            teacherId: teacher.id,
+            fromMentor: teacher.mentorName || "",
+            toMentorId: mentor.id,
+            toMentorName: mentor.name,
+            assignedBy: user.name,
+            reason: finalReason,
+          },
+        });
+        return true;
+      });
+      if (!assigned) return NextResponse.json({ error: "导师已变更，请刷新后重试" }, { status: 409 });
+    }
 
     return NextResponse.json({ success: true, mentorName: mentor.name });
   } catch (err) {

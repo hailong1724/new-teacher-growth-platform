@@ -1,6 +1,11 @@
+import { qualityCheck, type QualityCheck } from "@/lib/quality";
+import { teacherDepartureKey, validDeparture } from "@/lib/departure";
+import { careerEntry } from "@/lib/career";
+import { businessDate } from "@/lib/retention";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
+  CHURN_STAGES,
   ROLES,
   calcFiscalQuarter,
   calcTenureDays,
@@ -25,6 +30,7 @@ interface HistoryEntry {
   score?: number;
   comment: string;
   extendDays?: number;
+  quality?: QualityCheck;
   at: string;
 }
 
@@ -61,20 +67,24 @@ export async function POST(req: NextRequest) {
     const { teacherId, step } = body;
     if (!teacherId) return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
 
-    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
+    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include:{churnRecord:{select:{id:true}}} });
     if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
 
     const existing = await prisma.probationReview.findUnique({ where: { teacherId } });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessDate();
     const nowTime = new Date().toISOString().slice(0, 16).replace("T", " ");
     const actorRoleLabel = user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/");
     const history = parseHistory(existing?.reviewHistoryJson);
+
+    const departed = teacher.churnRecord || CHURN_STAGES.some(stage => stage === teacher.stage);
+    const mustRevert = () => NextResponse.json({error:"该新师已离职，如需更正请先撤销离职归档"}, {status:409});
 
     // 解锁已锁定评估
     if (step === "admin_unlock") {
       if (!userHasPermission(user, "unlock_locked_records")) {
         return NextResponse.json({ error: "仅总监、教管经理或系统管理员可执行留痕解锁" }, { status: 403 });
       }
+      if (departed) return mustRevert();
       if (!existing || existing.status !== "已锁定") {
         return NextResponse.json({ error: "当前评估未处于已锁定状态" }, { status: 400 });
       }
@@ -95,30 +105,33 @@ export async function POST(req: NextRequest) {
         },
       ];
 
-      const review = await prisma.probationReview.update({
-        where: { teacherId },
-        data: {
-          status: "待主管审批",
-          supervisorDecision: "待审批",
-          reviewHistoryJson: JSON.stringify(nextHistory),
-        },
-      });
-
-      if (["独立阶段", "试用期淘汰"].includes(teacher.stage)) {
-        await prisma.teacherProfile.update({
-          where: { id: teacherId },
-          data: { stage: "项目试用期" },
+      const review = await prisma.$transaction(async tx => {
+        const review = await tx.probationReview.update({
+          where: { teacherId, status:"已锁定" },
+          data: {
+            status: "待主管审批",
+            supervisorDecision: "待审批",
+            reviewHistoryJson: JSON.stringify(nextHistory),
+          },
         });
-      }
 
-      await prisma.configAuditLog.create({
-        data: {
-          operatorName: user.name,
-          operatorRole: actorRoleLabel,
-          summary: `解锁转正终审单：${teacher.name}（原因：${unlockReason}）`,
-        },
+        if (teacher.stage === "独立阶段") {
+          await tx.teacherProfile.update({
+            where: { id: teacherId, updatedAt:teacher.updatedAt },
+            data: { stage: "项目试用期", careerEvents:{ create:careerEntry(teacher,user.id,existing.id,"解锁终审",today,existing.approvedAt ?? "") } },
+          });
+        }
+
+        await tx.configAuditLog.create({
+          data: {
+            operatorName: user.name,
+            operatorRole: actorRoleLabel,
+            summary: `解锁转正终审单：${teacher.name}（原因：${unlockReason}）`,
+          },
+        });
+
+        return review;
       });
-
       return NextResponse.json({ review });
     }
 
@@ -137,6 +150,9 @@ export async function POST(req: NextRequest) {
       if (!userHasPermission(user, "submit_probation") || !canMentorTeacher(user, teacher)) {
         return NextResponse.json({ error: "无权代提交该新师的带教转正初评" }, { status: 403 });
       }
+      if (departed) return mustRevert();
+      if (existing?.status==="待复核")
+        return NextResponse.json({error:"请先由复核人退回重评"}, {status:400});
       const mScore = Number(body.mentorScore) || 0;
       const bScore = existing?.businessScore ?? 0;
       const dScore = existing?.dailyScore ?? 0;
@@ -164,7 +180,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const review = await prisma.probationReview.upsert({
-        where: { teacherId },
+        where: { teacherId, status:existing?.status ?? "草稿", round:existing?.round ?? 1 },
         update: {
           status: "待主管审批",
           mentorScore: mScore,
@@ -220,8 +236,10 @@ export async function POST(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "无权退回该项目新师的转正评估" }, { status: 403 });
       }
-      if (!existing || existing.status !== "待主管审批") {
-        return NextResponse.json({ error: "仅「待主管审批」状态支持退回导师重评" }, { status: 400 });
+      const canReturn = existing?.status === "待主管审批" || (existing?.status === "待复核" &&
+        userHasRole(user,"project_manager","teaching_center_mgr","director"));
+      if (!existing || !canReturn) {
+        return NextResponse.json({ error: "当前状态或角色不能退回重评" }, { status: 400 });
       }
       const returnReason = String(body.supervisorComment || body.reason || "").trim();
       if (!returnReason) {
@@ -240,7 +258,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const review = await prisma.probationReview.update({
-        where: { teacherId },
+        where: { teacherId, status:existing.status, round:existing.round },
         data: {
           status: "已退回重评",
           supervisorDecision: "退回重评",
@@ -273,7 +291,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ review });
     }
 
-    // Step 2: 项目主管终审（常规同意直接锁定；延期/终止试用/当月存在客诉若仅为单项目主管则进入待复核）
+    // Step 2: 项目主管终审（常规同意直接锁定；延期/终止试用/核查缺口或客诉若仅为单项目主管则进入待复核）
     if (step === "supervisor_approve" || step === "manager_review") {
       if (
         !userHasPermission(user, "approve_probation") ||
@@ -281,6 +299,7 @@ export async function POST(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "无权终审该项目新师的转正评估" }, { status: 403 });
       }
+      if (departed) return mustRevert();
       const isEscalatedActor = userHasRole(user, "project_manager", "teaching_center_mgr", "director");
       if (step === "manager_review" && !isEscalatedActor) {
         return NextResponse.json(
@@ -296,8 +315,11 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const bScore = Number(body.businessScore ?? existing.businessScore) || 0;
-      const dScore = Number(body.dailyScore ?? existing.dailyScore) || 0;
+      const {businessScore:bScore, dailyScore:dScore}=body;
+      if (![bScore,dScore].every(v=>typeof v==="number" && Number.isFinite(v) && v>=0 && v<=100))
+        return NextResponse.json({error:"请明确填写授课转化分和项目日常分，范围为 0 至 100"}, {status:400});
+      if (!["同意转正","延期","终止试用"].includes(body.supervisorDecision))
+        return NextResponse.json({error:"请选择审批结论"}, {status:400});
       const weightedTotal = Number(
         (
           (existing.mentorScore * config.mentorWeight +
@@ -308,16 +330,16 @@ export async function POST(req: NextRequest) {
       );
 
       const decision = String(body.supervisorDecision || "同意转正");
-      const latestMetric = await prisma.teachingMetrics.findFirst({
-        where: { teacherId },
-        orderBy: { period: "desc" },
-      });
-      const hasCurrentComplaint =
-        (latestMetric?.teachingComplaints ?? 0) + (latestMetric?.serviceComplaints ?? 0) > 0;
-      const needsSecondReview =
-        step === "supervisor_approve" &&
-        !isEscalatedActor &&
-        (decision !== "同意转正" || hasCurrentComplaint);
+      if (decision === "终止试用" && (teacher.stage !== "项目试用期" ||
+          !validDeparture(teacher.onboardDate, today, today)))
+        return NextResponse.json({error:"请核实试用阶段和实际入职日期"}, {status:400});
+      const reports = await prisma.teachingMetrics.findMany({where:{teacherId}});
+      const quality = qualityCheck(reports,teacher.onboardDate,existing,today);
+      if (body.quality && JSON.stringify(body.quality)!==JSON.stringify(quality))
+        return NextResponse.json({error:"月报或核查月份已变化，请刷新后重新核实"}, {status:409});
+      const needsSecondReview = !isEscalatedActor && (decision !== "同意转正" || quality.needsReview);
+      if (!needsSecondReview && quality.needsReview && (typeof body.supervisorComment!=="string" || !body.supervisorComment.trim()))
+        return NextResponse.json({error:"请在审批意见中说明客诉或资料缺口的核实依据"}, {status:400});
 
       const extendDays = decision === "延期" ? Math.max(7, Number(body.extendDays) || 30) : 0;
       const extendUntil = decision === "延期" ? addDays(today, extendDays) : null;
@@ -337,37 +359,88 @@ export async function POST(req: NextRequest) {
           actorRole: actorRoleLabel,
           decision,
           score: weightedTotal,
+          quality,
           comment: String(body.supervisorComment || ""),
           ...(extendDays > 0 ? { extendDays } : {}),
           at: nowTime,
         },
       ];
 
-      const review = await prisma.probationReview.update({
-        where: { teacherId },
-        data: {
-          status: nextStatus,
-          businessScore: bScore,
-          dailyScore: dScore,
-          weightedTotal,
-          supervisorDecision: decision,
-          supervisorComment: body.supervisorComment || "",
-          approvedBy: needsSecondReview ? "" : user.name,
-          approvedAt: needsSecondReview ? null : today,
-          isExcellent: !needsSecondReview && decision === "同意转正" ? Boolean(body.isExcellent) : false,
-          reviewedAt: today,
-          extendDays,
-          extendUntil,
-          round: nextRound,
-          reviewHistoryJson: JSON.stringify(nextHistory),
-        },
+      const review = await prisma.$transaction(async tx => {
+        const fresh = await tx.teachingMetrics.findMany({where:{teacherId}});
+        if (JSON.stringify(qualityCheck(fresh,teacher.onboardDate,existing,today))!==JSON.stringify(quality)) return null;
+        const review = await tx.probationReview.update({
+          where: { teacherId, status:existing.status, round:existing.round },
+          data: {
+            status: nextStatus,
+            businessScore: bScore,
+            dailyScore: dScore,
+            weightedTotal,
+            supervisorDecision: decision,
+            supervisorComment: body.supervisorComment || "",
+            approvedBy: needsSecondReview ? "" : user.name,
+            approvedAt: needsSecondReview ? null : today,
+            isExcellent: !needsSecondReview && decision === "同意转正" ? Boolean(body.isExcellent) : false,
+            reviewedAt: today,
+            extendDays,
+            extendUntil,
+            round: nextRound,
+            reviewHistoryJson: JSON.stringify(nextHistory),
+          },
+        });
+
+        if (needsSecondReview) return review;
+        if (decision === "同意转正") {
+          await tx.teacherProfile.update({
+            where: { id: teacherId, updatedAt:teacher.updatedAt, stage:teacher.stage, project:teacher.project, classRole:teacher.classRole },
+            data: { stage: "独立阶段", isExcellent: Boolean(body.isExcellent),
+              careerEvents:{ create:careerEntry(teacher,user.id,review.id,"转正",today) } },
+          });
+        } else if (decision === "终止试用") {
+          const updatedTeacher = await tx.teacherProfile.update({
+            where: { id: teacherId, updatedAt:teacher.updatedAt, stage:teacher.stage, project:teacher.project, classRole:teacher.classRole },
+            data: { stage: "试用期淘汰", careerEvents:{ create:careerEntry(teacher,user.id,review.id,"试用期淘汰",today) } },
+          });
+          const ob = updatedTeacher.onboardDate!;
+          const days = calcTenureDays(ob, today);
+          await tx.churnRecord.create({
+            data: {
+              uniqueKey: teacherDepartureKey(teacherId),
+              teacherId,
+              project: updatedTeacher.project,
+              name: updatedTeacher.name,
+              gender: updatedTeacher.gender,
+              university: updatedTeacher.university,
+              schoolTag: updatedTeacher.schoolTag,
+              education: updatedTeacher.education,
+              isHighQualityEdu: updatedTeacher.isHighQualityEdu,
+              graduationYear: updatedTeacher.graduationYear,
+              isUngraduated: updatedTeacher.isUngraduated,
+              certStatus: updatedTeacher.certStatus,
+              fiscalQuarter: calcFiscalQuarter(today),
+              onboardDate: ob,
+              leaveDate: today,
+              tenureDays: days,
+              churnWindow: classifyChurnWindow(days),
+              rawReason: body.churnReason || "试用期考核未通过",
+              leaveReasonPrimary: "考核淘汰",
+              leaveReasonSecondary: "试用期磨课/转化未达标",
+              leaveCategory: "被动离职",
+              notes: body.supervisorComment || "",
+            },
+          });
+          await deactivateTeacherAccount(teacherId, tx);
+        }
+
+        return review;
       });
 
+      if (!review) return NextResponse.json({error:"月报已变化，请刷新后重新核实"}, {status:409});
       if (needsSecondReview) {
         await notifyBusinessEvent({
           eventType: "probation_pending",
           title: `争议/特殊转正待复核：${teacher.name}（${teacher.project}）`,
-          body: `项目主管 ${user.name} 意见：${decision}${hasCurrentComplaint ? "（当期含客诉记录）" : ""}，请项目经理或教管中心复核锁定`,
+          body: `项目主管 ${user.name} 意见：${decision}${quality.needsReview ? "（"+quality.period+" 月报需核实）" : ""}，请项目经理或教管中心复核锁定`,
           linkUrl: `/teachers/${teacherId}?tab=probation`,
           severity: "warning",
           targets: [
@@ -379,62 +452,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ review, pendingReview: true });
       }
 
-      if (decision === "同意转正") {
-        await prisma.teacherProfile.update({
-          where: { id: teacherId },
-          data: { stage: "独立阶段", isExcellent: Boolean(body.isExcellent) },
-        });
-      } else if (decision === "终止试用") {
-        const updatedTeacher = await prisma.teacherProfile.update({
-          where: { id: teacherId },
-          data: { stage: "试用期淘汰" },
-        });
-        const ob = updatedTeacher.onboardDate || today;
-        const days = calcTenureDays(ob, today) || 1;
-        const uKey = `${updatedTeacher.name}_${ob}_${today}`;
-        await prisma.churnRecord.upsert({
-          where: { uniqueKey: uKey },
-          update: {
-            rawReason: body.churnReason || "试用期考核未通过",
-            leaveReasonPrimary: "考核淘汰",
-            leaveReasonSecondary: "试用期磨课/转化未达标",
-            leaveCategory: "被动离职",
-            tenureDays: days,
-            churnWindow: classifyChurnWindow(days),
-          },
-          create: {
-            uniqueKey: uKey,
-            teacherId,
-            project: updatedTeacher.project,
-            name: updatedTeacher.name,
-            gender: updatedTeacher.gender,
-            university: updatedTeacher.university,
-            schoolTag: updatedTeacher.schoolTag,
-            education: updatedTeacher.education,
-            isHighQualityEdu: updatedTeacher.isHighQualityEdu,
-            graduationYear: updatedTeacher.graduationYear,
-            isUngraduated: updatedTeacher.isUngraduated,
-            certStatus: updatedTeacher.certStatus,
-            fiscalQuarter: calcFiscalQuarter(today),
-            onboardDate: ob,
-            leaveDate: today,
-            tenureDays: days,
-            churnWindow: classifyChurnWindow(days),
-            rawReason: body.churnReason || "试用期考核未通过",
-            leaveReasonPrimary: "考核淘汰",
-            leaveReasonSecondary: "试用期磨课/转化未达标",
-            leaveCategory: "被动离职",
-            notes: body.supervisorComment || "",
-          },
-        });
-        await deactivateTeacherAccount(teacherId);
-      }
-
       return NextResponse.json({ review });
     }
 
     return NextResponse.json({ error: "无效的审批步骤" }, { status: 400 });
   } catch (err) {
+    if (err && typeof err==="object" && "code" in err && (err.code==="P2002" || err.code==="P2025"))
+      return NextResponse.json({error:"审批记录已变化，请刷新后再试"},{status:409});
     console.error("POST /api/probation error:", err);
     return NextResponse.json({ error: "提交试用期评估失败" }, { status: 500 });
   }

@@ -167,6 +167,11 @@ model TeacherProfile {
   admissionApprovals  AdmissionApproval[]
   finalExams          FinalExamRecord[]
   mentorshipLogs      MentorshipLog[]
+  practiceEvents      PracticeEvent[]
+  careerEvents        CareerEvent[]
+  adaptationResponses AdaptationResponse[]
+  handoffReceipts     HandoffReceipt[]
+  growthGoals         GrowthGoal[]
   teachingMetrics     TeachingMetrics[]
   probationReview     ProbationReview?
   churnRecord         ChurnRecord?
@@ -350,6 +355,7 @@ model FinalExamRecord {
 }
 
 model MentorshipLog {
+  observation         AbilityObservation?
   id                  String         @id @default(cuid())
   teacherId           String
   teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
@@ -384,15 +390,23 @@ model TeachingMetrics {
   teacher             TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
 
   period              String
-  s1Students          Int            @default(0)
-  s2Students          Int            @default(0)
-  l1Students          Int            @default(0)
-  attendanceRate      Float          @default(0)
-  trialConversionRate Float          @default(0)
-  renewalRate         Float          @default(0)
-  refundRate          Float          @default(0)
-  teachingComplaints  Int            @default(0)
-  serviceComplaints   Int            @default(0)
+  s1Students          Int?
+  s2Students          Int?
+  l1Students          Int?
+  attendanceRate      Float?
+  trialConversionRate Float?
+  renewalRate         Float?
+  refundRate          Float?
+  teachingComplaints  Int?
+  serviceComplaints   Int?
+  trialCount          Int?
+  trialBase           Int?
+  renewalCount        Int?
+  renewalBase         Int?
+  refundCount         Int?
+  refundBase          Int?
+  attendanceCount     Int?
+  attendanceBase      Int?
   complaintSummary    String         @default("")
   parentFeedback      String         @default("")
   createdAt           DateTime       @default(now())
@@ -654,4 +668,138 @@ model WebhookDeliveryLog {
   responseCode   Int?
   errorMessage   String   @default("")
   createdAt      DateTime @default(now())
+}
+
+// 每次导师分配独立确认。历史档案没有分配流水时使用空 assignmentId。
+model HandoffReceipt {
+  id           String         @id @default(cuid())
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  mentorId     String
+  assignmentId String
+  actorId      String
+  actorName    String
+  createdAt    DateTime       @default(now())
+
+  @@unique([teacherId, mentorId, assignmentId])
+}
+
+model GrowthGoal {
+  id         String         @id @default(cuid())
+  teacherId  String
+  teacher    TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  title      String
+  practice   String
+  criterion  String
+  source     String
+  dueDate    String
+  status     String         @default("待练习")
+  version    Int            @default(1)
+  events     GrowthEvent[]
+  createdAt  DateTime       @default(now())
+
+  @@index([teacherId, status, dueDate])
+}
+
+model GrowthEvent {
+  id          String     @id @default(cuid())
+  goalId      String
+  goal        GrowthGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  version     Int
+  action      String
+  actorId     String
+  actorName   String
+  note        String
+  dueDate     String
+  // 只存证据出处，保留验证结论，原带教日志仍按原有规则修订。
+  logId       String?
+  logLabel    String?
+  createdAt   DateTime   @default(now())
+
+  @@unique([goalId, version])
+}
+
+// 观察只随一条带教记录保存。没有观察的旧记录不补等级。
+model AbilityObservation {
+  logId       String        @id
+  log         MentorshipLog @relation(fields: [logId], references: [id], onDelete: Cascade)
+  project     String
+  classRole   String
+  dimension   String
+  setting     String
+  level       String
+  evidence    String
+}
+
+// 同一新师的履职事实、支持与复查按录入顺序追加。实际发生日期单独存储。
+model PracticeEvent {
+  id          String         @id @default(cuid())
+  teacherId   String
+  teacher     TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  revision    Int
+  project     String
+  classRole   String
+  course      String
+  kind        String
+  occurredOn  String
+  detail      String
+  category    String         @default("")
+  owner       String         @default("")
+  dueDate     String         @default("")
+  relatedId   String         @default("")
+  actorId     String
+  actorName   String
+  createdAt   DateTime       @default(now())
+
+  @@unique([teacherId, revision])
+}
+
+// 只追加人员状态变更。课堂事实与录用审批沿用原始记录，不重复维护。
+model CareerEvent {
+  // 仅首次办理入职时写入，未核实与历史记录保持空值。
+  hireMajor          String?
+  hireSchool         String?
+  hireGraduationYear Int?
+  graduateStatus     String?
+  id           Int            @id @default(autoincrement())
+  teacherId    String
+  teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  kind         String
+  occurredOn   String
+  project      String
+  classRole    String
+  priorProject String         @default("")
+  priorRole    String         @default("")
+  priorDate    String         @default("")
+  actorId      String
+  source       String
+  createdAt    DateTime       @default(now())
+
+  @@index([teacherId, id])
+}
+
+// 仅新师本人使用。普通反馈不进入带教、考核、分析或 AI 上下文。
+model AdaptationResponse {
+  id         String @id @default(cuid())
+  teacherId  String
+  teacher    TeacherProfile @relation(fields:[teacherId], references:[id], onDelete:Cascade)
+  triggerKey String
+  answeredOn String
+  answer     String
+  topic      String @default("")
+  ticketId   String @default("")
+  createdAt  DateTime @default(now())
+
+  @@unique([teacherId, triggerKey])
+  @@unique([teacherId, answeredOn])
+}
+
+// 保存研究问题，不缓存任何人员或统计结果。每次按查看者的现有权限重算。
+model ResearchPlan {
+  id        String @id @default(cuid())
+  ownerId   String
+  name      String
+  config    String
+  createdAt DateTime @default(now())
+  @@index([ownerId, createdAt])
 }

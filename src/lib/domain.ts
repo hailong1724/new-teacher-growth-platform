@@ -311,6 +311,7 @@ export const SUPPORT_TICKET_CATEGORIES: string[] = [
   "通勤压力",
   "预期落差与试用期节奏",
   "带教磨合",
+  "团队融入",
   "个人学业",
   "其他困惑",
 ];
@@ -331,13 +332,13 @@ export function getMentorOverdueThresholdDays(
  */
 export function calcRecommendedBusinessScore(
   metrics?: {
-    trialConversionRate: number;
-    renewalRate: number;
-    attendanceRate: number;
-    refundRate: number;
+    trialConversionRate: number | null;
+    renewalRate: number | null;
+    attendanceRate: number | null;
+    refundRate: number | null;
   } | null
 ): number | null {
-  if (!metrics) return null;
+  if (!metrics || metrics.trialConversionRate==null || metrics.attendanceRate==null || metrics.renewalRate==null || metrics.refundRate==null) return null;
   const convPart = Math.min(100, Math.max(0, (metrics.trialConversionRate / 55) * 100));
   const renPart = Math.min(100, Math.max(0, metrics.renewalRate));
   const attPart = Math.min(100, Math.max(0, metrics.attendanceRate));

@@ -5,6 +5,7 @@ import {
   canAccessTeacher,
   canMentorTeacher,
   getSessionUser,
+  hasGlobalTeacherScope,
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
@@ -308,7 +309,6 @@ export async function POST(req: NextRequest) {
         ? body.teacherIds.map((x: unknown) => String(x)).filter(Boolean)
         : [];
       const teamName = String(body.teamName || "笃行一队").trim() || "笃行一队";
-      const moveToCampStage = Boolean(body.moveToCampStage);
       const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
       if (!camp) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
       if (teacherIds.length === 0) {
@@ -328,31 +328,29 @@ export async function POST(req: NextRequest) {
         if (d.dayKey) defaultAttendance[d.dayKey] = "待签到";
       }
 
-      const results = [];
-      for (const teacherId of teacherIds) {
-        const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
-        if (!teacher || !canAccessTeacher(user, teacher)) continue;
-        if (!ELIGIBLE_STAGES.includes(teacher.stage)) continue;
-        const uniqueKey = `${campId}_${teacherId}`;
-        const enrollment = await prisma.onboardingEnrollment.upsert({
-          where: { uniqueKey },
-          update: { teamName },
-          create: {
-            uniqueKey,
-            campId,
-            teacherId,
-            teamName,
-            attendanceJson: JSON.stringify(defaultAttendance),
-          },
+      // 排营只登记培训关系，不能代替正式入职。与结营共用营期写锁。
+      const results = await prisma.$transaction(async (tx) => {
+        const active = await tx.onboardingCamp.updateMany({
+          where: { id: campId, status: "进行中" },
+          data: { status: "进行中" },
         });
-        if (moveToCampStage && teacher.stage === "待入职") {
-          await prisma.teacherProfile.update({
-            where: { id: teacherId },
-            data: { stage: "岗前培训中" },
+        if (!active.count) return null;
+        const rows = [];
+        for (const teacherId of new Set(teacherIds)) {
+          const teacher = await tx.teacherProfile.findUnique({ where: { id: teacherId } });
+          if (!teacher || !canAccessTeacher(user, teacher)) continue;
+          if (!ELIGIBLE_STAGES.includes(teacher.stage)) continue;
+          const uniqueKey = `${campId}_${teacherId}`;
+          const enrollment = await tx.onboardingEnrollment.upsert({
+            where: { uniqueKey },
+            update: { teamName, status: "在营" },
+            create: { uniqueKey, campId, teacherId, teamName, attendanceJson: JSON.stringify(defaultAttendance) },
           });
+          rows.push(enrollment);
         }
-        results.push(enrollment);
-      }
+        return rows;
+      });
+      if (!results) return NextResponse.json({ error: "已结营的营期不能新增营员" }, { status: 400 });
       if (results.length === 0) {
         return NextResponse.json({ error: "没有可入营的新师（权限或档案不符）" }, { status: 400 });
       }
@@ -842,6 +840,9 @@ export async function PATCH(req: NextRequest) {
       const campId = String(body.campId || "");
       const existing = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
       if (!existing) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
+      if (body.status !== undefined && !["进行中", "已结营"].includes(body.status)) {
+        return NextResponse.json({ error: "无效的营期状态" }, { status: 400 });
+      }
       const nextStart =
         body.startDate !== undefined ? String(body.startDate) || existing.startDate : existing.startDate;
       const nextEnd =
@@ -860,27 +861,61 @@ export async function PATCH(req: NextRequest) {
       }
       let camp;
       try {
-        camp = await prisma.onboardingCamp.update({
-          where: { id: campId },
-          data: {
-            name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
-            startDate: nextStart,
-            endDate: nextEnd,
-            status:
-              body.status !== undefined
-                ? body.status === "已结营"
-                  ? "已结营"
-                  : "进行中"
-                : existing.status,
-            opsOwnerName:
-              body.opsOwnerName !== undefined ? String(body.opsOwnerName) : existing.opsOwnerName,
-            scheduleJson:
-              body.schedule !== undefined
-                ? JSON.stringify(normalizeSchedule(body.schedule))
-                : existing.scheduleJson,
-          },
+        camp = await prisma.$transaction(async (tx) => {
+          const updated = await tx.onboardingCamp.update({
+            where: { id: campId },
+            data: {
+              name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
+              startDate: nextStart,
+              endDate: nextEnd,
+              status:
+                body.status !== undefined
+                  ? body.status === "已结营"
+                    ? "已结营"
+                    : "进行中"
+                  : existing.status,
+              opsOwnerName:
+                body.opsOwnerName !== undefined ? String(body.opsOwnerName) : existing.opsOwnerName,
+              scheduleJson:
+                body.schedule !== undefined
+                  ? JSON.stringify(normalizeSchedule(body.schedule))
+                  : existing.scheduleJson,
+            },
+          });
+          if (body.status && !hasGlobalTeacherScope(user)) {
+            const members = await tx.teacherProfile.findMany({
+              where: { onboardingEnrollments: { some: { campId } } },
+              select: { id: true, project: true, mentorId: true, mentorName: true },
+            });
+            if (members.some(t => !canAccessTeacher(user, t))) throw new Error("CAMP_SCOPE");
+          }
+          if (body.status === "已结营") {
+            await tx.onboardingEnrollment.updateMany({
+              where: { campId, status: "在营" },
+              data: { status: "已结营" },
+            });
+            await tx.teacherProfile.updateMany({
+              where: {
+                stage: "岗前培训中",
+                onboardDate: { not: null },
+                NOT: { onboardDate: "" },
+                onboardingEnrollments: {
+                  some: { campId },
+                  none: { status: "在营", camp: { status: "进行中" } },
+                },
+              },
+              data: { stage: "项目试用期" },
+            });
+          } else if (body.status === "进行中") {
+            // 重开营期仅恢复营员关系，不回退已进入试用期的新师。
+            await tx.onboardingEnrollment.updateMany({ where: { campId }, data: { status: "在营" } });
+          }
+          return updated;
         });
       } catch (e) {
+        if (e instanceof Error && e.message === "CAMP_SCOPE") {
+          return NextResponse.json({ error: "营期含权限范围外的学员，无法变更状态" }, { status: 403 });
+        }
         if (isP2002(e)) {
           return NextResponse.json({ error: "营期名称已存在" }, { status: 400 });
         }

@@ -1,3 +1,5 @@
+import { entryInclude, entryError, examEntry } from "@/lib/exam-entry";
+import { profileChanges } from "@/lib/career";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { ROLES, evaluateFinalExamRule } from "@/lib/domain";
@@ -41,7 +43,7 @@ export async function POST(req: NextRequest) {
 
     if (!teacherId) return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
 
-    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
+    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
     if (!teacher) return NextResponse.json({ error: "候选人不存在" }, { status: 404 });
     if (!canAccessTeacher(user, teacher)) {
       return NextResponse.json({ error: "无权对该候选人提交终试评分" }, { status: 403 });
@@ -56,6 +58,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if ((body.trainingRound !== undefined && teacher.trainingRound !== body.trainingRound) ||
+        (body.cohortId !== undefined && teacher.cohortId !== body.cohortId))
+      return NextResponse.json({error:"期次或轮次已变化，请刷新后重试"}, {status:409});
+    if (!examEntry(teacher).eligible) return NextResponse.json({ error: entryError }, { status: 400 });
     const rule = evaluateFinalExamRule(teachingContent, teachingForm, teachingState);
 
     if (!rule.passed && result !== "不通过" && !String(overrideReason || "").trim()) {
@@ -134,6 +140,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "仅本人或师训主管可删除误录评分" }, { status: 403 });
     }
     if (
+      existing.round !== existing.teacher.trainingRound ||
       existing.teacher.stage !== "职前培训中" ||
       existing.teacher.finalDecisionStatus !== "待定"
     ) {
@@ -212,9 +219,11 @@ export async function PUT(req: NextRequest) {
         );
       }
 
-      const t = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
+      const t = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
       if (!t) return NextResponse.json({ error: "学员不存在" }, { status: 404 });
 
+      if (t.stage !== "职前培训中" || t.pendingTransferProject || !examEntry(t).eligible)
+        return NextResponse.json({ error: entryError }, { status: 400 });
       const updated = await prisma.teacherProfile.update({
         where: { id: teacherId },
         data: {
@@ -255,15 +264,11 @@ export async function PUT(req: NextRequest) {
         stage: "职前培训中",
         ...(drawGroup && drawGroup !== "全部" && drawGroup !== "全部组别" ? { drawGroup } : {}),
       },
-      include: { preService: true },
+      include: entryInclude,
     });
-    const noPointsThreshold = cohort.template?.passMode === "none";
-    const eligible = candidates.filter(
-      (c) =>
-        noPointsThreshold ||
-        (c.preService?.totalPoints ?? 0) >= cohort.pointsThreshold ||
-        c.specialExamOverride === true
-    );
+    const eligible = candidates.filter(c => !c.pendingTransferProject &&
+      c.finalDecisionStatus === "待定" && examEntry(c).eligible);
+    if (!eligible.length) return NextResponse.json({error:"没有符合终试资格的待抽签学员"}, {status:400});
 
     const groupsMap = new Map<string, typeof eligible>();
     for (const c of eligible) {
@@ -325,7 +330,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
     }
 
-    const existing = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
+    const existing = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
     if (!existing) return NextResponse.json({ error: "候选人不存在" }, { status: 404 });
 
     if (action === "accept_transfer" || action === "reject_transfer") {
@@ -348,10 +353,15 @@ export async function PATCH(req: NextRequest) {
         );
       }
 
+      if (existing.stage !== "职前培训中") {
+        return NextResponse.json({ error: "当前阶段不可处理转岗" }, { status: 409 });
+      }
       if (action === "accept_transfer") {
+        if (!examEntry(existing).eligible) return NextResponse.json({ error: entryError }, { status: 400 });
         const teacher = await prisma.teacherProfile.update({
-          where: { id: teacherId },
+          where: { id: teacherId, updatedAt: existing.updatedAt, pendingTransferProject:existing.pendingTransferProject },
           data: {
+            careerEvents:profileChanges(existing,user.id,{project:existing.pendingTransferProject},"accept_transfer"),
             project: existing.pendingTransferProject,
             pendingTransferProject: "",
             stage: "待总监审批",
@@ -375,7 +385,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ teacher, accepted: true });
       } else {
         const teacher = await prisma.teacherProfile.update({
-          where: { id: teacherId },
+          where: { id: teacherId, updatedAt: existing.updatedAt, pendingTransferProject:existing.pendingTransferProject },
           data: {
             stage: "职前培训中",
             admissionGate: "trainer",
@@ -429,6 +439,7 @@ export async function PATCH(req: NextRequest) {
     const res = await applyAdmissionGateDecision(user, {
       teacherId,
       gate: "trainer",
+      trainingRound:body.trainingRound, cohortId:body.cohortId,
       decision: normalizedDecision as "通过" | "二培" | "不通过",
       comment: String(note || ""),
       finalClassRole,

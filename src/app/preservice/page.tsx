@@ -163,7 +163,7 @@ export default function PreServicePage() {
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
   const [enrollCohortId, setEnrollCohortId] = useState("");
   const [createdAccounts, setCreatedAccounts] = useState<
-    Array<{ name: string; username: string; initialPassword?: string }>
+    Array<{ name: string; username: string }>
   >([]);
 
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
@@ -270,11 +270,8 @@ export default function PreServicePage() {
       setRows(
         campTeachers.map((t) => {
           const curRound = t.trainingRound || 1;
-          const activeEnr =
-            t.enrollments?.find((e) => e.round === curRound && e.cohortId === t.cohortId) ||
-            t.enrollments?.find((e) => e.round === curRound) ||
-            t.enrollments?.[0];
-          const p = (t.preService || {}) as Record<string, unknown>;
+          const activeEnr = t.enrollments?.find(e => e.round === curRound && e.cohortId === t.cohortId);
+          const p = (activeEnr || (curRound === 1 && !t.enrollments?.length) ? t.preService || {} : {}) as Record<string, unknown>;
           const tplItems = t.cohort?.template?.itemsJson
             ? parsePreServiceTemplateItems(t.cohort.template.itemsJson, DEFAULT_STANDARD_TEMPLATE_ITEMS)
             : DEFAULT_STANDARD_TEMPLATE_ITEMS;
@@ -298,9 +295,7 @@ export default function PreServicePage() {
             cohortId: t.cohortId,
             specialExamOverride: Boolean(t.specialExamOverride),
             scores: mergedScores,
-            totalPoints:
-              activeEnr?.totalPoints ??
-              calcDynamicPreServicePoints(tplItems, mergedScores),
+            totalPoints: activeEnr?.totalPoints ?? Number(p.totalPoints ?? 0),
             subjectTestScore:
               typeof (activeEnr?.subjectTestScore ?? p.subjectTestScore) === "number"
                 ? ((activeEnr?.subjectTestScore ?? p.subjectTestScore) as number)
@@ -331,7 +326,7 @@ export default function PreServicePage() {
     return DEFAULT_STANDARD_TEMPLATE_ITEMS;
   }, [activeCohort]);
   const isNoThresholdMode = activeCohort?.template?.passMode === "none";
-  const effectiveThreshold = activeCohort ? activeCohort.pointsThreshold : 50;
+
 
   const updateRowScore = (idx: number, code: string, val: number, maxScore: number) => {
     const clean = Math.max(0, Math.min(maxScore, Number.isNaN(val) ? 0 : val));
@@ -379,7 +374,7 @@ export default function PreServicePage() {
       if (!res.ok) {
         setErr(data.error || "保存失败");
       } else {
-        setMsg(`已同步保存 ${data.saved} 名在营学员的动态考核积分与带教关注点`);
+        setMsg(`已同步保存 ${data.saved} 名在营学员的动态考核积分与带教关注点${data.stale ? "，状态变化跳过 " + data.stale + " 人" : ""}`);
         load(cohortId);
       }
     } finally {
@@ -393,7 +388,7 @@ export default function PreServicePage() {
     const res = await fetch("/api/preservice", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId: row.teacherId, action: "clear_scores" }),
+      body: JSON.stringify({ teacherId: row.teacherId, action: "clear_scores", cohortId: row.cohortId, trainingRound: row.trainingRound }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -414,6 +409,7 @@ export default function PreServicePage() {
       body: JSON.stringify({
         action: "batch_enroll",
         teacherIds: selectedPendingIds,
+        rounds: Object.fromEntries(pendingPool.map(t => [t.id, t.trainingRound])),
         cohortId: enrollCohortId,
       }),
     });
@@ -425,7 +421,7 @@ export default function PreServicePage() {
     setCreatedAccounts(d.createdAccounts || []);
     setSelectedPendingIds([]);
     setCohortId(enrollCohortId);
-    setMsg(`已将 ${d.enrolled} 名候选人分班入营至「${d.cohortName}」`);
+    setMsg(`「${d.cohortName}」新入营 ${d.enrolled} 人，已在本期 ${d.unchanged} 人，状态变化或无权限跳过 ${d.rejected} 人`);
     load(enrollCohortId);
   };
 
@@ -435,7 +431,7 @@ export default function PreServicePage() {
     const res = await fetch("/api/preservice", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "revert_enroll", teacherId: row.teacherId }),
+      body: JSON.stringify({ action: "revert_enroll", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -452,7 +448,7 @@ export default function PreServicePage() {
     const res = await fetch("/api/preservice", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "restore_dropout", teacherId: row.teacherId }),
+      body: JSON.stringify({ action: "restore_dropout", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -473,6 +469,8 @@ export default function PreServicePage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: actionModal.type,
+        sourceCohortId: rows.find(r => r.teacherId === actionModal.teacherId)?.cohortId,
+        trainingRound: rows.find(r => r.teacherId === actionModal.teacherId)?.trainingRound,
         teacherId: actionModal.teacherId,
         reason: actionReason,
         cohortId: transferTargetCohortId,
@@ -728,7 +726,7 @@ export default function PreServicePage() {
             <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
               {isNoThresholdMode
                 ? "精简直通版 · 免积分门槛"
-                : `门槛：${effectiveThreshold} 分`}
+                : `门槛：${activeCohort.pointsThreshold} 分`}
             </span>
           )}
         </div>
@@ -801,14 +799,14 @@ export default function PreServicePage() {
       )}
       {createdAccounts.length > 0 && (
         <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs space-y-1">
-          <div className="font-bold">已为以下入营学员自动开通登录账号：</div>
+          <div className="font-bold">已创建以下账号。可使用企业登录，本地设密请联系账号管理员单独领取激活码。</div>
           <div className="flex flex-wrap gap-2">
             {createdAccounts.map((a) => (
               <span
                 key={a.username}
                 className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 font-mono"
               >
-                {a.name}：{a.username} / {a.initialPassword || "123456"}
+                {a.name}：{a.username}
               </span>
             ))}
           </div>
@@ -851,7 +849,9 @@ export default function PreServicePage() {
                 </tr>
               ) : (
                 rows.map((r, idx) => {
-                  const passed = isNoThresholdMode || r.totalPoints >= effectiveThreshold;
+                  const rowCohort = cohorts.find(c => c.id === r.cohortId);
+                  const direct = rowCohort?.template?.passMode === "none";
+                  const passed = direct || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
                   return (
                     <tr key={r.teacherId} className="hover:bg-slate-50/60 align-top">
                       <td className="py-3 px-3 sticky left-0 bg-white z-10 border-r border-slate-100">
@@ -902,7 +902,8 @@ export default function PreServicePage() {
                           ) : (
                             <AlertCircle className="w-3.5 h-3.5" />
                           )}
-                          {isNoThresholdMode ? `${r.totalPoints} (免卡)` : r.totalPoints}
+                          {r.totalPoints}{direct ? "（直通）" : !rowCohort ? "（待核期次）" :
+                            !passed && r.specialExamOverride ? "（特批）" : !activeCohort ? " / " + rowCohort.pointsThreshold : ""}
                         </span>
                       </td>
 

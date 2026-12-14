@@ -1,12 +1,18 @@
+import { businessDate } from "@/lib/retention";
+import { historyDepartureKey, validDeparture } from "@/lib/departure";
+import { entryInclude, examEntry } from "@/lib/exam-entry";
+import {measures, parseReport, protectedMonth} from "@/lib/month-report";
+import { graduationYear } from "@/lib/hire-background";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   calcFiscalQuarter,
+  calcTenureDays,
   classifyChurnWindow,
   evaluateFinalExamRule,
   isGraduationYearUngraduated,
 } from "@/lib/domain";
-import { getSessionUser, userHasPermission } from "@/lib/auth";
+import { canAccessTeacher, getSessionUser, userHasPermission } from "@/lib/auth";
 import { ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
 
@@ -14,22 +20,14 @@ function excelDateToStr(val: unknown): string {
   if (!val) return "";
   if (typeof val === "number" && val > 30000) {
     const d = new Date(Math.round((val - 25569) * 86400 * 1000));
-    return d.toISOString().slice(0, 10);
+    return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : "";
   }
   return String(val).trim();
 }
 
-function parseTenureDays(val: unknown, ob: string, lv: string): number | null {
-  const str = String(val || "");
-  const m = str.match(/(\d+)\s*天/);
-  if (m) return Number(m[1]);
-  if (ob && lv) {
-    const diff = Math.round(
-      (new Date(lv).getTime() - new Date(ob).getTime()) / (1000 * 86400)
-    );
-    if (!Number.isNaN(diff) && diff >= 0) return diff;
-  }
-  return null;
+function historyDate(value: unknown) {
+  const parts = excelDateToStr(value).match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  return parts ? [parts[1], parts[2].padStart(2,"0"), parts[3].padStart(2,"0")].join("-") : "";
 }
 
 function textOr(val: unknown, fallback: string): string {
@@ -85,6 +83,7 @@ export async function POST(req: NextRequest) {
     let inserted = 0;
     let skipped = 0;
     let skippedInvalid = 0;
+    const reviewRows: number[] = [];
 
     if (importType === "candidates") {
       const cohort = await prisma.cohort.findFirst({ orderBy: { createdAt: "desc" } });
@@ -103,8 +102,8 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        const gradYear = Number(r["毕业年份"] || r["毕业时间"]) || new Date().getFullYear();
-        const schoolTag = textOr(r["学校标签"], "普通本科");
+        const gradYear = graduationYear(r["毕业年份"] || r["毕业时间"]);
+        const schoolTag = textOr(r["学校标签"], "待补录");
         const stage = textOr(r["当前阶段"] || r["阶段"], "待入营");
         const project = textOr(r["报考项目"] || r["项目"] || r["岗位"], "宝贝素养");
         const hasGpi =
@@ -129,7 +128,7 @@ export async function POST(req: NextRequest) {
             education: textOr(r["学历"] || r["最高学历"], "本科"),
             isHighQualityEdu: ["指定语言类", "指定师范类", "211", "双一流"].includes(schoolTag),
             major: String(r["专业"] || "").trim(),
-            majorCategory: textOr(r["专业类别"], "教育师范"),
+            majorCategory: textOr(r["专业类别"], "待补录"),
             graduationYear: gradYear,
             isUngraduated: isGraduationYearUngraduated(gradYear),
             certStatus: textOr(r["教资状态"] || r["持证情况"], "无教资"),
@@ -185,28 +184,39 @@ export async function POST(req: NextRequest) {
         inserted++;
       }
     } else if (importType === "churn") {
-      for (const r of rows) {
+      const today = businessDate();
+      for (const [index,r] of rows.entries()) {
         const name = String(r["姓名"] || r["name"] || "").trim();
-        if (!name) continue;
-        const ob = excelDateToStr(r["入职日期"]);
-        const lv = excelDateToStr(r["离职日期"]);
-        if (!ob || !lv) {
+        const ob = historyDate(r["入职日期"]);
+        const lv = historyDate(r["离职日期"]);
+        const project = textOr(r["岗位"] || r["项目"], "未填");
+        const code = String(r["历史记录编号"] ?? "").trim();
+        if (!name || !validDeparture(ob,lv,today)) {
           skippedInvalid++;
+          reviewRows.push(index + 1);
           continue;
         }
-        const uniqueKey = `${name}_${ob}_${lv}`;
-
-        const exists = await prisma.churnRecord.findUnique({ where: { uniqueKey } });
-        if (exists) {
-          skipped++;
+        const uniqueKey = historyDepartureKey(code,name,project,ob,lv);
+        const existing = await prisma.churnRecord.findUnique({where:{uniqueKey}});
+        if (existing) {
+          if (existing.name !== name || existing.project !== project || existing.onboardDate !== ob || existing.leaveDate !== lv) {
+            skippedInvalid++;
+            reviewRows.push(index + 1);
+          } else skipped++;
           continue;
         }
-
-        const days = parseTenureDays(r["备注_1"] || r["备注"] || r["在职天数"], ob, lv);
-        if (days === null) {
+        // 已有关联档案或旧格式记录时，交给导入人核对，不按姓名认领或覆盖。
+        const overlap = await prisma.churnRecord.findFirst({
+          where:{name, onboardDate:ob, leaveDate:lv, project,
+            ...(code ? {NOT:{uniqueKey:{startsWith:"history:id:"}}} : {})},
+          select:{id:true},
+        });
+        if (overlap) {
           skippedInvalid++;
+          reviewRows.push(index + 1);
           continue;
         }
+        const days = calcTenureDays(ob,lv);
         const gyRaw = Number(r["毕业时间"] || r["毕业年份"]);
         const gy = Number.isNaN(gyRaw) ? 0 : gyRaw;
         const pReason = String(r["一级离职原因"] || "").trim();
@@ -219,7 +229,7 @@ export async function POST(req: NextRequest) {
         await prisma.churnRecord.create({
           data: {
             uniqueKey,
-            project: textOr(r["岗位"] || r["项目"], "未填"),
+            project,
             name,
             gender: textOr(r["性别"], "未填"),
             university: textOr(r["毕业院校"], "未填"),
@@ -269,7 +279,7 @@ export async function POST(req: NextRequest) {
             education: textOr(r["最高学历"], "待补录"),
             major: textOr(r["专业"], "待补录"),
             majorCategory: textOr(r["专业类别"], "待补录"),
-            graduationYear: numOrZero(r["毕业年份"] || r["毕业时间"]),
+            graduationYear: graduationYear(r["毕业年份"] || r["毕业时间"]),
             certStatus: "待核验",
             channel: "抽签导入",
             stage: "职前培训中",
@@ -294,9 +304,15 @@ export async function POST(req: NextRequest) {
           else skipped++;
           continue;
         }
+        const current = await prisma.teacherProfile.findUnique({where:{id:teacher.id},include:entryInclude});
+        if (!current || !canAccessTeacher(user,current) || current.stage !== "职前培训中" ||
+            current.finalDecisionStatus !== "待定" || !examEntry(current).eligible) {
+          skippedInvalid++;
+          continue;
+        }
         const judgeName = String(r["评委"] || user.name).trim();
         const dup = await prisma.finalExamRecord.findFirst({
-          where: { teacherId: teacher.id, judgeName },
+          where: { teacherId: teacher.id, judgeName, round: current.trainingRound },
         });
         if (dup) {
           skipped++;
@@ -309,6 +325,7 @@ export async function POST(req: NextRequest) {
         await prisma.finalExamRecord.create({
           data: {
             teacherId: teacher.id,
+            round: current.trainingRound,
             drawGroup: String(r["分组"] || "导入终试组"),
             drawOrder: Number(r["序号"] || 1),
             judgeName,
@@ -332,53 +349,22 @@ export async function POST(req: NextRequest) {
           else skipped++;
           continue;
         }
-        const period = String(
-          r["月份"] || r["统计周期"] || new Date().toISOString().slice(0, 7)
-        ).trim();
-        const teachingComplaints = Math.max(
-          0,
-          Number(r["教学客诉"] ?? r["教学客诉次数"] ?? 0) || 0
-        );
-        const serviceComplaints = Math.max(
-          0,
-          Number(r["服务客诉"] ?? r["服务客诉次数"] ?? 0) || 0
-        );
-        const complaintSummary = String(
-          r["客诉摘要"] || r["客诉具体情况"] || ""
-        ).trim();
-        const uniqueKey = `${teacher.id}_${period}`;
-        await prisma.teachingMetrics.upsert({
-          where: { uniqueKey },
-          update: {
-            s1Students: Number(r["S1学员"] || r["S1"] || 0),
-            s2Students: Number(r["S2学员"] || r["S2"] || 0),
-            l1Students: Number(r["L1学员"] || r["L1"] || 0),
-            attendanceRate: numOrZero(r["出勤率"]),
-            trialConversionRate: Number(r["体验课转化率"] || 0),
-            renewalRate: Number(r["续班率"] || 0),
-            refundRate: Number(r["退班率"] || 0),
-            teachingComplaints,
-            serviceComplaints,
-            complaintSummary,
-            parentFeedback: String(r["家长反馈"] || ""),
-          },
-          create: {
-            uniqueKey,
-            teacherId: teacher.id,
-            period,
-            s1Students: Number(r["S1学员"] || r["S1"] || 0),
-            s2Students: Number(r["S2学员"] || r["S2"] || 0),
-            l1Students: Number(r["L1学员"] || r["L1"] || 0),
-            attendanceRate: numOrZero(r["出勤率"]),
-            trialConversionRate: Number(r["体验课转化率"] || 0),
-            renewalRate: Number(r["续班率"] || 0),
-            refundRate: Number(r["退班率"] || 0),
-            teachingComplaints,
-            serviceComplaints,
-            complaintSummary,
-            parentFeedback: String(r["家长反馈"] || ""),
-          },
+        if (!canAccessTeacher(user,teacher)) {skippedInvalid++;continue;}
+        const parsed=parseReport(r,true);
+        if(!parsed.data){skippedInvalid++;continue;}
+        const {period,data}=parsed;
+        const uniqueKey=teacher.id+"_"+period;
+        const saved=await prisma.$transaction(async tx=>{
+          const review=await tx.probationReview.findUnique({where:{teacherId:teacher.id}});
+          if(protectedMonth(review,period) && !userHasPermission(user,"unlock_locked_records")) return null;
+          const prior=await tx.teachingMetrics.findUnique({where:{uniqueKey}});
+          // 仅有百分比的新表不能悄悄覆盖已核实的原始人数。
+          if(prior && measures.some(m=>prior[m.base]!=null && data[m.base]===null)) return null;
+          return tx.teachingMetrics.upsert({where:{uniqueKey},update:data,create:{teacherId:teacher.id,period,uniqueKey,...data}});
         });
+        if(!saved){skippedInvalid++;continue;}
+        const teachingComplaints=data.teachingComplaints??0,serviceComplaints=data.serviceComplaints??0;
+        const complaintSummary=saved.complaintSummary;
         if (teachingComplaints + serviceComplaints > 0) {
           await notifyBusinessEvent({
             eventType: "teaching_alert",
@@ -410,8 +396,12 @@ export async function POST(req: NextRequest) {
       inserted,
       skipped,
       skippedInvalid,
-      message: `导入完成：新增/更新 ${inserted} 条，跳过重复或未匹配 ${skipped} 条${
-        skippedInvalid > 0 ? `；另有 ${skippedInvalid} 条因缺少必填项或存在重名需补候选人编号被跳过` : ""
+      reviewRows,
+      message: importType === "churn"
+        ? `历史离职新增 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +
+          (reviewRows.length ? "请核对日期、编号或已有同名记录，预览序号 " + reviewRows.slice(0,30).join("、") + (reviewRows.length>30 ? " 等" : "") : "")
+        : `导入完成：新增/更新 ${inserted} 条，跳过重复或未匹配 ${skipped} 条${
+        skippedInvalid > 0 ? `；另有 ${skippedInvalid} 条因资料不完整、重名、数值冲突或评审保护被跳过` : ""
       }`,
     });
   } catch (err) {

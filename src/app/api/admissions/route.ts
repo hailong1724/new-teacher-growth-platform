@@ -1,8 +1,11 @@
+import { examEntry } from "@/lib/exam-entry";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   canAccessTeacher,
   getSessionUser,
+  getScopedProjects,
+  hideOwnHandoffNotes,
   sanitizeTeacherForRole,
   userHasPermission,
 } from "@/lib/auth";
@@ -50,11 +53,14 @@ export async function GET() {
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
     ]);
 
+    const scope = getScopedProjects(user);
+    const ready = new Set(teachers.filter(t => t.stage === "职前培训中" &&
+      t.finalDecisionStatus === "待定" && !t.pendingTransferProject && examEntry(t).eligible).map(t => t.id));
     const visible = teachers
       .filter((t) => canAccessTeacher(user, t))
       .map((t) =>
         sanitizeTeacherForRole(
-          t as unknown as Record<string, unknown>,
+          hideOwnHandoffNotes(user, t) as unknown as Record<string, unknown>,
           user.roles,
           user.permissions
         ) as typeof t
@@ -62,9 +68,11 @@ export async function GET() {
 
     return NextResponse.json({
       trainerQueue: visible.filter(
-        (t) => t.stage === "职前培训中" && !t.pendingTransferProject
+        (t) => ready.has(t.id)
       ),
-      transferConfirmQueue: visible.filter((t) => Boolean(t.pendingTransferProject)),
+      transferConfirmQueue: visible.filter(t =>
+        t.pendingTransferProject && (!scope || scope.includes(t.pendingTransferProject))
+      ),
       directorQueue: visible.filter((t) => t.stage === "待总监审批"),
       hrQueue: visible.filter((t) => t.stage === "待人力核验"),
       principalQueue: visible.filter((t) => t.stage === "待校长终审"),
@@ -123,6 +131,7 @@ export async function POST(req: NextRequest) {
     if (ids.length === 1) {
       const res = await applyAdmissionGateDecision(user, {
         teacherId: ids[0],
+        trainingRound:body.trainingRound, cohortId:body.cohortId,
         gate,
         decision,
         comment,

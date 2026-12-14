@@ -1,3 +1,8 @@
+import { complaintStatus, monthBefore } from "@/lib/quality";
+import { validDeparture } from "@/lib/departure";
+import { examEntry, entryEnrollments } from "@/lib/exam-entry";
+import { cohortComparison } from "@/lib/cohort-comparison";
+import { businessDate, hasStarted, monthlyRetention, retentionAt } from "@/lib/retention";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -9,12 +14,14 @@ import {
 } from "@/lib/auth";
 import {
   CLOSED_OUTCOME_STAGES,
+  calcTenureDays,
+  classifyChurnWindow,
   OFFICIAL_METRIC_ROLES,
   ONBOARDED_STAGES,
   PROJECTS,
-  calcTenureDays,
 } from "@/lib/domain";
 import {
+  meanConversion,
   COHORT_SCOPES,
   computeGpiDeepAnalysis,
   computePivotTable,
@@ -66,9 +73,12 @@ export async function GET(req: NextRequest) {
     ] = await Promise.all([
       prisma.teacherProfile.findMany({
         include: {
-          cohort: true,
+          cohort: { include: { template: { select: { passMode: true } } } },
+          careerEvents: {where:{kind:"入职"},orderBy:{id:"asc"},take:1,
+            select:{project:true,hireMajor:true,hireSchool:true,graduateStatus:true}},
           assessment: true,
           preService: true,
+          enrollments: entryEnrollments,
           finalExams: { orderBy: { createdAt: "desc" }, take: 1 },
           probationReview: true,
           churnRecord: true,
@@ -106,6 +116,7 @@ export async function GET(req: NextRequest) {
         : Promise.resolve([]),
     ]);
 
+    const today = businessDate();
     const shortChurnDays = config?.shortChurnDays ?? 90;
     const pointsThreshold = config?.pointsThreshold ?? 50;
     const onboardedSet = new Set<string>(ONBOARDED_STAGES);
@@ -125,17 +136,6 @@ export async function GET(req: NextRequest) {
       return true;
     };
 
-    const isTrueShortChurnTeacher = (t: (typeof allTeachers)[number]) => {
-      if (t.stage === "短期离职") return true;
-      if (t.stage === "试用期淘汰") {
-        const days =
-          t.churnRecord?.tenureDays ??
-          calcTenureDays(t.onboardDate, t.churnRecord?.leaveDate);
-        return days > 0 ? days <= shortChurnDays : true;
-      }
-      return false;
-    };
-
     const calcRegDaysList = (list: typeof allTeachers): number | null => {
       const days = list
         .filter((t) => t.stage === "独立阶段")
@@ -153,15 +153,12 @@ export async function GET(req: NextRequest) {
 
     // Step A: 在做项目隔离前，先按时间/期次筛选计算全事业线均值基准（orgBenchmarks）
     const orgTimeFiltered = allTeachers.filter(matchesTimeAndCohort);
-    const orgOnboardedPool = orgTimeFiltered.filter((t) => onboardedSet.has(t.stage));
+    const isStarted = (t: (typeof allTeachers)[number]) => hasStarted(t, today);
+    const orgOnboardedPool = orgTimeFiltered.filter(isStarted);
     const orgPassedCount = orgTimeFiltered.filter(
-      (t) => t.stage === "待入职" || onboardedSet.has(t.stage)
+      (t) => t.stage === "待入职" || isStarted(t)
     ).length;
-    const orgRegCount = orgTimeFiltered.filter((t) => t.stage === "独立阶段").length;
-    const orgShortCount = orgOnboardedPool.filter(isTrueShortChurnTeacher).length;
-    const orgConvs = orgTimeFiltered
-      .map((t) => t.teachingMetrics[0]?.trialConversionRate)
-      .filter((v): v is number => typeof v === "number" && v > 0);
+    const orgRegCount = orgOnboardedPool.filter((t) => t.stage === "独立阶段").length;
     const orgBenchmarks = {
       orgTotal: orgTimeFiltered.length,
       orgOnboarded: orgOnboardedPool.length,
@@ -171,12 +168,8 @@ export async function GET(req: NextRequest) {
       orgRegRate: orgOnboardedPool.length
         ? Math.round((orgRegCount / orgOnboardedPool.length) * 100)
         : 0,
-      orgShortChurnRate: orgOnboardedPool.length
-        ? Math.round((orgShortCount / orgOnboardedPool.length) * 100)
-        : 0,
-      orgAvgConversion: orgConvs.length
-        ? Number((orgConvs.reduce((a, b) => a + b, 0) / orgConvs.length).toFixed(1))
-        : 0,
+      orgShortChurnRate: retentionAt(orgOnboardedPool, shortChurnDays, today).lossRate,
+      orgAvgConversion: meanConversion(orgTimeFiltered),
       orgAvgDaysToRegularize: calcRegDaysList(orgTimeFiltered),
     };
 
@@ -193,12 +186,21 @@ export async function GET(req: NextRequest) {
 
     const teachers = orgTimeFiltered.filter((t) => isProjectAllowed(t.project));
 
-    const churns = allChurns.filter((c) => {
+    // 仅通过档案主键匹配期次；无关联的历史离职仍保留在全量历史分析中。
+    const selectedIds = new Set(teachers.map(t => t.id));
+    const scopedChurns = allChurns.filter((c) => {
+      if (cohortIdFilter !== "全部" && (!c.teacherId || !selectedIds.has(c.teacherId))) return false;
       if (!isProjectAllowed(c.project.trim())) return false;
       const refDate = c.onboardDate || c.leaveDate;
       if (startDateFilter && refDate < startDateFilter) return false;
       if (endDateFilter && refDate > endDateFilter) return false;
       return true;
+    });
+
+    const churns = scopedChurns.flatMap(c => {
+      if (!validDeparture(c.onboardDate, c.leaveDate, today)) return [];
+      const tenureDays = calcTenureDays(c.onboardDate, c.leaveDate);
+      return [{...c,tenureDays,churnWindow:classifyChurnWindow(tenureDays)}];
     });
 
     const mentors = allMentors.filter((m) => isProjectAllowed(m.project));
@@ -227,71 +229,61 @@ export async function GET(req: NextRequest) {
     const funnel = [
       { stage: "建档", count: teachers.length },
       {
-        stage: `积分≥${pointsThreshold}`,
-        count: teachers.filter((t) => (t.preService?.totalPoints ?? 0) >= pointsThreshold)
-          .length,
+        stage: "达到终试资格",
+        count: teachers.filter(t => !["待入营","二培待分班"].includes(t.stage) && examEntry(t).eligible).length,
       },
       {
-        stage: "终试通过",
+        stage: "录用通过",
         count: teachers.filter(
-          (t) => t.stage === "待入职" || onboardedSet.has(t.stage)
+          (t) => t.stage === "待入职" || isStarted(t)
         ).length,
       },
       {
         stage: "已入职",
-        count: teachers.filter((t) => onboardedSet.has(t.stage)).length,
+        count: teachers.filter(isStarted).length,
       },
       {
-        stage: "已转正",
-        count: teachers.filter((t) => t.stage === "独立阶段").length,
+        stage: "当前独立阶段",
+        count: teachers.filter((t) => isStarted(t) && t.stage === "独立阶段").length,
       },
       {
-        stage: "优秀新师",
+        stage: "档案标记优秀",
         count: teachers.filter((t) => t.isExcellent).length,
       },
     ];
 
     // 2. 动态多维探索、自动异常发现、GPI 深度归因与已固化指标评估
-    const onboardedPool = teachers.filter((t) => onboardedSet.has(t.stage));
-    const overallTrueShortCount = onboardedPool.filter(isTrueShortChurnTeacher).length;
-    const overallTrueShortRate = onboardedPool.length
-      ? Math.round((overallTrueShortCount / onboardedPool.length) * 100)
-      : 0;
-
-    const pivotResult = computePivotTable(teachers, dim1, dim2, scope, pointsThreshold);
-    const discoveries = discoverSignificantFactors(teachers, scope, pointsThreshold);
-    const rawGpiDeepAnalysis = computeGpiDeepAnalysis(teachers);
-    const gpiDeepAnalysis = showSensitiveGpi
-      ? rawGpiDeepAnalysis
-      : {
-          assessedCount: 0,
-          retainedCount: 0,
-          probationCount: 0,
-          lostCount: 0,
-          core: [],
-          riskItems: [],
-          competencies: [],
-          values: [],
-          topPredictors: [],
-          byRecommendation: [],
-          byRiskLevel: [],
-        };
-    const savedMetrics = evaluateSavedMetrics(teachers, savedRules, pointsThreshold);
+    const onboardedPool = teachers.filter(isStarted);
+    const observation = retentionAt(onboardedPool, shortChurnDays, today);
+    const overallTrueShortRate = observation.lossRate;
+    const validTeachers = teachers.filter(t => !onboardedSet.has(t.stage) || isStarted(t));
+    const analysisPool = showSensitiveGpi ? validTeachers : validTeachers.map(t=>({...t,assessment:null}));
+    const visibleDimension = (key:string) => showSensitiveGpi || !key.startsWith("gpi_");
+    const pivotResult = computePivotTable(analysisPool, visibleDimension(dim1) ? dim1 : "project",
+      visibleDimension(dim2) ? dim2 : "", scope, pointsThreshold);
+    const discoveries = discoverSignificantFactors(analysisPool, scope, pointsThreshold);
+    const gpiDeepAnalysis = computeGpiDeepAnalysis(showSensitiveGpi ? validTeachers : []);
+    const allowedRules = savedRules.filter(r => showSensitiveGpi ||
+      ![r.dimension1,r.dimension2].some(key=>key?.startsWith("gpi_")));
+    const savedMetrics = evaluateSavedMetrics(analysisPool, allowedRules, pointsThreshold);
 
     // 3. 数据沉淀成熟度与缺失字段审计
-    const closedLoopCount = teachers.filter(
-      (t) => closedSet.has(t.stage) || t.stage === "职前淘汰"
+    const closedLoopCount = onboardedPool.filter(
+      (t) => closedSet.has(t.stage)
     ).length;
     const incompleteTeachers = teachers
       .filter((t) => !["职前淘汰", "短期离职", "常规离职", "试用期淘汰"].includes(t.stage))
       .map((t) => {
         const missing: string[] = [];
+        if (onboardedSet.has(t.stage) && !isStarted(t)) missing.push("核对入职日期");
         if (!t.assessment) missing.push("GPI 测评");
-        if (!t.preService?.subjectTestScore) missing.push("功底测成绩");
-        if (t.stage === "项目试用期" && t.teachingMetrics.length === 0) {
-          missing.push("月度带班转化");
+        if (t.preService?.subjectTestScore == null) missing.push("功底测成绩");
+        const period=monthBefore(today.slice(0,7));
+        if (["项目试用期","独立阶段"].includes(t.stage) && !t.churnRecord && t.onboardDate && t.onboardDate.slice(0,7)<=period) {
+          const status=complaintStatus(t.teachingMetrics.find(m=>m.period===period));
+          if (!status.complete) missing.push(period+" "+status.label);
         }
-        if (["待入职", "项目试用期"].includes(t.stage) && !t.mentorName) {
+        if (["待入职", "岗前培训中", "项目试用期"].includes(t.stage) && !t.mentorName) {
           missing.push("带教导师分配");
         }
         return {
@@ -316,16 +308,13 @@ export async function GET(req: NextRequest) {
     const projectNames = Array.from(new Set(teachers.map((t) => t.project)));
     const projectComparison = projectNames.map((proj) => {
       const pTeachers = teachers.filter((t) => t.project === proj);
-      const pOnboarded = pTeachers.filter((t) => onboardedSet.has(t.stage));
+      const pOnboarded = pTeachers.filter(isStarted);
       const passed = pTeachers.filter(
-        (t) => t.stage === "待入职" || onboardedSet.has(t.stage)
+        (t) => t.stage === "待入职" || isStarted(t)
       ).length;
-      const regularized = pTeachers.filter((t) => t.stage === "独立阶段").length;
+      const regularized = pOnboarded.filter((t) => t.stage === "独立阶段").length;
       const pChurns = churns.filter((c) => c.project.trim() === proj.trim());
       const pShort = pChurns.filter((c) => c.tenureDays <= shortChurnDays).length;
-      const convs = pTeachers
-        .map((t) => t.teachingMetrics[0]?.trialConversionRate)
-        .filter((v): v is number => typeof v === "number" && v > 0);
       return {
         project: proj,
         total: pTeachers.length,
@@ -333,9 +322,7 @@ export async function GET(req: NextRequest) {
         regularized,
         regRate: pOnboarded.length ? Math.round((regularized / pOnboarded.length) * 100) : 0,
         shortChurnCount: pShort,
-        avgConversion: convs.length
-          ? Number((convs.reduce((a, b) => a + b, 0) / convs.length).toFixed(1))
-          : 0,
+        avgConversion: meanConversion(pTeachers),
         avgDaysToRegularize: calcRegDaysList(pTeachers),
       };
     });
@@ -346,12 +333,9 @@ export async function GET(req: NextRequest) {
       .map((channel) => {
         const subset = teachers.filter((t) => (t.channel || "未注明") === channel);
         const enrolled = subset.filter((t) => t.stage !== "待入营").length;
-        const onboardedList = subset.filter((t) => onboardedSet.has(t.stage));
-        const regularized = subset.filter((t) => t.stage === "独立阶段").length;
-        const shortChurn = onboardedList.filter(isTrueShortChurnTeacher).length;
-        const convs = subset
-          .map((t) => t.teachingMetrics[0]?.trialConversionRate)
-          .filter((v): v is number => typeof v === "number" && v > 0);
+        const onboardedList = subset.filter(isStarted);
+        const regularized = onboardedList.filter((t) => t.stage === "独立阶段").length;
+        const shortChurn = retentionAt(onboardedList, shortChurnDays, today).left;
         return {
           channel,
           total: subset.length,
@@ -362,9 +346,7 @@ export async function GET(req: NextRequest) {
           effectiveRegRate: subset.length
             ? Math.round((regularized / subset.length) * 100)
             : 0,
-          avgConversion: convs.length
-            ? Number((convs.reduce((a, b) => a + b, 0) / convs.length).toFixed(1))
-            : 0,
+          avgConversion: meanConversion(subset),
         };
       })
       .sort((a, b) => b.total - a.total);
@@ -372,7 +354,9 @@ export async function GET(req: NextRequest) {
     // 近期教学/服务客诉重点追踪（近 3 个周期）与 28+ 校区维度概览
     const complaintHighlights = teachers
       .map((t) => {
-        const recent = (t.teachingMetrics || []).slice(0, 3);
+        const months=[0,1,2].map(i=>monthBefore(today.slice(0,7),i))
+          .filter(m=>t.onboardDate && m>=t.onboardDate.slice(0,7));
+        const recent=t.teachingMetrics.filter(m=>months.includes(m.period));
         const recent3mTeaching = recent.reduce((s, m) => s + (m.teachingComplaints || 0), 0);
         const recent3mService = recent.reduce((s, m) => s + (m.serviceComplaints || 0), 0);
         const recent3mTotal = recent3mTeaching + recent3mService;
@@ -387,8 +371,9 @@ export async function GET(req: NextRequest) {
           targetCampus: t.targetCampus || "未设校区",
           stage: t.stage,
           period: latestWithComplaint?.period || "",
-          teachingComplaints: recent3mTeaching,
-          serviceComplaints: recent3mService,
+          teachingComplaints: recent.some(m=>m.teachingComplaints!=null) ? recent3mTeaching : null,
+          serviceComplaints: recent.some(m=>m.serviceComplaints!=null) ? recent3mService : null,
+          incomplete:months.length-recent.filter(m=>complaintStatus(m).complete).length,
           recent3mTotal,
           complaintSummary: latestWithComplaint?.complaintSummary || "",
         };
@@ -400,16 +385,17 @@ export async function GET(req: NextRequest) {
     const campusSummary = campusNames
       .map((campus) => {
         const subset = teachers.filter((t) => (t.targetCampus || "未设校区") === campus);
-        const cOnboarded = subset.filter((t) => onboardedSet.has(t.stage));
-        const cReg = subset.filter((t) => t.stage === "独立阶段").length;
-        const cShort = cOnboarded.filter(isTrueShortChurnTeacher).length;
+        const cOnboarded = subset.filter(isStarted);
+        const cReg = cOnboarded.filter((t) => t.stage === "独立阶段").length;
+        const campusWindow = retentionAt(cOnboarded, shortChurnDays, today);
         return {
           campus,
           total: subset.length,
           onboarded: cOnboarded.length,
           regularized: cReg,
-          shortChurn: cShort,
-          shortChurnRate: cOnboarded.length ? Math.round((cShort / cOnboarded.length) * 100) : 0,
+          shortChurn: campusWindow.left,
+          sample: campusWindow.sample,
+          shortChurnRate: campusWindow.lossRate,
         };
       })
       .sort((a, b) => b.total - a.total);
@@ -428,7 +414,7 @@ export async function GET(req: NextRequest) {
     const interventionClosure = {
       alertTotal,
       alertResolved,
-      alertClosureRate: alertTotal ? Math.round((alertResolved / alertTotal) * 100) : 100,
+      alertClosureRate: alertTotal ? Math.round((alertResolved / alertTotal) * 100) : null,
       ticketTotal,
       ticketHandled,
       ticketResolved,
@@ -436,7 +422,7 @@ export async function GET(req: NextRequest) {
         ticketTotal !== null
           ? ticketTotal > 0
             ? Math.round(((ticketResolved || 0) / ticketTotal) * 100)
-            : 100
+            : null
           : null,
     };
 
@@ -510,7 +496,7 @@ export async function GET(req: NextRequest) {
     ).length;
 
     const mentorSummary = mentors.map((m) => {
-      const active = m.teachers.filter((t) => ["待入职", "项目试用期"].includes(t.stage)).length;
+      const active = m.teachers.filter((t) => ["待入职", "岗前培训中", "项目试用期"].includes(t.stage)).length;
       const reg = m.teachers.filter((t) => t.stage === "独立阶段").length;
       return {
         name: m.name,
@@ -523,26 +509,11 @@ export async function GET(req: NextRequest) {
 
     const dynamicInsights: string[] = [];
     dynamicInsights.push(
-      `【入职留存情况】当前筛选范围共 ${onboardedPool.length} 位已入职新师，其中 ${shortChurnDays} 天内短期离职 ${overallTrueShortCount} 人，短期离职率为 ${overallTrueShortRate}%${
-        avgDaysToRegularize !== null ? `；已转正平均上岗周期 ${avgDaysToRegularize} 天` : ""
-      }。`
+      `【入职留存】已入职 ${onboardedPool.length} 人，${observation.pending} 人观察中，${observation.unknown} 人离职日期待核实。` +
+      (observation.sample ? `已满 ${shortChurnDays} 天观察期的 ${observation.sample} 人中，${observation.left} 人在期内离开，短离率 ${overallTrueShortRate}%。` : "暂无可统计的短离率。") +
+      (avgDaysToRegularize !== null ? `当前独立阶段人员平均转正周期 ${avgDaysToRegularize} 天。` : "")
     );
-    if (discoveries.riskSignals.length > 0) {
-      const topRisk = discoveries.riskSignals[0];
-      dynamicInsights.push(
-        `【重点风险提醒】在「${pivotResult.scopeLabel}」中，「${topRisk.label}」的新师流失偏高：共 ${topRisk.total} 人里流失 ${topRisk.negativeCount} 人（${topRisk.rate}%，是平均水平 ${topRisk.baselineRate}% 的 ${topRisk.lift} 倍）。`
-      );
-    }
-    if (showSensitiveGpi && gpiDeepAnalysis.topPredictors.length > 0) {
-      const topGpi = gpiDeepAnalysis.topPredictors[0];
-      const gapDesc =
-        topGpi.category === "risk"
-          ? `离职/淘汰均分 ${topGpi.lostAvg} vs 转正/优秀均分 ${topGpi.retainedAvg}`
-          : `转正/优秀均分 ${topGpi.retainedAvg} vs 离职/淘汰均分 ${topGpi.lostAvg}`;
-      dynamicInsights.push(
-        `【GPI 报告对比】已统计 ${gpiDeepAnalysis.assessedCount} 份新师 GPI 报告，留下来的人和离开的人差距最大的一项是「${topGpi.dimension}」（${gapDesc}，相差 ${topGpi.absDiff} 分）。`
-      );
-    }
+    // 多维扫描结果只在探索区展示，未经复核不写入经营结论。
     if (churns.length > 0) {
       const topWin = [...windowCounts].sort((a, b) => b.count - a.count)[0];
       dynamicInsights.push(
@@ -553,7 +524,7 @@ export async function GET(req: NextRequest) {
     }
     if (closedLoopCount < 100) {
       dynamicInsights.push(
-        `【数据积累提示】目前走完全流程的新师有 ${closedLoopCount} 人（积累满 100 人后规律会更稳）；看到值得长期观察的特征，可以点「固定追踪」留到看板里。`
+        `【数据积累提示】已入职且有转正或离职结果的档案共 ${closedLoopCount} 份，分组差异仅供探索；看到值得长期观察的特征，可以点「固定追踪」留到看板里。`
       );
     }
 
@@ -567,11 +538,20 @@ export async function GET(req: NextRequest) {
         );
 
     return NextResponse.json({
+      comparison: cohortComparison(onboardedPool,today,projectFilter),
+      retentionByMonth: monthlyRetention(onboardedPool, today),
       summary: {
+        asOf: today,
+        shortChurnSample: observation.sample,
+        shortChurnPending: observation.pending,
+        shortChurnUnknown: observation.unknown,
+        shortChurnObserved: observation.left,
         totalTeachers: teachers.length,
         onboardedCount: onboardedPool.length,
         overallTrueShortRate,
         totalChurnRecords: churns.length,
+        unlinkedChurnRecords: churns.filter(c => !c.teacherId).length,
+        invalidChurnRecords: scopedChurns.length - churns.length,
         shortChurnTotal,
         shortShareWithinChurn: churns.length
           ? Math.round((shortChurnTotal / churns.length) * 100)
@@ -597,7 +577,7 @@ export async function GET(req: NextRequest) {
       interventionClosure,
       canManageOfficialMetrics: userHasRole(user, ...OFFICIAL_METRIC_ROLES),
       dataMaturity,
-      dimensionCatalog: getDimensionCatalog(),
+      dimensionCatalog: getDimensionCatalog().filter(d=>visibleDimension(d.key)),
       cohortScopes: Object.values(COHORT_SCOPES).map(({ key, label, shortLabel, description }) => ({
         key,
         label,
@@ -606,6 +586,7 @@ export async function GET(req: NextRequest) {
       })),
       pivotResult,
       discoveries,
+      showSensitiveGpi,
       gpiDeepAnalysis,
       savedMetrics,
       funnel,

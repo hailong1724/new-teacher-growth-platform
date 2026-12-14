@@ -1,8 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { hashPassword } from "@/lib/security";
-
-export const DEFAULT_NEW_TEACHER_PASSWORD = "NewTeacher@2026";
+import { pendingActivation } from "@/lib/activation";
 
 /**
  * 新师入营时自动检查并开通安全账密（若已存在关联账号则确保启用）。
@@ -13,13 +11,13 @@ export async function ensureNewTeacherAccount(teacher: {
   name: string;
   project: string;
   email?: string;
-}): Promise<{ created: boolean; username: string; initialPassword?: string }> {
-  const existing = await prisma.user.findUnique({
+}, db: Prisma.TransactionClient = prisma): Promise<{ created: boolean; username: string }> {
+  const existing = await db.user.findUnique({
     where: { teacherProfileId: teacher.id },
   });
   if (existing) {
     if (!existing.isActive) {
-      await prisma.user.update({
+      await db.user.update({
         where: { id: existing.id },
         data: { isActive: true },
       });
@@ -33,15 +31,15 @@ export async function ensureNewTeacherAccount(teacher: {
   );
   let candidateUsername = baseUsername;
   for (let i = 1; i <= 20; i++) {
-    const dup = await prisma.user.findUnique({ where: { username: candidateUsername } });
+    const dup = await db.user.findUnique({ where: { username: candidateUsername } });
     if (!dup) break;
     candidateUsername = `${baseUsername}_${i}`;
   }
 
-  await prisma.user.create({
+  await db.user.create({
     data: {
       username: candidateUsername,
-      password: hashPassword(DEFAULT_NEW_TEACHER_PASSWORD),
+      password: pendingActivation,
       name: teacher.name,
       role: "new_teacher",
       rolesJson: JSON.stringify(["new_teacher"]),
@@ -58,7 +56,6 @@ export async function ensureNewTeacherAccount(teacher: {
   return {
     created: true,
     username: candidateUsername,
-    initialPassword: DEFAULT_NEW_TEACHER_PASSWORD,
   };
 }
 
@@ -75,6 +72,6 @@ export async function deactivateTeacherAccount(
   if (!linked || !linked.isActive) return;
   await db.user.update({
     where: { id: linked.id },
-    data: { isActive: false },
+    data: { isActive: false, ...(linked.password.startsWith("activation:") && {password:pendingActivation}) },
   });
 }

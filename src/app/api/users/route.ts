@@ -7,6 +7,7 @@ import {
   normalizeRoles,
   parseStringListJson,
 } from "@/lib/domain";
+import { issueActivation, pendingActivation } from "@/lib/activation";
 import { hashPassword } from "@/lib/security";
 
 function formatUserRow(u: {
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
     if (!username || !name || roles.length === 0) {
       return NextResponse.json({ error: "账号、姓名和至少一个角色不能为空" }, { status: 400 });
     }
-    if (password.length < 6) {
+    if (!roles.includes("new_teacher") && password.length < 6) {
       return NextResponse.json({ error: "初始密码长度至少 6 位" }, { status: 400 });
     }
 
@@ -164,7 +165,7 @@ export async function POST(req: NextRequest) {
     const created = await prisma.user.create({
       data: {
         username,
-        password: hashPassword(password),
+        password: roles.includes("new_teacher") ? pendingActivation : hashPassword(password),
         name,
         role: roles[0],
         rolesJson: JSON.stringify(roles),
@@ -201,6 +202,27 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "缺少账号 ID" }, { status: 400 });
     }
 
+    const target=await prisma.user.findUnique({where:{id}});
+    if (!target) return NextResponse.json({error:"账号不存在"},{status:404});
+    const teacher=normalizeRoles(target.rolesJson,target.role).includes("new_teacher");
+    if (body.action==="issue_activation") {
+      if (!teacher || !target.isActive)
+        return NextResponse.json({error:"仅可为已启用的新师账号签发激活码"},{status:400});
+      const {code,stored,expiresAt}=issueActivation(id);
+      const issued=await prisma.$transaction(async tx=>{
+        const result=await tx.user.updateMany({
+          where:{id,isActive:true,password:target.password,role:target.role,rolesJson:target.rolesJson},
+          data:{password:stored},
+        });
+        if (!result.count) return false;
+        await tx.configAuditLog.create({data:{
+          operatorName:user.name,operatorRole:user.role,summary:"签发新师个人激活码，账号 ID "+id,
+        }});
+        return true;
+      });
+      if (!issued) return NextResponse.json({error:"账号已变化，请刷新后重试"},{status:409});
+      return NextResponse.json({code,expiresAt},{headers:{"Cache-Control":"no-store"}});
+    }
     const data: Record<string, unknown> = {};
     if (body.name !== undefined && String(body.name).trim()) {
       data.name = String(body.name).trim();
@@ -266,7 +288,14 @@ export async function PATCH(req: NextRequest) {
         : null;
     }
 
+    const willBeTeacher=normalizeRoles(String(data.rolesJson??target.rolesJson),String(data.role??target.role)).includes("new_teacher");
+    if ((!teacher && willBeTeacher) || (target.password.startsWith("activation:") &&
+        (data.isActive===false || data.rolesJson!==undefined && data.rolesJson!==target.rolesJson ||
+         data.teacherProfileId!==undefined && data.teacherProfileId!==target.teacherProfileId)))
+      data.password=pendingActivation;
     if (body.password !== undefined && String(body.password) !== "") {
+      if (teacher || willBeTeacher)
+        return NextResponse.json({error:"请为新师签发个人激活码"},{status:400});
       if (String(body.password).length < 6) {
         return NextResponse.json({ error: "新密码长度至少 6 位" }, { status: 400 });
       }
@@ -274,7 +303,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const updated = await prisma.user.update({
-      where: { id },
+      where: { id, password:target.password, rolesJson:target.rolesJson },
       data,
       select: USER_SELECT,
     });

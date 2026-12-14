@@ -1,0 +1,155 @@
+import { complaintStatus, monthBefore } from "@/lib/quality";
+import { validDeparture } from "@/lib/departure";
+import type { CareerSnapshot } from "./career";
+import type { CourseSnapshot } from "./development";
+import type { PracticeQueue } from "./practice";
+import type { GrowthSummary } from "./growth";
+import { CHURN_STAGES, calcTenureDays, getMentorOverdueThresholdDays, type RoleKey } from "./domain";
+import { hasStarted, isCalendarDate, retentionAt, retentionDays } from "./retention";
+
+export interface DashboardTeacher {
+  id: string;
+  name: string;
+  project: string;
+  stage: string;
+  onboardDate: string | null;
+  mentorId: string | null;
+  mentorName: string;
+  growthSummary?: GrowthSummary;
+  practiceQueue?: PracticeQueue;
+  classRole?: string;
+  development?: CourseSnapshot[];
+  career?: CareerSnapshot;
+  pendingTransferProject?: string | null;
+  probationReview: { status: string; approvedAt?: string | null; reviewedAt?: string | null } | null;
+  mentorshipLogs: Array<{
+    logType: string; logDate: string; isAlert: boolean; alertStatus: string;
+    assistType?: string; autoAlertReason?: string; improvements?: string;
+  }>;
+  teachingMetrics: Array<{ trialConversionRate: number|null; teachingComplaints: number|null; serviceComplaints: number|null; period: string }>;
+  churnRecord: { leaveDate: string } | null;
+}
+
+export function outcome(rows: DashboardTeacher[], today: string) {
+  const started = rows.filter(t => hasStarted(t, today));
+  const regular = started.filter(t => t.stage === "独立阶段");
+  const durations = regular.flatMap(t => {
+    const end = (t.probationReview?.approvedAt || t.probationReview?.reviewedAt)?.slice(0, 10);
+    return isCalendarDate(end) && end <= today && t.onboardDate && end > t.onboardDate
+      ? [calcTenureDays(t.onboardDate, end) - 1] : [];
+  });
+  const reportMonth = monthBefore(today.slice(0,7));
+  const expected = started.filter(t => t.onboardDate!.slice(0,7)<=reportMonth && !t.churnRecord &&
+    ["项目试用期","独立阶段"].includes(t.stage));
+  const reportFor = (t:DashboardTeacher) => t.teachingMetrics.find(m => m.period===reportMonth);
+  const complaints = expected.filter(t => complaintStatus(reportFor(t)).positive);
+  const gaps = expected.filter(t => !complaintStatus(reportFor(t)).complete);
+  return {
+    started, regular, complaints, reportMonth, reportFor, expected, gaps, reports: expected.length-gaps.length,
+    days: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
+    dated: durations.length,
+    windows: retentionDays.map(n => retentionAt(started, n, today)),
+  };
+}
+
+export function previousMonth(month: string) {
+  if (!month) return "";
+  const date = new Date(month + "-01T00:00:00Z");
+  date.setUTCMonth(date.getUTCMonth() - 1);
+  return date.toISOString().slice(0, 7);
+}
+
+export function supervisionDelay(date: string | undefined, weeks: number, early: number, late: number, today: string) {
+  if (!isCalendarDate(date)) return true;
+  const days = calcTenureDays(date, today) - 1;
+  return days > getMentorOverdueThresholdDays(weeks, early, late);
+}
+
+type QueueOptions = {
+  projects: string[];
+  role: RoleKey;
+  approve: boolean;
+  manageMentors: boolean;
+  managePractice?: boolean;
+  today: string;
+  early: number;
+  late: number;
+};
+
+export const queueLabels = {
+  all: "全部在途", departed: "离职遗留", mine: "待我处理", assist: "需协助", approval: "转正审批",
+  transfer: "跨项目接收", unassigned: "未配导师", overdue: "带教待跟进",
+  opportunity: "待安排试教", visit: "上岗待回访", support: "支持跟进", recheck: "到期复查",
+  handoff: "待交接", verify: "待验证", due: "到期目标", waiting: "待他人处理",
+};
+export type QueueKey = keyof typeof queueLabels;
+
+export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) {
+  const { projects, role, approve, manageMentors, today, early, late } = options;
+  return teachers.flatMap(t => {
+    const departed = !!t.churnRecord || CHURN_STAGES.some(stage => t.stage === stage);
+    const incoming = !departed && !!t.pendingTransferProject && projects.includes(t.pendingTransferProject);
+    const local = projects.includes(t.project);
+    const probation = t.stage === "项目试用期";
+    const active = probation || t.stage === "岗前培训中" || t.stage === "待入职";
+    const logs = t.mentorshipLogs.filter(l => l.logType !== "新师自打卡");
+    const alert = logs.find(l => l.isAlert && l.alertStatus === "待处理");
+    if (departed && (!local || !alert)) return [];
+    const status = departed ? undefined : t.probationReview?.status;
+    const approval = status === "待主管审批" || status === "待复核";
+    const plan = local && (active || t.stage === "独立阶段") ? t.growthSummary : undefined;
+    const practice = local && (active || t.stage === "独立阶段") ? t.practiceQueue ?? [] : [];
+    if (!incoming && (!local || (!active && !alert && !approval && !plan?.open && !practice.length))) return [];
+
+    const end = t.churnRecord?.leaveDate;
+    const tenure = departed
+      ? validDeparture(t.onboardDate,end,today) ? calcTenureDays(t.onboardDate,end) : null
+      : hasStarted(t,today) ? calcTenureDays(t.onboardDate,today) : null;
+    const date = logs[0]?.logDate;
+    const actions: Array<{ key: QueueKey; label: string; href: string; mine: boolean }> = [];
+    const link = (tab: string) => `/teachers/${t.id}?tab=${tab}`;
+    if (incoming) actions.push({ key: "transfer", label: approve ? "确认接收" : "接收待确认",
+      href: `/admissions?queue=transfer&candidate=${t.id}`, mine: approve });
+    if (local && approval) {
+      const mine = approve && (status === "待主管审批" || role === "project_manager");
+      actions.push({ key: "approval", label: !mine ? (status === "待复核" ? "待经理复核" : "待主管审批")
+        : status === "待复核" ? "复核转正" : "审批转正", href: link("probation"), mine });
+    }
+    if (local && alert) actions.push({ key: "assist", label: approve || manageMentors ? "处理协助" : "查看协助",
+      href: link("mentor"), mine: approve || manageMentors });
+    if (local && active && !t.mentorId) actions.push({ key: "unassigned",
+      label: manageMentors ? "分配导师" : "待分配导师", href: manageMentors ? "/mentors" : link("mentor"), mine: manageMentors });
+    if (local && probation && t.mentorId && supervisionDelay(date, Math.ceil((tenure ?? 1) / 7), early, late, today)) {
+      actions.push({ key: "overdue", label: date ? "待导师跟进" : "待首次带教", href: link("mentor"), mine: false });
+    }
+    const handoff = plan && t.mentorId && !plan.received && (active || plan.open > 0);
+    if (plan && (handoff || plan.pending || plan.due)) {
+      actions.push({ key: plan.pending ? "verify" : plan.due ? "due" : "handoff",
+        label: plan.pending ? `待验证 ${plan.pending} 项` : plan.due ? `到期 ${plan.due} 项` : "待导师交接",
+        href: link("mentor"), mine: false });
+    }
+    const next = practice.find(item => item.owner === "项目") ?? practice[0];
+    if (next) {
+      const mine = next.owner === "项目" && !!options.managePractice;
+      actions.push({ key: "support", label: mine ? next.dueDate ? "处理复查" : "安排支持" : "查看支持",
+        href: link("mentor") + "#practice", mine });
+    }
+    if (departed) {
+      return [{ teacher:t, practice:[], project:t.project, tenure, date, actions:actions.filter(a=>a.key==="assist"),
+        keys:new Set<QueueKey>(["departed"]), note:alert?.assistType || alert?.autoAlertReason || alert?.improvements,
+        priority:2 }];
+    }
+    const keys = new Set<QueueKey>(["all", ...actions.map(a => a.key)]);
+    if (practice.some(p => p.waiting)) keys.add("opportunity");
+    if (practice.some(p => p.visit)) keys.add("visit");
+    if (practice.some(p => p.due)) keys.add("recheck");
+    if (practice.some(p => p.owner === "导师")) keys.add("waiting");
+    if (handoff) keys.add("handoff");
+    if (plan?.due) keys.add("due");
+    if (actions.some(a => a.mine)) keys.add("mine");
+    if (actions.some(a => !a.mine)) keys.add("waiting");
+    return [{ teacher: t, practice, project: incoming ? t.pendingTransferProject! : t.project, tenure, date, actions, keys,
+      note: incoming ? `${t.project} 转入` : alert?.assistType || alert?.autoAlertReason || alert?.improvements || logs[0]?.improvements,
+      priority: keys.has("mine") ? 0 : keys.has("waiting") ? 1 : 2 }];
+  }).sort((a, b) => a.priority - b.priority || (a.date || "").localeCompare(b.date || ""));
+}

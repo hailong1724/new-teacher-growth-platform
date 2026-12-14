@@ -1,4 +1,5 @@
 "use client";
+import {majorTypes,schoolTypes} from "@/lib/hire-background";
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -83,11 +84,11 @@ const INITIAL_FORM = {
   residenceArea: "",
   targetCampus: "",
   university: "",
-  schoolTag: "指定语言类",
+  schoolTag: "",
   education: "本科",
   major: "",
-  majorCategory: "语言专业",
-  graduationYear: String(new Date().getFullYear()),
+  majorCategory: "",
+  graduationYear: "",
   certStatus: "已持证",
   channel: "BOSS直聘",
   expectedSalary: "8K-10K",
@@ -270,7 +271,7 @@ export default function TeachersRosterPage() {
     setParseTip("");
     if (data.autoAccount?.created) {
       setCreatedBanner(
-        `已为 ${form.name} 建档并自动开通新师账号：${data.autoAccount.username}（初始密码：${data.autoAccount.initialPassword}）`
+        `已为 ${form.name} 建档并自动开通新师账号：${data.autoAccount.username}。本地设密请联系账号管理员领取个人激活码。`
       );
     } else {
       setCreatedBanner(`已新建候选人档案：${form.name}（${form.stage}）`);
@@ -422,7 +423,7 @@ export default function TeachersRosterPage() {
                       )}
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear}届
+                      {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear ? t.graduationYear+"届" : "毕业年待补录"}
                     </div>
                   </td>
 
@@ -645,11 +646,8 @@ export default function TeachersRosterPage() {
                 onChange={(e) => setForm({ ...form, schoolTag: e.target.value })}
                 className="input-refined w-full px-3 py-2"
               >
-                <option value="指定语言类">指定语言类</option>
-                <option value="指定师范类">指定师范类</option>
-                <option value="211">211</option>
-                <option value="双一流">双一流</option>
-                <option value="普通本科">普通本科</option>
+                <option value="">待补录</option>
+                {schoolTypes.map(x=><option key={x}>{x}</option>)}
               </select>
             </div>
             <div>
@@ -661,9 +659,18 @@ export default function TeachersRosterPage() {
               />
             </div>
             <div>
+              <label className="block font-semibold text-slate-600 mb-1">专业类别</label>
+              <select aria-label="专业类别" className="input-refined w-full px-3 py-2" value={form.majorCategory}
+                onChange={e=>setForm({...form,majorCategory:e.target.value})}>
+                <option value="">待补录</option>
+                {majorTypes.map(x=><option key={x}>{x}</option>)}
+              </select>
+            </div>
+            <div>
               <label className="block font-semibold text-slate-600 mb-1">毕业年份</label>
               <input
                 type="number"
+                min={1900} max={2099} placeholder="待补录"
                 value={form.graduationYear}
                 onChange={(e) => setForm({ ...form, graduationYear: e.target.value })}
                 className="input-refined w-full px-3 py-2"

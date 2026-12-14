@@ -1,3 +1,12 @@
+// 最新一条月报的转化率按人平均。已记录的零值参与平均，无月报不参与。
+export function meanConversion(rows: { teachingMetrics?: { trialConversionRate: number | null }[] }[]) {
+  const values = rows.map(t => t.teachingMetrics?.[0]?.trialConversionRate)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  return values.length
+    ? Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(1))
+    : null;
+}
+
 export interface TeacherAnalyticsInput {
   id: string;
   name: string;
@@ -7,6 +16,7 @@ export interface TeacherAnalyticsInput {
   education: string;
   majorCategory: string;
   isUngraduated: boolean;
+  graduationYear?: number;
   certStatus: string;
   channel: string;
   isLocal: boolean;
@@ -32,7 +42,7 @@ export interface TeacherAnalyticsInput {
     grade: string;
   }>;
   teachingMetrics: Array<{
-    trialConversionRate: number;
+    trialConversionRate: number | null;
   }>;
 }
 
@@ -60,7 +70,7 @@ export const COHORT_SCOPES: Record<CohortScopeKey, CohortScopeMeta> = {
     key: "closed_only",
     label: "只看已有结果的新师（不含试用期）",
     shortLabel: "只看已有结果",
-    description: "只算已转正和已离职/淘汰的新师，不算还在试用期的人，转正率更准确",
+    description: "仅比较当前独立阶段和入职后离职或淘汰的档案，排除在培人员",
     stages: ["独立阶段", "短期离职", "常规离职", "试用期淘汰"],
     isNegativeOutcome: (stage) => ["短期离职", "常规离职", "试用期淘汰"].includes(stage),
   },
@@ -102,7 +112,8 @@ export function safeParseScoreMap(jsonStr?: string | null): Record<string, numbe
   }
 }
 
-const MISSING_BUCKET_VALUES = new Set(["未录入", "暂无数据", "未分配", "未参评", "未填"]);
+export const MIN_GROUP_SIZE = 5;
+const MISSING_BUCKET_VALUES = new Set(["", "待补录", "未知", "未录入", "暂无数据", "未分配", "未参评", "未填"]);
 
 function getTopValueLabel(jsonStr?: string | null): string {
   const map = safeParseScoreMap(jsonStr);
@@ -140,7 +151,7 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
     label: "毕业状态",
     group: "background",
     groupLabel: "基础背景与招聘",
-    extract: (t) => (t.isUngraduated ? "在校未毕业" : "已毕业"),
+    extract: (t) => (!t.graduationYear ? "未填" : t.isUngraduated ? "在校未毕业" : "已毕业"),
   },
   {
     key: "cert_status",
@@ -398,7 +409,7 @@ export interface PivotRow {
   negativeCount: number;
   negativeRate: number;
   regRate: number;
-  avgConversion: number;
+  avgConversion: number | null;
   lift: number;
   lowSample: boolean;
 }
@@ -466,12 +477,7 @@ export function computePivotTable(
       const negativeCount = items.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
       const negativeRate = total ? Math.round((negativeCount / total) * 100) : 0;
       const regRate = total ? Math.round((regularized / total) * 100) : 0;
-      const convs = items
-        .map((t) => t.teachingMetrics[0]?.trialConversionRate)
-        .filter((v): v is number => typeof v === "number" && v > 0);
-      const avgConversion = convs.length
-        ? Number((convs.reduce((a, b) => a + b, 0) / convs.length).toFixed(1))
-        : 0;
+      const avgConversion = meanConversion(items);
       const lift =
         baseNegRate > 0
           ? Number((negativeRate / baseNegRate).toFixed(2))
@@ -494,7 +500,7 @@ export function computePivotTable(
         regRate,
         avgConversion,
         lift,
-        lowSample: total < 5,
+        lowSample: total < MIN_GROUP_SIZE,
       };
     })
     .sort((a, b) => b.negativeRate - a.negativeRate || b.total - a.total);
@@ -533,8 +539,9 @@ export interface DiscoveredSignal {
   regularized: number;
   rate: number;
   baselineRate: number;
-  lift: number;
-  lowSample: boolean;
+  otherTotal: number;
+  otherCount: number;
+  gap: number;
 }
 
 const KEY_PAIR_SCANS: Array<[string, string]> = [
@@ -563,82 +570,44 @@ export function discoverSignificantFactors(
   const baseNegRate = pool.length ? Math.round((baseNegCount / pool.length) * 100) : 0;
   const baseRegRate = pool.length ? Math.round((baseRegCount / pool.length) * 100) : 0;
 
-  const candidates: Array<
-    DiscoveredSignal & { negativeRate: number; regRate: number; regLift: number }
-  > = [];
-  const seen = new Set<string>();
-
-  const scanBucketList = (dim1Key: string, dim2Key: string) => {
-    const res = computePivotTable(teachers, dim1Key, dim2Key, scopeMeta.key, pointsThreshold);
-    const dim1Def = resolveDimension(dim1Key);
-    const dim2Def = dim2Key ? resolveDimension(dim2Key) : null;
-    for (const row of res.rows) {
-      if (MISSING_BUCKET_VALUES.has(row.key1)) continue;
-      if (dim2Def && MISSING_BUCKET_VALUES.has(row.key2)) continue;
-      if (row.total === 0) continue;
-
-      const sigId = `${dim1Key}::${row.key1}__${dim2Key}::${row.key2}`;
-      if (seen.has(sigId)) continue;
-      seen.add(sigId);
-
-      const categoryLabel = dim2Def
-        ? `${dim1Def.label} × ${dim2Def.label}`
-        : `${dim1Def.groupLabel} · ${dim1Def.label}`;
-      const regLift =
-        baseRegRate > 0 ? Number((row.regRate / baseRegRate).toFixed(2)) : row.regRate > 0 ? 2 : 0;
-
-      candidates.push({
-        id: sigId,
-        label: dim2Def ? `${dim1Def.label}:${row.key1} × ${dim2Def.label}:${row.key2}` : `${dim1Def.label}：${row.key1}`,
-        categoryLabel,
-        dimension1: dim1Key,
-        dimension2: dim2Key,
-        targetValue1: row.key1,
-        targetValue2: row.key2,
-        total: row.total,
-        negativeCount: row.negativeCount,
-        regularized: row.regularized,
-        rate: row.negativeRate,
-        baselineRate: baseNegRate,
-        lift: row.lift,
-        lowSample: row.lowSample,
-        negativeRate: row.negativeRate,
-        regRate: row.regRate,
-        regLift,
-      });
+  // 同一维度内剔除缺失值，以其余可比较人员为对照。这里只描述现状。
+  const riskSignals: DiscoveredSignal[] = [];
+  const strengthSignals: DiscoveredSignal[] = [];
+  const percent = (n:number, d:number) => Number((100*n/d).toFixed(1));
+  function scan(dim1:string, dim2="") {
+    const result = computePivotTable(teachers,dim1,dim2,scopeMeta.key,pointsThreshold);
+    const rows = result.rows.filter(r => !MISSING_BUCKET_VALUES.has(r.key1.trim()) &&
+      (!dim2 || !MISSING_BUCKET_VALUES.has(r.key2.trim())));
+    const sum = (key:"total"|"negativeCount"|"regularized") => rows.reduce((n,r)=>n+r[key],0);
+    const total = sum("total"), negative = sum("negativeCount"), independent = sum("regularized");
+    const first = resolveDimension(dim1);
+    const categoryLabel = dim2 ? first.label+" × "+resolveDimension(dim2).label : first.label;
+    for (const row of rows) {
+      const otherTotal = total-row.total;
+      if (row.lowSample || otherTotal < MIN_GROUP_SIZE) continue;
+      const append = (list:DiscoveredSignal[], count:number, otherCount:number) => {
+        const rate = percent(count,row.total), baselineRate = percent(otherCount,otherTotal);
+        if (rate <= baselineRate) return;
+        list.push({
+          id:JSON.stringify([dim1,dim2,row.key1,row.key2]), label:row.label, categoryLabel,
+          dimension1:dim1, dimension2:dim2, targetValue1:row.key1, targetValue2:row.key2,
+          total:row.total, negativeCount:row.negativeCount, regularized:row.regularized,
+          rate, otherTotal, otherCount, baselineRate, gap:Number((rate-baselineRate).toFixed(1)),
+        });
+      };
+      append(riskSignals,row.negativeCount,negative-row.negativeCount);
+      append(strengthSignals,row.regularized,independent-row.regularized);
     }
-  };
-
-  for (const dim of ANALYTICS_DIMENSIONS) {
-    scanBucketList(dim.key, "");
   }
-  for (const [d1, d2] of KEY_PAIR_SCANS) {
-    scanBucketList(d1, d2);
-  }
-
-  const riskSignals = candidates
-    .filter((c) => c.negativeCount > 0 && c.negativeRate > baseNegRate)
-    .sort((a, b) => b.lift - a.lift || b.negativeCount - a.negativeCount || b.total - a.total)
-    .slice(0, 6)
-    .map(({ negativeRate: _nr, regRate: _rr, regLift: _rl, ...rest }) => rest);
-
-  const strengthSignals = candidates
-    .filter((c) => c.regularized > 0 && c.regRate >= baseRegRate)
-    .sort((a, b) => b.regRate - a.regRate || b.regularized - a.regularized || b.total - a.total)
-    .slice(0, 6)
-    .map(({ negativeRate: _nr, regRate, regLift, ...rest }) => ({
-      ...rest,
-      rate: regRate,
-      baselineRate: baseRegRate,
-      lift: regLift,
-    }));
-
+  for (const dim of ANALYTICS_DIMENSIONS) scan(dim.key);
+  for (const [a,b] of KEY_PAIR_SCANS) scan(a,b);
+  const top = (rows:DiscoveredSignal[]) => rows.sort((a,b)=>b.gap-a.gap || b.total-a.total).slice(0,6);
   return {
     scope: scopeMeta.key,
     baselineNegativeRate: baseNegRate,
     baselineRegRate: baseRegRate,
-    riskSignals,
-    strengthSignals,
+    riskSignals:top(riskSignals),
+    strengthSignals:top(strengthSignals),
   };
 }
 
@@ -646,7 +615,9 @@ export interface GpiDimensionStat {
   dimension: string;
   category: "core" | "risk" | "competency" | "values";
   retainedAvg: number;
-  probationAvg: number;
+  probationAvg: number | null;
+  independentN: number;
+  lostN: number;
   lostAvg: number;
   diff: number;
   absDiff: number;
@@ -695,7 +666,7 @@ function avgNums(nums: number[]): number {
 
 export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDeepAnalysis {
   const assessed = teachers.filter((t) => t.assessment !== null);
-  const retained = assessed.filter((t) => t.stage === "独立阶段" || t.isExcellent);
+  const retained = assessed.filter((t) => t.stage === "独立阶段");
   const probation = assessed.filter((t) => t.stage === "项目试用期");
   const lost = assessed.filter((t) =>
     ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage)
@@ -709,7 +680,7 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
     { label: "敏锐学习", pick: (a) => a.gpiLearningScore },
   ];
 
-  const core: GpiDimensionStat[] = coreDefs.map((d) => {
+  const core: GpiDimensionStat[] = Math.min(retained.length,lost.length) < MIN_GROUP_SIZE ? [] : coreDefs.map((d) => {
     const rAvg = avgNums(retained.map((t) => d.pick(t.assessment!)));
     const pAvg = avgNums(probation.map((t) => d.pick(t.assessment!)));
     const lAvg = avgNums(lost.map((t) => d.pick(t.assessment!)));
@@ -718,7 +689,8 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
       dimension: d.label,
       category: "core",
       retainedAvg: rAvg,
-      probationAvg: pAvg,
+      independentN: retained.length, lostN: lost.length,
+      probationAvg: probation.length >= MIN_GROUP_SIZE ? pAvg : null,
       lostAvg: lAvg,
       diff,
       absDiff: Number(Math.abs(diff).toFixed(2)),
@@ -744,10 +716,10 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
         .filter((v): v is number => typeof v === "number");
 
     return Array.from(keySet)
-      .map((dimKey) => {
-        const rAvg = avgNums(pickVals(retained, dimKey));
-        const pAvg = avgNums(pickVals(probation, dimKey));
-        const lAvg = avgNums(pickVals(lost, dimKey));
+      .flatMap<GpiDimensionStat>((dimKey) => {
+        const r = pickVals(retained,dimKey), p = pickVals(probation,dimKey), l = pickVals(lost,dimKey);
+        if (Math.min(r.length,l.length) < MIN_GROUP_SIZE) return [];
+        const rAvg = avgNums(r), lAvg = avgNums(l);
         const diff = higherIsRisk
           ? Number((lAvg - rAvg).toFixed(2))
           : Number((rAvg - lAvg).toFixed(2));
@@ -755,7 +727,8 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
           dimension: dimKey,
           category,
           retainedAvg: rAvg,
-          probationAvg: pAvg,
+          independentN: r.length, lostN: l.length,
+          probationAvg: p.length >= MIN_GROUP_SIZE ? avgNums(p) : null,
           lostAvg: lAvg,
           diff,
           absDiff: Number(Math.abs(diff).toFixed(2)),
@@ -777,7 +750,7 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
 
   const makeBreakdown = (labels: string[], pick: (a: NonNullable<TeacherAnalyticsInput["assessment"]>) => string): GpiCategoryBreakdown[] =>
     labels.map((label) => {
-      const sub = assessed.filter((t) => pick(t.assessment!) === label);
+      const sub = [...retained,...probation,...lost].filter((t) => pick(t.assessment!) === label);
       const regCount = sub.filter((t) => t.stage === "独立阶段").length;
       const probCount = sub.filter((t) => t.stage === "项目试用期").length;
       const lostCount = sub.filter((t) =>
@@ -793,7 +766,7 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
         regRate: total ? Math.round((regCount / total) * 100) : 0,
         lostRate: total ? Math.round((lostCount / total) * 100) : 0,
       };
-    });
+    }).filter(row=>row.total>=MIN_GROUP_SIZE);
 
   return {
     assessedCount: assessed.length,
@@ -922,7 +895,7 @@ export function evaluateSavedMetrics(
       baselineNegativeRate: baseNegRate,
       baselineRegRate: baseRegRate,
       lift,
-      lowSample: total < 5,
+      lowSample: total < MIN_GROUP_SIZE,
       matchedTeachers: matched.map((t) => ({
         id: t.id,
         name: t.name,

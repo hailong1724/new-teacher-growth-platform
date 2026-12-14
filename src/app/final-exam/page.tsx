@@ -40,6 +40,7 @@ interface ExamTeacher {
   drawGroup?: string;
   drawOrder: number | null;
   specialExamOverride?: boolean;
+  examEntry: { eligible: boolean; points: number };
   finalDecisionStatus: string;
   finalDecisionBy: string;
   pendingTransferProject?: string | null;
@@ -51,6 +52,7 @@ interface ExamTeacher {
   assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
   preService?: { totalPoints: number } | null;
   finalExams: Array<{
+    round: number;
     id: string;
     judgeName: string;
     examRole: string;
@@ -126,18 +128,12 @@ export default function FinalExamPage() {
       if (!cid && cList[0]) {
         setCohortId(cList[0].id);
       }
-      const matchedCohort = cList.find((c) => c.id === activeCid);
-      const noThreshold = matchedCohort?.template?.passMode === "none";
-      const threshold =
-        matchedCohort?.pointsThreshold ?? cRes.config?.pointsThreshold ?? 50;
-      const allTeachers = (tRes.teachers || []) as ExamTeacher[];
-      setTransferQueue(allTeachers.filter((t) => Boolean(t.pendingTransferProject)));
+      const allTeachers = ((tRes.teachers || []) as ExamTeacher[])
+        .filter(t => t.cohortId === activeCid)
+        .map(t => ({...t, finalExams:t.finalExams.filter(ex => ex.round === t.trainingRound)}));
+      setTransferQueue(allTeachers.filter(t => Boolean(t.pendingTransferProject)));
       const list = allTeachers
-        .filter(
-          (t) =>
-            (noThreshold || (t.preService?.totalPoints ?? 0) >= threshold || t.specialExamOverride) &&
-            !["待入营", "二培待分班"].includes(t.stage)
-        )
+        .filter(t => t.examEntry.eligible && !["待入营", "二培待分班"].includes(t.stage))
         .sort((a, b) => {
           const ga = a.drawGroup || "";
           const gb = b.drawGroup || "";
@@ -335,7 +331,7 @@ export default function FinalExamPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        teacherId: selectedId,
+        teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId,
         drawOrder: selectedTeacher?.drawOrder ?? 1,
         ...form,
       }),
@@ -358,7 +354,7 @@ export default function FinalExamPage() {
     const res = await fetch("/api/final-exam", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId: selectedId, ...decisionForm }),
+      body: JSON.stringify({ teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId, ...decisionForm }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -384,7 +380,7 @@ export default function FinalExamPage() {
       姓名: t.name,
       归属项目: t.project,
       定岗: t.classRole,
-      职前积分: t.preService?.totalPoints ?? "-",
+      职前积分: t.examEntry.points,
       综合拍板结论: t.finalDecisionStatus,
       拍板人: t.finalDecisionBy || "-",
       评委人数: t.finalExams.length,

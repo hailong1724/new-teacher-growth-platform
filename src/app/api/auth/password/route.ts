@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { retiredPassword } from "@/lib/activation";
 import { hashPassword, verifyPassword } from "@/lib/security";
 
 export async function POST(req: NextRequest) {
@@ -14,6 +15,8 @@ export async function POST(req: NextRequest) {
     const oldPassword = String(body.oldPassword || "");
     const newPassword = String(body.newPassword || "");
 
+    if (sessionUser.roles.includes("new_teacher") && (newPassword.trim().length<12 || newPassword.length>128 || retiredPassword(newPassword)))
+      return NextResponse.json({error:"请使用 12 至 128 位个人密码，不可使用旧统一口令"},{status:400});
     if (!oldPassword || newPassword.length < 6) {
       return NextResponse.json(
         { error: "请输入原密码，且新密码长度不少于 6 位" },
@@ -27,7 +30,7 @@ export async function POST(req: NextRequest) {
     }
 
     await prisma.user.update({
-      where: { id: dbUser.id },
+      where: { id: dbUser.id, password:dbUser.password, isActive:true },
       data: { password: hashPassword(newPassword) },
     });
 

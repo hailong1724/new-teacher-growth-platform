@@ -49,11 +49,11 @@ export async function GET() {
             ? {
                 id: "",
                 name: "匿名新教师",
-                project: tk.teacher.project,
-                stage: tk.teacher.stage,
+                project: "",
+                stage: "",
                 mentorName: "已匿名保护",
                 onboardDate: null,
-                onboardWeeks: resolveDynamicOnboardWeeks(tk.teacher),
+                onboardWeeks: null,
                 targetCampus: "",
               }
             : {
@@ -117,16 +117,15 @@ export async function POST(req: NextRequest) {
     });
 
     // 严格脱敏：通知与 Webhook 不包含工单具体倾诉正文，防止群聊或非授权查看泄露隐私
-    const safeMsg = `有新教师发起了「${category}」适应期求助，请登录平台保密查看与跟进`;
+    const safeMsg = "有新教师发起适应期求助，请登录平台保密查看与跟进";
     await notifyBusinessEvent({
       eventType: "support_ticket",
-      title: `新师适应期保密求助（${category}）`,
+      title: "新师适应期保密求助",
       body: safeMsg,
       linkUrl: "/",
       severity: "urgent",
       targets: TICKET_HANDLER_ROLES.map((role) => ({ role })),
       webhookLines: [
-        `困惑分类：${category}`,
         "详情仅限招聘主管 / 导师主管 / 教管经理 / 总监登录平台保密查看，请及时跟进",
       ],
     });
@@ -168,7 +167,7 @@ export async function PATCH(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ ticket: updated });
+    return NextResponse.json({ ticket: updated.isAnonymous ? { ...updated, teacherId:"" } : updated });
   } catch (err) {
     console.error("PATCH /api/support-tickets error:", err);
     return NextResponse.json({ error: "更新求助工单失败" }, { status: 500 });

@@ -13,7 +13,7 @@ import {
   computeEffectivePermissions,
   parseRolePermissions,
 } from "@/lib/rbac";
-import { verifySessionToken } from "@/lib/security";
+import { credentialTag, verifySessionToken } from "@/lib/security";
 
 export const SESSION_COOKIE = "kt_session";
 
@@ -91,7 +91,8 @@ export async function getSessionUser(): Promise<SessionUser | null> {
       const parsed = verifySessionToken(rawCookie);
       if (parsed?.uid) {
         const user = await prisma.user.findUnique({ where: { id: parsed.uid } });
-        if (user && user.isActive) {
+        if (user && user.isActive && (!normalizeRoles(user.rolesJson,user.role).includes("new_teacher") ||
+            (user.password.startsWith("scrypt$") && parsed.tag===credentialTag(user.password)))) {
           return hydrateSessionUser(user, config?.rolePermissionsJson, "password");
         }
       }
@@ -324,4 +325,10 @@ export function sanitizeTeacherForRole<T extends Record<string, unknown>>(
     ...teacher,
     assessment: null,
   };
+}
+
+// 新师本人通过档案、职前培训或录用历史查看同一份资料时，统一隐藏内部交接备注。
+export function hideOwnHandoffNotes<T extends { id: string }>(user: SessionUser, teacher: T): T {
+  if (user.teacherProfileId !== teacher.id || !userHasRole(user, "new_teacher")) return teacher;
+  return { ...teacher, priorBackground: "", commStyleSummary: "" };
 }

@@ -55,6 +55,7 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
     sheet: "离职记录",
     rows: [
       {
+        历史记录编号: "FY27-H001",
         姓名: "张示例",
         岗位: "宝贝素养",
         性别: "女",
@@ -66,7 +67,7 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
         持证情况: "无教资",
         入职日期: "2026-07-01",
         离职日期: "2026-07-25",
-        在职天数: "24天",
+        在职天数: "25天",
         离职类别: "主动离职",
         一级离职原因: "通勤与地域因素",
         二级离职原因: "通勤距离较远",
@@ -85,6 +86,10 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
         S1学员: 20,
         S2学员: 14,
         L1学员: 8,
+        实到人次: 195, 应到人次: 200,
+        成交人数: 97, 体验到课人数: 200,
+        续班人数: 41, 应续班人数: 50,
+        退班人数: 3, 可退班在读人数: 200,
         出勤率: 97.5,
         体验课转化率: 48.5,
         续班率: 82.0,
@@ -228,7 +233,7 @@ export default function SettingsImportPage() {
             },
             {
               name: "教务排课与企微质检同步",
-              fields: "S1/S2/L1 学员量 · 体验课转化率 · 续班/退班率 · 教学/服务客诉",
+              fields: "按月填写结果和机会数，百分比可留空。空白保留旧值，机会数 0 表示无机会",
               status: "待对接 API（当前支持标准月报批量导入）",
             },
           ].map((conn) => (
@@ -294,7 +299,9 @@ export default function SettingsImportPage() {
             {fileName ? `已选择：${fileName}（${previewRows.length} 行）` : "点击选择本地 Excel 文件"}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            支持 .xlsx / .xls / .csv 格式 · 优先按「候选人编号」精确匹配防重名误覆盖
+            {importType === "churn"
+              ? "仅导入历史统计，不关联在职档案或停号。请使用唯一且固定的历史记录编号，缺编号时按姓名、项目和入离职日去重。入职当天算第 1 天，离职日不得晚于今天。"
+              : "支持 .xlsx / .xls / .csv 格式 · 优先按「候选人编号」精确匹配防重名误覆盖"}
           </div>
           <input
             type="file"

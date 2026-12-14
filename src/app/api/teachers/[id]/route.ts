@@ -1,8 +1,14 @@
+import { teacherDepartureKey, validDeparture } from "@/lib/departure";
+import {parseReport, protectedMonth} from "@/lib/month-report";
+import { captureBackground, graduationYear } from "@/lib/hire-background";
+import { careerEntry, profileChanges } from "@/lib/career";
+import { businessDate, isCalendarDate } from "@/lib/retention";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   canAccessTeacher,
   getSessionUser,
+  hideOwnHandoffNotes,
   sanitizeTeacherForRole,
   userHasPermission,
   userHasRole,
@@ -10,6 +16,7 @@ import {
 import { recordSensitiveAudit } from "@/lib/audit";
 import { notifyBusinessEvent } from "@/lib/notifications";
 import {
+  CHURN_STAGES,
   ROLES,
   calcFiscalQuarter,
   calcTenureDays,
@@ -159,10 +166,10 @@ export async function GET(
       teacher: {
         ...sanitizeTeacherForRole(
           {
-            ...teacher,
+            ...hideOwnHandoffNotes(user, teacher),
             onboardingSummary,
+            hasActiveCamp: teacher.onboardingEnrollments.some(e => e.status === "在营" && e.camp.status === "进行中"),
             onboardWeeks: dynamicWeeks,
-            commStyleSummary: isOnlyNewTeacher ? "" : teacher.commStyleSummary,
             mentorshipLogs: safeLogs,
             supportTickets: visibleTickets,
             radarMentorAvg,
@@ -207,13 +214,17 @@ export async function PATCH(
       }
       const gradYear =
         body.graduationYear !== undefined
-          ? Number(body.graduationYear) || existing.graduationYear
+          ? graduationYear(body.graduationYear)
           : existing.graduationYear;
       const schoolTag =
         body.schoolTag !== undefined ? String(body.schoolTag) : existing.schoolTag;
       const updated = await prisma.teacherProfile.update({
-        where: { id },
+        where: { id, updatedAt:existing.updatedAt },
         data: {
+          careerEvents: profileChanges(existing, user.id, {
+            project: body.project !== undefined ? String(body.project) : existing.project,
+            classRole: body.classRole !== undefined ? String(body.classRole) : existing.classRole,
+          }),
           name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
           gender: body.gender !== undefined ? String(body.gender) : existing.gender,
           age: body.age !== undefined ? Number(body.age) || existing.age : existing.age,
@@ -270,28 +281,41 @@ export async function PATCH(
       if (!userHasPermission(user, "manage_teachers")) {
         return NextResponse.json({ error: "无权办理入职" }, { status: 403 });
       }
-      if (existing.stage !== "待入职") {
-        return NextResponse.json(
-          { error: "仅「待入职」状态的候选人可办理入职" },
-          { status: 400 }
-        );
+      // 兼容旧版排营误改阶段、未写入职日期的档案。
+      if (existing.stage !== "待入职" && !(existing.stage === "岗前培训中" && !existing.onboardDate)) {
+        return NextResponse.json({ error: "此档案不在待入职队列" }, { status: 400 });
       }
-      const onboardDate = body.onboardDate || new Date().toISOString().slice(0, 10);
-      const nextStage = body.enterOnboardingCamp === true ? "岗前培训中" : "项目试用期";
-      const updated = await prisma.teacherProfile.update({
-        where: { id },
-        data: {
-          stage: nextStage,
-          onboardDate,
-          contractType: body.contractType || "正式",
-          onboardWeeks: resolveDynamicOnboardWeeks({
-            stage: nextStage,
-            onboardDate,
-          }),
-        },
+      const today = businessDate();
+      const onboardDate = body.onboardDate ?? today;
+      if (!isCalendarDate(onboardDate) || onboardDate > today) {
+        return NextResponse.json({ error: "请填写有效且不晚于今天的实际入职日期" }, { status: 400 });
+      }
+      const background = captureBackground(existing,body);
+      if (!background) return NextResponse.json({error:"请刷新档案并核对毕业身份及入职背景"},{status:400});
+      const updated = await prisma.$transaction(async (tx) => {
+        const changed = await tx.teacherProfile.updateMany({
+          where: { id, updatedAt:existing.updatedAt, stage: existing.stage, onboardDate: existing.onboardDate, project:existing.project, classRole:existing.classRole },
+          data: { onboardDate, contractType: body.contractType || "正式" },
+        });
+        if (!changed.count) return null;
+        const enrollment = await tx.onboardingEnrollment.findFirst({
+          where: { teacherId: id, status: "在营", camp: { status: "进行中" } },
+        });
+        const stage = enrollment || body.enterOnboardingCamp === true ? "岗前培训中" : "项目试用期";
+        await ensureNewTeacherAccount(existing, tx);
+        const prior = await tx.careerEvent.findFirst({
+          where: { teacherId:id, kind:{ in:["入职","更正入职"] } }, orderBy:{id:"desc"},
+        });
+        const hire = !prior ? {...careerEntry(existing,user.id,"onboard","入职",onboardDate),...background}
+          : prior.occurredOn === onboardDate ? null
+          : careerEntry(existing,user.id,"onboard","更正入职",onboardDate,prior.occurredOn);
+        return tx.teacherProfile.update({
+          where: { id },
+          data: { stage, onboardWeeks: resolveDynamicOnboardWeeks({ stage, onboardDate }),
+            careerEvents:hire ? { create:hire } : undefined },
+        });
       });
-      // 办理入职后确保新师登录账号存在（可能在职前阶段未提前开户）
-      await ensureNewTeacherAccount(existing);
+      if (!updated) return NextResponse.json({ error: "档案已变化，请刷新后重试" }, { status: 409 });
       return NextResponse.json({ teacher: updated });
     }
 
@@ -311,9 +335,13 @@ export async function PATCH(
       const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
       const shortChurnDays = config?.shortChurnDays ?? 90;
 
-      const leaveDate = String(body.leaveDate || new Date().toISOString().slice(0, 10)).trim();
-      const onboardDate = existing.onboardDate || leaveDate;
-      const days = calcTenureDays(onboardDate, leaveDate) || 1;
+      const today = businessDate();
+      const leaveDate = String(body.leaveDate ?? today).trim();
+      const onboardDate = existing.onboardDate;
+      if (!["项目试用期", "独立阶段", "岗前培训中"].includes(existing.stage) ||
+          !onboardDate || !validDeparture(onboardDate, leaveDate, today))
+        return NextResponse.json({ error:"仅能为已入职新师登记，离职日期须在入职日至今天之间" }, {status:400});
+      const days = calcTenureDays(onboardDate, leaveDate);
       const leaveCategory = String(body.leaveCategory || "主动离职");
       const leaveReasonPrimary = String(body.leaveReasonPrimary || "").trim();
       const leaveReasonSecondary = String(body.leaveReasonSecondary || "").trim();
@@ -329,29 +357,15 @@ export async function PATCH(
         shortChurnDays,
       });
 
-      const uKey = `${existing.name}_${onboardDate}_${leaveDate}`;
+      const uKey = teacherDepartureKey(id);
       await prisma.$transaction(async (tx) => {
         await tx.teacherProfile.update({
-          where: { id },
-          data: { stage: nextStage },
+          where: { id, updatedAt: existing.updatedAt, stage: existing.stage, churnRecord:null },
+          data: { stage: nextStage, careerEvents:{ create:careerEntry(existing,user.id,"churn","离职",leaveDate) } },
         });
 
-        await tx.churnRecord.upsert({
-          where: { teacherId: existing.id },
-          update: {
-            uniqueKey: uKey,
-            rawReason: composedReason,
-            leaveReasonPrimary,
-            leaveReasonSecondary,
-            leaveCategory,
-            fiscalQuarter: body.fiscalQuarter || calcFiscalQuarter(leaveDate),
-            onboardDate,
-            leaveDate,
-            tenureDays: days,
-            churnWindow: classifyChurnWindow(days),
-            notes: body.notes || "",
-          },
-          create: {
+        await tx.churnRecord.create({
+          data: {
             uniqueKey: uKey,
             teacherId: existing.id,
             project: existing.project,
@@ -495,60 +509,18 @@ export async function PATCH(
       if (!userHasPermission(user, "manage_metrics")) {
         return NextResponse.json({ error: "无权维护带班与转化数据" }, { status: 403 });
       }
-      const probationReview = await prisma.probationReview.findUnique({ where: { teacherId: id } });
-      if (
-        (probationReview?.status === "待复核" || probationReview?.status === "已锁定") &&
-        !userHasPermission(user, "unlock_locked_records")
-      ) {
-        return NextResponse.json(
-          { error: "转正评审已锁定/待复核，禁止修改月度业务数据；如需修改请申请解锁权限" },
-          { status: 400 }
-        );
-      }
-      const period = String(body.period || new Date().toISOString().slice(0, 7)).trim();
-      const uniqueKey = `${id}_${period}`;
-      const attendanceRate =
-        body.attendanceRate !== undefined &&
-        body.attendanceRate !== "" &&
-        !Number.isNaN(Number(body.attendanceRate))
-          ? Number(body.attendanceRate)
-          : 0;
-      const teachingComplaints = Math.max(0, Number(body.teachingComplaints) || 0);
-      const serviceComplaints = Math.max(0, Number(body.serviceComplaints) || 0);
-      const complaintSummary = String(body.complaintSummary || "");
-      const metrics = await prisma.teachingMetrics.upsert({
-        where: { uniqueKey },
-        update: {
-          s1Students: Number(body.s1Students) || 0,
-          s2Students: Number(body.s2Students) || 0,
-          l1Students: Number(body.l1Students) || 0,
-          attendanceRate,
-          trialConversionRate: Number(body.trialConversionRate) || 0,
-          renewalRate: Number(body.renewalRate) || 0,
-          refundRate: Number(body.refundRate) || 0,
-          teachingComplaints,
-          serviceComplaints,
-          complaintSummary,
-          parentFeedback: String(body.parentFeedback || ""),
-        },
-        create: {
-          uniqueKey,
-          teacherId: id,
-          period,
-          s1Students: Number(body.s1Students) || 0,
-          s2Students: Number(body.s2Students) || 0,
-          l1Students: Number(body.l1Students) || 0,
-          attendanceRate,
-          trialConversionRate: Number(body.trialConversionRate) || 0,
-          renewalRate: Number(body.renewalRate) || 0,
-          refundRate: Number(body.refundRate) || 0,
-          teachingComplaints,
-          serviceComplaints,
-          complaintSummary,
-          parentFeedback: String(body.parentFeedback || ""),
-        },
+      const parsed=parseReport(body);
+      if (!parsed.data) return NextResponse.json({error:parsed.error},{status:400});
+      const {period,data}=parsed;
+      const uniqueKey=id+"_"+period;
+      const metrics=await prisma.$transaction(async tx=>{
+        const review=await tx.probationReview.findUnique({where:{teacherId:id}});
+        if(protectedMonth(review,period) && !userHasPermission(user,"unlock_locked_records")) return null;
+        return tx.teachingMetrics.upsert({where:{uniqueKey},update:data,create:{uniqueKey,teacherId:id,period,...data}});
       });
-
+      if(!metrics) return NextResponse.json({error:"评审保护期内的月报需解锁权限才能修改"},{status:400});
+      const teachingComplaints=metrics.teachingComplaints??0, serviceComplaints=metrics.serviceComplaints??0;
+      const complaintSummary=metrics.complaintSummary;
       if (teachingComplaints + serviceComplaints > 0) {
         await notifyBusinessEvent({
           eventType: "teaching_alert",
@@ -585,21 +557,15 @@ export async function PATCH(
       if (!metricsId) {
         return NextResponse.json({ error: "缺少月度数据记录 ID" }, { status: 400 });
       }
-      const probationReview = await prisma.probationReview.findUnique({ where: { teacherId: id } });
-      if (
-        (probationReview?.status === "待复核" || probationReview?.status === "已锁定") &&
-        !userHasPermission(user, "unlock_locked_records")
-      ) {
-        return NextResponse.json(
-          { error: "转正评审已锁定/待复核，禁止删除月度业务数据；如需修改请申请解锁权限" },
-          { status: 400 }
-        );
-      }
       const metric = await prisma.teachingMetrics.findUnique({ where: { id: metricsId } });
       if (!metric || metric.teacherId !== id) {
         return NextResponse.json({ error: "未找到该新师名下的月度业务数据" }, { status: 404 });
       }
       const deleted = await prisma.$transaction(async (tx) => {
+        const metric=await tx.teachingMetrics.findFirst({where:{id:metricsId,teacherId:id}});
+        if(!metric) return false;
+        const review=await tx.probationReview.findUnique({where:{teacherId:id}});
+        if(protectedMonth(review,metric.period) && !userHasPermission(user,"unlock_locked_records"))return "locked";
         const del = await tx.teachingMetrics.deleteMany({
           where: { id: metricsId, teacherId: id },
         });
@@ -613,6 +579,7 @@ export async function PATCH(
         });
         return true;
       });
+      if(deleted==="locked")return NextResponse.json({error:"评审保护期内的月报需解锁权限才能删除"},{status:400});
       if (!deleted) {
         return NextResponse.json({ error: "未找到该新师名下的月度业务数据" }, { status: 404 });
       }
@@ -642,11 +609,8 @@ export async function PATCH(
       const leaveDate = body.leaveDate !== undefined && String(body.leaveDate).trim()
         ? String(body.leaveDate).trim()
         : churn.leaveDate;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(leaveDate) || Number.isNaN(new Date(leaveDate).getTime())) {
-        return NextResponse.json({ error: "离职日期格式须为 YYYY-MM-DD" }, { status: 400 });
-      }
-      if (leaveDate < churn.onboardDate) {
-        return NextResponse.json({ error: "离职日期不能早于入职日期" }, { status: 400 });
+      if (!validDeparture(churn.onboardDate, leaveDate, businessDate())) {
+        return NextResponse.json({ error: "离职日期须在入职日至今天之间" }, { status: 400 });
       }
       const leaveCategory =
         body.leaveCategory !== undefined ? String(body.leaveCategory) : churn.leaveCategory;
@@ -678,7 +642,7 @@ export async function PATCH(
         nextStage = "试用期淘汰";
       }
       const fiscalQuarter = calcFiscalQuarter(leaveDate);
-      const uniqueKey = `${existing.name}_${churn.onboardDate}_${leaveDate}`;
+      const uniqueKey = teacherDepartureKey(id);
 
       await prisma.$transaction(async (tx) => {
         await tx.churnRecord.update({
@@ -697,8 +661,9 @@ export async function PATCH(
           },
         });
         await tx.teacherProfile.update({
-          where: { id },
-          data: { stage: nextStage },
+          where: { id, updatedAt: existing.updatedAt },
+          data: { stage: nextStage, careerEvents:leaveDate === churn.leaveDate ? undefined :
+            { create:careerEntry(existing,user.id,"update_churn","更正离职",leaveDate,churn.leaveDate) } },
         });
         await tx.configAuditLog.create({
           data: {
@@ -729,13 +694,13 @@ export async function PATCH(
         return NextResponse.json({ error: "未找到该新师的离职归档记录" }, { status: 404 });
       }
 
-      const restoreStage = ["独立阶段", "项目试用期"].includes(String(body.restoreStage))
+      const restoreStage = ["独立阶段", "项目试用期", "岗前培训中"].includes(String(body.restoreStage))
         ? String(body.restoreStage)
         : "项目试用期";
       const probationReview = await prisma.probationReview.findUnique({ where: { teacherId: id } });
       if (
         restoreStage === "独立阶段" &&
-        probationReview?.supervisorDecision !== "同意转正"
+        (probationReview?.supervisorDecision !== "同意转正" || probationReview.status !== "已锁定")
       ) {
         return NextResponse.json(
           { error: "未完成转正审批（主管未同意转正），不可恢复至「独立阶段」" },
@@ -743,11 +708,14 @@ export async function PATCH(
         );
       }
 
+      if (restoreStage === "岗前培训中" && !await prisma.onboardingEnrollment.findFirst({
+        where:{teacherId:id, status:"在营", camp:{status:"进行中"}}, select:{id:true},
+      })) return NextResponse.json({error:"当前没有进行中的在营记录"}, {status:400});
       await prisma.$transaction(async (tx) => {
         await tx.churnRecord.delete({ where: { id: churn.id } });
         await tx.teacherProfile.update({
-          where: { id },
-          data: { stage: restoreStage },
+          where: { id, updatedAt: existing.updatedAt },
+          data: { stage: restoreStage, careerEvents:{ create:careerEntry(existing,user.id,"revert_churn","撤销离职",businessDate(),churn.leaveDate) } },
         });
         await tx.user.updateMany({
           where: { teacherProfileId: id },
@@ -756,7 +724,7 @@ export async function PATCH(
         // 解锁因终止试用而锁定的转正审批，退回主管待审批
         await tx.probationReview.updateMany({
           where: { teacherId: id, status: "已锁定", supervisorDecision: "终止试用" },
-          data: { status: "待主管审批", supervisorDecision: "待审批" },
+          data: { status: "待主管审批", supervisorDecision: "待审批", approvedAt:null, approvedBy:"" },
         });
         await tx.configAuditLog.create({
           data: {
@@ -791,13 +759,21 @@ export async function PATCH(
       if (body[k] !== undefined) data[k] = body[k];
     }
 
+    const departed = (value: unknown) => CHURN_STAGES.some(stage => stage === value);
+    if ((data.stage !== undefined && data.stage !== existing.stage && (departed(data.stage) || departed(existing.stage))) ||
+        (departed(existing.stage) && data.onboardDate !== undefined && data.onboardDate !== existing.onboardDate))
+      return NextResponse.json({error:"请通过离职登记、更正或撤销流程维护离职档案"}, {status:409});
+    if (data.onboardDate != null && (!isCalendarDate(data.onboardDate) || data.onboardDate > businessDate()))
+      return NextResponse.json({ error:"请核对入职日期" }, {status:400});
     const updated = await prisma.teacherProfile.update({
-      where: { id },
-      data,
+      where: { id, updatedAt:existing.updatedAt },
+      data: { ...data, careerEvents:profileChanges(existing,user.id,data) },
     });
 
     return NextResponse.json({ teacher: updated });
   } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "P2025")
+      return NextResponse.json({error:"档案已变化，请刷新后重试"}, {status:409});
     console.error("PATCH /api/teachers/[id] error:", err);
     return NextResponse.json({ error: "更新档案失败" }, { status: 500 });
   }

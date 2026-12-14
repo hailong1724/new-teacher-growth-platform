@@ -1,3 +1,6 @@
+import { growthAccess } from "@/lib/growth";
+import { courses, parseObservation } from "@/lib/practice";
+import { businessDate, isCalendarDate } from "@/lib/retention";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -21,6 +24,7 @@ export async function POST(req: NextRequest) {
       userHasRole(user, "new_teacher") && !userHasPermission(user, "record_mentorship");
 
     if (isOnlyNewTeacher || requestedSelfCheckin) {
+      if (body.observation != null) return NextResponse.json({ error: "打卡不能填写带教观察" }, { status: 403 });
       if (!userHasRole(user, "new_teacher") || !user.teacherProfileId) {
         return NextResponse.json({ error: "无权代提交新师自打卡" }, { status: 403 });
       }
@@ -55,16 +59,12 @@ export async function POST(req: NextRequest) {
           : null;
         await notifyBusinessEvent({
           eventType: "checkin_question",
-          title: `新师 ${user.name} 每日打卡提问`,
+          title: "新师每日打卡有新附言",
           body: questionNote.slice(0, 150),
           linkUrl: "/mentor",
           severity: "info",
           targets: mentorUser ? [{ userId: mentorUser.id }] : [],
-          webhookLines: [
-            `新师：${user.name}（${selfProfile?.project || "新教师"}）`,
-            `打卡附言/提问：${questionNote}`,
-            "建议直接在企微/钉钉中与新师跟进沟通",
-          ],
+          webhookLines: ["请带教导师登录工作台查看并跟进新师附言。"],
         });
       }
       return NextResponse.json({ log }, { status: 201 });
@@ -87,6 +87,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "仅可为本人带教新师填写磨课/督课记录" }, { status: 403 });
     }
 
+    const observation = parseObservation(body.observation);
+    const logDate = body.logDate || businessDate();
+    if (body.observation != null) {
+      if (!growthAccess(user, teacher).write) return NextResponse.json({ error: "仅当前导师可以填写能力观察" }, { status: 403 });
+      if (!observation || !courses.includes(body.courseLevel) || !["磨课记录", "带教观察", "线上督课", "线下督课"].includes(body.logType) ||
+          !isCalendarDate(logDate) || logDate > businessDate())
+        return NextResponse.json({ error: "请完整填写观察场景、能力、表现、事实和有效日期" }, { status: 400 });
+    }
     const assistType = String(body.assistType || "").trim();
     const prevIssueImproved = String(body.prevIssueImproved || "");
     const numericScore =
@@ -131,6 +139,7 @@ export async function POST(req: NextRequest) {
     const log = await prisma.mentorshipLog.create({
       data: {
         teacherId,
+        observation: observation ? { create: { ...observation, project: teacher.project, classRole: teacher.classRole } } : undefined,
         logType: body.logType || "磨课记录",
         courseLevel: body.courseLevel || "体验课",
         score: numericScore,
@@ -145,7 +154,7 @@ export async function POST(req: NextRequest) {
         authorName: user.name,
         authorId: user.id,
         authorRole: "导师",
-        logDate: body.logDate || new Date().toISOString().slice(0, 10),
+        logDate,
       },
     });
 
@@ -202,7 +211,7 @@ export async function PATCH(req: NextRequest) {
 
     const existing = await prisma.mentorshipLog.findUnique({
       where: { id },
-      include: { teacher: true },
+      include: { teacher: true, observation: true },
     });
     if (!existing) {
       return NextResponse.json({ error: "带教记录不存在" }, { status: 404 });
@@ -218,7 +227,7 @@ export async function PATCH(req: NextRequest) {
       if (!canAccessTeacher(user, existing.teacher)) {
         return NextResponse.json({ error: "无权处理非管辖项目的预警记录" }, { status: 403 });
       }
-      const note = String(body.alertActionNote || "").trim() || "已企微沟通并跟进";
+      const note = String(body.alertActionNote || "").trim();
       const updated = await prisma.mentorshipLog.update({
         where: { id },
         data: {
@@ -287,7 +296,7 @@ export async function PATCH(req: NextRequest) {
       }
 
       const logType = body.logType !== undefined ? String(body.logType) : existing.logType;
-      const validLogTypes = ["磨课记录", "线上督课", "线下督课", "AI督课预警", "新师自打卡"];
+      const validLogTypes = ["磨课记录", "带教观察", "线上督课", "线下督课", "AI督课预警", "新师自打卡"];
       if (!validLogTypes.includes(logType)) {
         return NextResponse.json({ error: "带教记录类型不合法" }, { status: 400 });
       }
@@ -344,6 +353,17 @@ export async function PATCH(req: NextRequest) {
         );
       }
 
+      const observation = parseObservation(body.observation);
+      if (body.observation !== undefined) {
+        if (!growthAccess(user, existing.teacher).write || existing.logType === "新师自打卡")
+          return NextResponse.json({ error: "仅当前导师可以修改能力观察" }, { status: 403 });
+        if (body.observation !== null && !observation)
+          return NextResponse.json({ error: "请完整填写能力观察" }, { status: 400 });
+      }
+      if ((observation || existing.observation) && (!courses.includes(courseLevel) || logType === "新师自打卡" ||
+        !isCalendarDate(logDate) || logDate > businessDate()))
+        return NextResponse.json({ error: "请核对观察课型与记录日期" }, { status: 400 });
+
       // 重新按最新提交内容计算自动亮灯原因（对比该新师上一条非打卡带教记录）
       const prevMentorLog = await prisma.mentorshipLog.findFirst({
         where: {
@@ -392,6 +412,10 @@ export async function PATCH(req: NextRequest) {
             assistType,
             autoAlertReason,
             isAlert,
+            observation: observation ? { upsert: {
+              create: { ...observation, project: existing.teacher.project, classRole: existing.teacher.classRole },
+              update: observation,
+            } } : body.observation === null && existing.observation ? { delete: true } : undefined,
             alertStatus: nextAlertStatus,
             logDate,
           },

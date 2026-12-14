@@ -1,5 +1,9 @@
 "use client";
 
+import { AdaptationCheck } from "@/components/AdaptationCheck";
+import { useAuth } from "@/components/AuthContext";
+import { GrowthPlan } from "@/components/GrowthPlan";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -111,9 +115,9 @@ interface MyProfile {
   } | null;
   teachingMetrics?: Array<{
     period: string;
-    attendanceRate: number;
-    trialConversionRate: number;
-    renewalRate: number;
+    attendanceRate: number|null;
+    trialConversionRate: number|null;
+    renewalRate: number|null;
   }>;
   mentorshipLogs: Array<{
     id: string;
@@ -182,13 +186,14 @@ export default function MyGrowthPage() {
   const [preMsg, setPreMsg] = useState("");
   const [preErr, setPreErr] = useState("");
 
+  const { user } = useAuth();
   const load = () => {
     Promise.all([
       fetch("/api/teachers").then((r) => r.json()),
       fetch("/api/support-tickets").then((r) => (r.ok ? r.json() : { tickets: [] })),
     ])
       .then(([d, tk]) => {
-        setMe((d.teachers || [])[0] || null);
+        setMe((d.teachers || []).find((t: { id: string }) => t.id === user?.teacherProfileId) || null);
         setTickets(tk.tickets || []);
       })
       .finally(() => setLoaded(true));
@@ -214,8 +219,8 @@ export default function MyGrowthPage() {
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    if (user) load();
+  }, [user]);
 
   const today = new Date().toISOString().slice(0, 10);
   const checkedToday = Boolean(
@@ -259,8 +264,8 @@ export default function MyGrowthPage() {
       setTicketForm({ ...ticketForm, content: "", isAnonymous: false });
       setTicketMsg(
         ticketForm.isAnonymous
-          ? "已通过完全匿名通道发送给人力 HRBP 与导师主管，48 小时内必在此页面回复支持你"
-          : "已发送给人力 HRBP 与导师主管团队，48 小时内必会保密跟进支持你"
+          ? "已匿名提交给授权的求助处理人员，请在此页查看回复"
+          : "已提交给授权的求助处理人员，请在此页查看回复"
       );
       load();
     }
@@ -332,7 +337,7 @@ export default function MyGrowthPage() {
   const avgMentorLogScore = typeof me.radarMentorAvg === "number" ? me.radarMentorAvg : null;
 
   const latestAttendance =
-    me.teachingMetrics?.[0]?.attendanceRate && me.teachingMetrics[0].attendanceRate > 0
+    me.teachingMetrics?.[0]?.attendanceRate != null
       ? Math.round(me.teachingMetrics[0].attendanceRate)
       : null;
 
@@ -464,6 +469,9 @@ export default function MyGrowthPage() {
           </Link>
         </div>
       )}
+
+      <AdaptationCheck key={"adaptation"+me.id} changed={load}/>
+      <GrowthPlan key={me.id} teacherId={me.id} name={me.name} stage={me.stage} selfOnly/>
 
       {/* Pre-service 4-Gate Progress & Online Self-Service */}
       {["职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "待入职"].includes(
@@ -691,6 +699,9 @@ export default function MyGrowthPage() {
           </div>
         </div>
 
+        <p className="text-xs leading-5 text-slate-600">附言和状态会记录在带教档案中，导师及有权查看档案的人员可见。涉及个人压力或带教关系，请使用下方的
+          <a className="font-semibold text-indigo-700 underline" href="#private-support">私密适应求助</a>。
+        </p>
         {/* 手机端 H5 一键状态快捷点选 */}
         <div className="flex flex-wrap gap-1.5">
           {["今日状态很好", "首班有点紧张", "有课堂控场疑问", "通勤有些疲惫"].map((chip) => {
@@ -962,17 +973,16 @@ export default function MyGrowthPage() {
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-bold text-slate-900 flex items-center gap-2">
               <MessageCircleHeart className="w-4 h-4 text-rose-500" />
-              私密适应求助通道
+              <span id="private-support" className="scroll-mt-24">私密适应求助通道</span>
             </h2>
             <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-semibold">
-              <Shield className="w-3 h-3" /> 仅 HR 与导师主管可见
+              <Shield className="w-3 h-3" /> 授权的求助处理人员可见
             </span>
           </div>
 
           <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
             <span>
-              <strong>48小时必回承诺：</strong>
-              无论是否匿名，人力 HRBP 与支持团队将在 48 小时内在本页直接给予明确回应与协调支持，绝不石沉大海。
+              默认由招聘主管、导师主管、教管经理和总监等获授权人员处理，承诺在 48 小时内回复。取消保密后，非匿名求助也会显示在个人档案中。
             </span>
           </div>
 
@@ -1011,7 +1021,7 @@ export default function MyGrowthPage() {
                       setTicketForm({ ...ticketForm, isAnonymous: e.target.checked })
                     }
                   />
-                  <span>完全匿名提交（HR/高管亦无法反查姓名与校区，仅在此页接收回复）</span>
+                  <span>匿名提交（处理页隐藏身份，请勿在正文中写入身份信息）</span>
                 </label>
               </div>
             </div>

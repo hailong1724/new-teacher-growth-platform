@@ -25,6 +25,7 @@ export type PermissionKey =
   | "manage_mentors"
   | "manage_onboarding_camp"
   | "record_mentorship"
+  | "manage_practice"
   | "manage_metrics"
   | "submit_probation"
   | "approve_probation"
@@ -183,6 +184,12 @@ export const PERMISSIONS: PermissionMeta[] = [
     category: "入职与带教转正",
   },
   {
+    key: "manage_practice",
+    label: "确认上岗与安排支持",
+    description: "项目主管或经理在管辖项目内记录实际上岗、安排支持和复查",
+    category: "入职与带教转正",
+  },
+  {
     key: "manage_metrics",
     label: "维护月度带班与客诉数据",
     description: "录入或更新新师月度 S1/S2/L1 学员量、转化率、续班退班率及客诉",
@@ -267,6 +274,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "manage_onboarding_camp",
   ],
   project_manager: [
+    "manage_practice",
     "view_analytics",
     "view_sensitive_gpi",
     "export_reports",
@@ -275,6 +283,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "approve_probation",
   ],
   project_supervisor: [
+    "manage_practice",
     "view_analytics",
     "view_sensitive_gpi",
     "export_reports",
@@ -394,6 +403,11 @@ export function isPermissionLocked(role: RoleKey, perm: PermissionKey): "on" | "
 }
 
 const VALID_ROLE_KEYS = Object.keys(ROLES) as RoleKey[];
+for (const role of VALID_ROLE_KEYS) {
+  if (role !== "project_manager" && role !== "project_supervisor" && role !== "new_teacher") {
+    (LOCKED_OFF[role] ??= []).push("manage_practice");
+  }
+}
 
 export function parseRolePermissions(jsonStr?: string | null): Record<RoleKey, PermissionKey[]> {
   let rawObj: Record<string, unknown> = {};

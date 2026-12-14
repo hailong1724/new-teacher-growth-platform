@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { SESSION_COOKIE } from "@/lib/auth";
 import { normalizeRoles, parseStringListJson } from "@/lib/domain";
 import { computeEffectivePermissions, parseRolePermissions } from "@/lib/rbac";
-import { signSessionToken, verifyPassword } from "@/lib/security";
+import { retiredPassword } from "@/lib/activation";
+import { credentialTag, signSessionToken, verifyPassword } from "@/lib/security";
 
 export async function POST(req: NextRequest) {
   try {
@@ -26,10 +27,12 @@ export async function POST(req: NextRequest) {
     }
 
     const roles = normalizeRoles(user.rolesJson, user.role);
+    if (roles.includes("new_teacher") && retiredPassword(String(password)))
+      return NextResponse.json({error:"统一初始口令已停用，请联系管理员领取个人激活码"}, {status:401});
     const projects = parseStringListJson(user.projectsJson, user.project);
     const matrix = parseRolePermissions(config?.rolePermissionsJson);
     const permissions = computeEffectivePermissions(roles, matrix);
-    const token = signSessionToken(user.id);
+    const token = signSessionToken(user.id,roles.includes("new_teacher") ? credentialTag(user.password) : undefined);
 
     const res = NextResponse.json({
       user: {

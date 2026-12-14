@@ -1,4 +1,9 @@
 "use client";
+import { qualityCheck, qualityText, complaintStatus, monthBefore, type QualityCheck } from "@/lib/quality";
+import { monthForm, measures, counts, displayRate, type MonthData } from "@/lib/month-report";
+import {graduateStatuses, majorTypes, schoolTypes, knownCategory} from "@/lib/hire-background";
+
+import { GrowthPlan } from "@/components/GrowthPlan";
 
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -48,8 +53,9 @@ import {
   getTeacherRiskBadges,
 } from "@/lib/domain";
 
-const SCHOOL_TAGS = ["985", "211", "双一流", "海外高校", "普通一本", "普通二本", "专科"];
+
 const CLASS_ROLES = ["主班", "配班", "待定"];
+import { businessDate } from "@/lib/retention";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ScoreRing, ModalPortal } from "@/components/ui/MotionPrimitives";
 
@@ -191,21 +197,7 @@ interface FullTeacher {
     logDate: string;
     createdAt: string;
   }>;
-  teachingMetrics: Array<{
-    id: string;
-    period: string;
-    s1Students: number;
-    s2Students: number;
-    l1Students: number;
-    attendanceRate: number;
-    trialConversionRate: number;
-    renewalRate: number;
-    refundRate: number;
-    teachingComplaints?: number;
-    serviceComplaints?: number;
-    complaintSummary?: string;
-    parentFeedback: string;
-  }>;
+  teachingMetrics: Array<MonthData & {id:string}>;
   probationReview?: {
     status: string;
     mentorScore: number;
@@ -221,6 +213,7 @@ interface FullTeacher {
     extendUntil?: string | null;
     round?: number;
     reviewHistoryJson?: string;
+    reviewedAt?: string | null;
     approvedBy: string;
     approvedAt: string | null;
     isExcellent: boolean;
@@ -236,6 +229,7 @@ interface FullTeacher {
     tenureDays?: number;
     churnWindow?: string;
   } | null;
+  hasActiveCamp?: boolean;
   onboardingSummary?: {
     campId: string;
     campName: string;
@@ -352,8 +346,8 @@ export default function TeacherDossierPage() {
     mentorComment: "",
   });
   const [supForm, setSupForm] = useState({
-    businessScore: 80,
-    dailyScore: 88,
+    businessScore: "",
+    dailyScore: "",
     supervisorDecision: "同意转正",
     supervisorComment: "",
     extendDays: 30,
@@ -363,13 +357,14 @@ export default function TeacherDossierPage() {
   // HR Onboard, Churn & Edit Profile modals
   const [showOnboard, setShowOnboard] = useState(false);
   const [onboardForm, setOnboardForm] = useState({
-    onboardDate: new Date().toISOString().slice(0, 10),
+    onboardDate: businessDate(),
+    graduateStatus:"", confirmBackground:false,
     contractType: "正式",
   });
   const [showChurn, setShowChurn] = useState(false);
   const primaryReasonKeys = Object.keys(LEAVE_REASON_TAXONOMY);
   const [churnForm, setChurnForm] = useState({
-    leaveDate: new Date().toISOString().slice(0, 10),
+    leaveDate: businessDate(),
     leaveCategory: "主动离职",
     leaveReasonPrimary: primaryReasonKeys[0],
     leaveReasonSecondary: LEAVE_REASON_TAXONOMY[primaryReasonKeys[0]][0],
@@ -387,11 +382,11 @@ export default function TeacherDossierPage() {
     residenceArea: "",
     targetCampus: "",
     university: "",
-    schoolTag: "普通一本",
+    schoolTag: "待补录",
     education: "本科",
     major: "",
-    majorCategory: "汉语言/人文",
-    graduationYear: 2026,
+    majorCategory: "待补录",
+    graduationYear: 0,
     certStatus: "已拿证",
     channel: "BOSS直聘",
     expectedSalary: "8-10K",
@@ -439,20 +434,7 @@ export default function TeacherDossierPage() {
   );
 
   const [showMetricsModal, setShowMetricsModal] = useState(false);
-  const [metricsForm, setMetricsForm] = useState({
-    period: new Date().toISOString().slice(0, 7),
-    s1Students: 15,
-    s2Students: 10,
-    l1Students: 0,
-    attendanceRate: 96,
-    trialConversionRate: 45,
-    renewalRate: 80,
-    refundRate: 2,
-    teachingComplaints: 0,
-    serviceComplaints: 0,
-    complaintSummary: "",
-    parentFeedback: "",
-  });
+  const [metricsForm,setMetricsForm]=useState(()=>monthForm(businessDate().slice(0,7)));
 
   // 月度业务数据误录删除
   const [deleteMetricsTarget, setDeleteMetricsTarget] = useState<FullTeacher["teachingMetrics"][number] | null>(null);
@@ -473,7 +455,7 @@ export default function TeacherDossierPage() {
   // 离职记录修改与撤销
   const [showUpdateChurn, setShowUpdateChurn] = useState(false);
   const [updateChurnForm, setUpdateChurnForm] = useState({
-    leaveDate: new Date().toISOString().slice(0, 10),
+    leaveDate: businessDate(),
     leaveCategory: "主动离职",
     leaveReasonPrimary: primaryReasonKeys[0],
     leaveReasonSecondary: LEAVE_REASON_TAXONOMY[primaryReasonKeys[0]][0],
@@ -538,23 +520,6 @@ export default function TeacherDossierPage() {
         setAssessCompMap(parseJsonToInputMap(undefined, GPI_COMP_KEYS));
         setAssessValuesMap(parseJsonToInputMap(undefined, GPI_VALUE_KEYS));
       }
-      if (t?.teachingMetrics?.[0]) {
-        const m = t.teachingMetrics[0];
-        setMetricsForm({
-          period: m.period,
-          s1Students: m.s1Students,
-          s2Students: m.s2Students,
-          l1Students: m.l1Students,
-          attendanceRate: m.attendanceRate,
-          trialConversionRate: m.trialConversionRate,
-          renewalRate: m.renewalRate,
-          refundRate: m.refundRate,
-          teachingComplaints: m.teachingComplaints ?? 0,
-          serviceComplaints: m.serviceComplaints ?? 0,
-          complaintSummary: m.complaintSummary || "",
-          parentFeedback: m.parentFeedback,
-        });
-      }
       if (t) {
         setProfileForm({
           name: t.name || "",
@@ -566,11 +531,11 @@ export default function TeacherDossierPage() {
           residenceArea: t.residenceArea || "",
           targetCampus: t.targetCampus || "",
           university: t.university || "",
-          schoolTag: t.schoolTag || "普通一本",
+          schoolTag: t.schoolTag || "待补录",
           education: t.education || "本科",
           major: t.major || "",
-          majorCategory: t.majorCategory || "汉语言/人文",
-          graduationYear: t.graduationYear || 2026,
+          majorCategory: t.majorCategory || "待补录",
+          graduationYear: t.graduationYear || 0,
           certStatus: t.certStatus || "已拿证",
           channel: t.channel || "BOSS直聘",
           expectedSalary: t.expectedSalary || "8-10K",
@@ -590,13 +555,13 @@ export default function TeacherDossierPage() {
           mentorComment: t.probationReview.mentorComment,
         });
         setSupForm({
-          businessScore: t.probationReview.businessScore,
-          dailyScore: t.probationReview.dailyScore,
+          businessScore: t.probationReview.status==="待主管审批" ? "" : String(t.probationReview.businessScore),
+          dailyScore: t.probationReview.status==="待主管审批" ? "" : String(t.probationReview.dailyScore),
           supervisorDecision:
             t.probationReview.supervisorDecision === "待审批"
               ? "同意转正"
               : t.probationReview.supervisorDecision,
-          supervisorComment: t.probationReview.supervisorComment,
+          supervisorComment: ["待复核","待主管审批"].includes(t.probationReview.status) ? "" : t.probationReview.supervisorComment,
           extendDays: t.probationReview.extendDays || 30,
           isExcellent: t.probationReview.isExcellent,
         });
@@ -652,9 +617,10 @@ export default function TeacherDossierPage() {
   const threshold = teacher.cohort?.pointsThreshold ?? config.pointsThreshold ?? 50;
   const risks = getTeacherRiskBadges(teacher, user.roles, showSensitive, threshold);
   const latestMetrics = teacher.teachingMetrics[0];
+  const quality = qualityCheck(teacher.teachingMetrics,teacher.onboardDate,teacher.probationReview,businessDate());
   const probStatus = teacher.probationReview?.status || "草稿";
   const isLocked = probStatus === "已锁定";
-  const canMentorSubmit = can("submit_probation") && !isLocked;
+  const canMentorSubmit = can("submit_probation") && !isLocked && probStatus!=="待复核";
   const canSupervisorApprove = can("approve_probation") && probStatus === "待主管审批";
   const isManagerActor = hasRole("project_manager", "teaching_center_mgr", "director");
   const canManagerReview = can("approve_probation") && isManagerActor && probStatus === "待复核";
@@ -704,7 +670,10 @@ export default function TeacherDossierPage() {
       body: JSON.stringify({
         teacherId: teacher.id,
         step: stepName,
+        quality,
         ...supForm,
+        businessScore: supForm.businessScore==="" ? null : Number(supForm.businessScore),
+        dailyScore: supForm.dailyScore==="" ? null : Number(supForm.dailyScore),
       }),
     });
     const data = await res.json();
@@ -824,7 +793,9 @@ export default function TeacherDossierPage() {
     const res = await fetch(`/api/teachers/${teacher.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "onboard", ...onboardForm }),
+      body: JSON.stringify({ action:"onboard", ...onboardForm,
+        verifiedBackground:onboardForm.confirmBackground ? {majorCategory:teacher.majorCategory,
+          schoolTag:teacher.schoolTag,graduationYear:teacher.graduationYear} : undefined }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -832,7 +803,8 @@ export default function TeacherDossierPage() {
       return;
     }
     setShowOnboard(false);
-    setMsg("已办理入职，状态更新为「项目试用期」");
+    const { teacher: onboarded } = await res.json();
+    setMsg(`已办理入职，状态更新为「${onboarded.stage}」`);
     load();
   };
 
@@ -991,20 +963,7 @@ export default function TeacherDossierPage() {
   const handleEditMonthMetrics = (m: FullTeacher["teachingMetrics"][number]) => {
     setMsg("");
     setErr("");
-    setMetricsForm({
-      period: m.period,
-      s1Students: m.s1Students,
-      s2Students: m.s2Students,
-      l1Students: m.l1Students,
-      attendanceRate: m.attendanceRate,
-      trialConversionRate: m.trialConversionRate,
-      renewalRate: m.renewalRate,
-      refundRate: m.refundRate,
-      teachingComplaints: m.teachingComplaints ?? 0,
-      serviceComplaints: m.serviceComplaints ?? 0,
-      complaintSummary: m.complaintSummary || "",
-      parentFeedback: m.parentFeedback,
-    });
+    setMetricsForm(monthForm(m.period,m));
     setShowMetricsModal(true);
   };
 
@@ -1103,7 +1062,7 @@ export default function TeacherDossierPage() {
     setMsg("");
     setErr("");
     setUpdateChurnForm({
-      leaveDate: c?.leaveDate || new Date().toISOString().slice(0, 10),
+      leaveDate: c?.leaveDate || businessDate(),
       leaveCategory: c?.leaveCategory || "主动离职",
       leaveReasonPrimary: c?.leaveReasonPrimary || primaryReasonKeys[0],
       leaveReasonSecondary:
@@ -1191,16 +1150,16 @@ export default function TeacherDossierPage() {
               <Trash2 className="w-3.5 h-3.5" /> 删除档案
             </button>
           )}
-          {can("manage_teachers") && teacher.stage === "待入职" && (
+          {can("manage_teachers") && (teacher.stage === "待入职" || (teacher.stage === "岗前培训中" && !teacher.onboardDate)) && (
             <button
-              onClick={() => setShowOnboard(true)}
+              onClick={() => {setOnboardForm({...onboardForm,graduateStatus:"",confirmBackground:false});setErr("");setShowOnboard(true);}}
               className="px-3.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" /> 办理入职
             </button>
           )}
           {(can("process_churn") || can("approve_probation")) &&
-            ["项目试用期", "独立阶段"].includes(teacher.stage) && (
+            ["项目试用期", "独立阶段", "岗前培训中"].includes(teacher.stage) && teacher.onboardDate && (
               <button
                 onClick={() => setShowChurn(true)}
                 className="px-3.5 py-1.5 rounded-xl border border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
@@ -1243,7 +1202,7 @@ export default function TeacherDossierPage() {
                 )}
               </div>
               <div className="text-sm text-slate-600 mt-1">
-                {teacher.project}（{teacher.classRole} · {teacher.contractType}） · {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear}届
+                {teacher.project}（{teacher.classRole} · {teacher.contractType}） · {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear ? teacher.graduationYear+"届" : "毕业年待补录"}
               </div>
               <div className="text-xs text-slate-500 mt-1">
                 带教导师：<strong>{teacher.mentorName || "待分配"}</strong> · 培训师：{teacher.trainerName || "-"} · 入职日期：{teacher.onboardDate || "未入职"}
@@ -1538,7 +1497,9 @@ export default function TeacherDossierPage() {
                           onClick={() => {
                             setMsg("");
                             setErr("");
-                            setRevertChurnForm({ restoreStage: "项目试用期", reason: "" });
+                            const approved = teacher.probationReview?.status === "已锁定" &&
+                              teacher.probationReview.supervisorDecision === "同意转正";
+                            setRevertChurnForm({ restoreStage: approved ? "独立阶段" : "项目试用期", reason: "" });
                             setShowRevertChurn(true);
                           }}
                           className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
@@ -1660,13 +1621,19 @@ export default function TeacherDossierPage() {
 
           {tab === "mentor" && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              <GrowthPlan key={teacher.id} teacherId={teacher.id} name={teacher.name} stage={teacher.stage}
+                refreshKey={teacher.mentorshipLogs.length} className="lg:col-span-3"/>
               <div className="card-surface p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-slate-900 whitespace-nowrap">带班与转化数据</h2>
                   {can("manage_metrics") && (
                     <button
                       type="button"
-                      onClick={() => setShowMetricsModal(true)}
+                      onClick={() => {
+                        const period=businessDate().slice(0,7);
+                        setMetricsForm(monthForm(period,teacher.teachingMetrics.find(m=>m.period===period)));
+                        setErr(""); setShowMetricsModal(true);
+                      }}
                       className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Edit3 className="w-3 h-3" /> 录入/更新月度数据
@@ -1678,39 +1645,37 @@ export default function TeacherDossierPage() {
                     <div className="grid grid-cols-3 gap-2 text-center">
                       <div className="p-2.5 rounded-xl bg-indigo-50">
                         <div className="text-xs text-indigo-600">S1</div>
-                        <div className="font-extrabold text-indigo-950">{latestMetrics.s1Students}</div>
+                        <div className="font-extrabold text-indigo-950">{latestMetrics.s1Students ?? "—"}</div>
                       </div>
                       <div className="p-2.5 rounded-xl bg-sky-50">
                         <div className="text-xs text-sky-600">S2</div>
-                        <div className="font-extrabold text-sky-950">{latestMetrics.s2Students}</div>
+                        <div className="font-extrabold text-sky-950">{latestMetrics.s2Students ?? "—"}</div>
                       </div>
                       <div className="p-2.5 rounded-xl bg-teal-50">
                         <div className="text-xs text-teal-600">L1</div>
-                        <div className="font-extrabold text-teal-950">{latestMetrics.l1Students}</div>
+                        <div className="font-extrabold text-teal-950">{latestMetrics.l1Students ?? "—"}</div>
                       </div>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">体验课转化率</span>
-                      <strong className="text-indigo-700">{latestMetrics.trialConversionRate}%</strong>
+                      <strong className="text-indigo-700">{displayRate(latestMetrics,measures[0])}</strong>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">续班率</span>
-                      <strong className="text-emerald-700">{latestMetrics.renewalRate}%</strong>
+                      <strong className="text-emerald-700">{displayRate(latestMetrics,measures[1])}</strong>
                     </div>
                     <div className="flex justify-between py-1 border-b border-slate-100">
                       <span className="text-slate-500">退班率</span>
-                      <strong>{latestMetrics.refundRate}%</strong>
+                      <strong>{displayRate(latestMetrics,measures[2])}</strong>
                     </div>
                     <div className="flex justify-between py-1">
-                      <span className="text-slate-500">本月客诉（教学 / 服务）</span>
+                      <span className="text-slate-500">最新月报客诉（教学 / 服务）</span>
                       <strong
                         className={
-                          (latestMetrics.teachingComplaints ?? 0) + (latestMetrics.serviceComplaints ?? 0) > 0
-                            ? "text-rose-700"
-                            : "text-emerald-700"
+                          complaintStatus(latestMetrics).positive ? "text-rose-700" : !complaintStatus(latestMetrics).complete ? "text-amber-800" : "text-emerald-700"
                         }
                       >
-                        {latestMetrics.teachingComplaints ?? 0} 次教学 / {latestMetrics.serviceComplaints ?? 0} 次服务
+                        {latestMetrics.teachingComplaints ?? "—"} 次教学 / {latestMetrics.serviceComplaints ?? "—"} 次服务
                       </strong>
                     </div>
                     {latestMetrics.complaintSummary && (
@@ -1766,21 +1731,19 @@ export default function TeacherDossierPage() {
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
                             <span className="font-bold text-slate-800">{m.period}</span>
                             <span className="text-slate-500">
-                              转化 <strong className="text-indigo-700">{m.trialConversionRate}%</strong>
+                              转化 <strong className="text-indigo-700">{displayRate(m,measures[0])}</strong>
                             </span>
                             <span className="text-slate-500">
-                              续班 <strong className="text-emerald-700">{m.renewalRate}%</strong>
+                              续班 <strong className="text-emerald-700">{displayRate(m,measures[1])}</strong>
                             </span>
                             <span className="text-slate-500">
                               客诉{" "}
                               <strong
                                 className={
-                                  (m.teachingComplaints ?? 0) + (m.serviceComplaints ?? 0) > 0
-                                    ? "text-rose-700"
-                                    : "text-emerald-700"
+                                  complaintStatus(m).positive ? "text-rose-700" : !complaintStatus(m).complete ? "text-amber-800" : "text-emerald-700"
                                 }
                               >
-                                {(m.teachingComplaints ?? 0) + (m.serviceComplaints ?? 0)} 次
+                                {m.teachingComplaints ?? "—"} 教学 / {m.serviceComplaints ?? "—"} 服务
                               </strong>
                             </span>
                           </div>
@@ -1911,7 +1874,7 @@ export default function TeacherDossierPage() {
                                 <input
                                   value={alertNote}
                                   onChange={(e) => setAlertNote(e.target.value)}
-                                  placeholder="选填：补充企微/教研跟进结论（留空将自动记录已企微沟通）..."
+                                  placeholder="选填：补充企微/教研跟进结论（留空仅记录解除操作）..."
                                   className="input-refined flex-1 px-2.5 py-1 text-xs"
                                 />
                                 <button
@@ -1964,7 +1927,9 @@ export default function TeacherDossierPage() {
 
           {/* Tab 4: 5-Step Locked Probation Review */}
           {tab === "probation" && (() => {
-            const recommendedBiz = calcRecommendedBusinessScore(latestMetrics);
+            const reference = teacher.teachingMetrics.find(m=>m.period===quality.period && teacher.onboardDate && m.period>=teacher.onboardDate.slice(0,7));
+            const recommendedBiz = calcRecommendedBusinessScore(reference);
+            const escalation = !isManagerActor && (quality.needsReview || supForm.supervisorDecision!=="同意转正");
             let historyList: Array<{
               round: number;
               step: string;
@@ -1974,6 +1939,7 @@ export default function TeacherDossierPage() {
               score?: number;
               comment: string;
               extendDays?: number;
+              quality?: QualityCheck;
               at: string;
             }> = [];
             if (teacher.probationReview?.reviewHistoryJson) {
@@ -2010,7 +1976,7 @@ export default function TeacherDossierPage() {
                     <div className="text-xs text-slate-500">
                       权重：导师 {config.mentorWeight}% / 转化 {config.businessWeight}% / 日常 {config.dailyWeight}%
                     </div>
-                    {isLocked && can("unlock_locked_records") && (
+                    {isLocked && !teacher.churnRecord && can("unlock_locked_records") && (
                       <button
                         type="button"
                         onClick={handleAdminUnlock}
@@ -2104,51 +2070,32 @@ export default function TeacherDossierPage() {
                   )}
                 </form>
 
-                {/* Recent 3-month Teaching & Service Complaint Tracking Strip */}
-                {teacher.teachingMetrics.length > 0 && (
-                  <div className="card-surface p-4 space-y-2.5 border border-slate-200/80">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-800">
-                        近 3 个月教学 / 服务客诉变化追踪（转正重点核查项）
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        最近 {Math.min(3, teacher.teachingMetrics.length)} 个周期
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                      {teacher.teachingMetrics.slice(0, 3).map((m) => {
-                        const tc = m.teachingComplaints ?? 0;
-                        const sc = m.serviceComplaints ?? 0;
-                        const total = tc + sc;
-                        return (
-                          <div
-                            key={m.id}
-                            className={`p-3 rounded-xl border ${
-                              total > 0
-                                ? "bg-rose-50/60 border-rose-200"
-                                : "bg-emerald-50/50 border-emerald-200"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between font-bold">
-                              <span className="text-slate-700">{m.period}</span>
-                              <span className={total > 0 ? "text-rose-700" : "text-emerald-700"}>
-                                {total > 0 ? `共 ${total} 次客诉` : "零客诉 ✓"}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-600 mt-1">
-                              教学客诉 {tc} 次 · 服务客诉 {sc} 次
-                            </div>
-                            {m.complaintSummary && (
-                              <div className="text-[11px] text-slate-500 mt-1 line-clamp-2" title={m.complaintSummary}>
-                                摘要：{m.complaintSummary}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                <section className="card-surface space-y-3 p-4 text-xs">
+                  <h3 className="text-sm font-bold">转正月报核查 · {quality.period}</h3>
+                  <p className="leading-5 text-slate-600">取初审前一个自然月，复核沿用初审月份。后续已登记客诉一并核实。空白项不按零处理。</p>
+                  <p className={quality.needsReview?"font-semibold text-amber-800":"text-teal-800"}>{qualityText(quality)}</p>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {[0,1,2].map(i=>{
+                      const period=monthBefore(quality.period,i);
+                      const m=teacher.teachingMetrics.find(row=>row.period===period);
+                      const active=teacher.onboardDate && teacher.onboardDate.slice(0,7)<=period;
+                      const status=complaintStatus(m);
+                      return <div key={period} className="rounded-xl bg-slate-50 p-3 leading-5">
+                        <strong>{period}</strong>
+                        {active ? <>
+                          <p className={status.positive?"text-rose-700":status.complete?"text-teal-700":"text-amber-800"}>{status.label}</p>
+                          <p>教学 {m?.teachingComplaints??"—"} · 服务 {m?.serviceComplaints??"—"}</p>
+                          {m?.complaintSummary && <p className="break-words">{m.complaintSummary}</p>}
+                        </> : <p>不在入职范围</p>}
+                      </div>;
+                    })}
                   </div>
-                )}
+                  {teacher.teachingMetrics.filter(m=>quality.later.includes(m.period)).map(m=>
+                    <p key={m.period} className="break-words text-rose-700">{m.period} 教学 {m.teachingComplaints??"—"} · 服务 {m.serviceComplaints??"—"} {m.complaintSummary}</p>)}
+                  {reference && <p className="leading-5">{quality.period} · {quality.rates.join(" · ")}</p>}
+                  {recommendedBiz===null && <p>四项比例未齐或暂无业务机会，不生成业务参考分。</p>}
+                  {quality.needsReview && !isLocked && <p className="leading-5 text-amber-800">主管提交后由项目经理、教管经理或总监核实。可先补录月报，已进入复核时可退回重评。</p>}
+                </section>
 
                 {/* 岗前训练营表现参考卡：供主管核定项目日常分时旁侧参考 */}
                 {teacher.onboardingSummary && (
@@ -2240,7 +2187,7 @@ export default function TeacherDossierPage() {
                     <>
                       {probStatus === "待复核" && (
                         <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                          该新师转正结论为「延期/终止试用」或当月存在客诉记录，已触发复核升级；
+                          {quality.needsReview ? qualityText(quality) : "延期或终止试用需复核"}。
                           {isManagerActor
                             ? "请您（项目经理/教管中心/总监）确认复核结论后最终锁定。"
                             : "当前等待项目经理、教学管理中心经理或总监最终复核锁定。"}
@@ -2255,7 +2202,7 @@ export default function TeacherDossierPage() {
                             {canApproveOrReview && recommendedBiz !== null && (
                               <button
                                 type="button"
-                                onClick={() => setSupForm({ ...supForm, businessScore: recommendedBiz })}
+                                onClick={() => setSupForm({ ...supForm, businessScore: String(recommendedBiz) })}
                                 className="text-[11px] text-indigo-600 hover:underline font-semibold cursor-pointer"
                               >
                                 测算参考：{recommendedBiz}分
@@ -2267,9 +2214,10 @@ export default function TeacherDossierPage() {
                             min={0}
                             max={100}
                             disabled={!canApproveOrReview}
+                            required step="any" placeholder="请核实后评分"
                             value={supForm.businessScore}
                             onChange={(e) =>
-                              setSupForm({ ...supForm, businessScore: Number(e.target.value) })
+                              setSupForm({ ...supForm, businessScore: e.target.value })
                             }
                             className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
                           />
@@ -2283,9 +2231,10 @@ export default function TeacherDossierPage() {
                             min={0}
                             max={100}
                             disabled={!canApproveOrReview}
+                            required step="any" placeholder="请核实后评分"
                             value={supForm.dailyScore}
                             onChange={(e) =>
-                              setSupForm({ ...supForm, dailyScore: Number(e.target.value) })
+                              setSupForm({ ...supForm, dailyScore: e.target.value })
                             }
                             className="input-refined w-full px-3 py-2 font-semibold disabled:bg-slate-100"
                           />
@@ -2329,9 +2278,10 @@ export default function TeacherDossierPage() {
                       )}
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见（退回重评时必填）</label>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">审批意见（退回重评时必填）{isManagerActor && quality.needsReview && " · 请填写核实依据"}</label>
                         <input
                           disabled={!canApproveOrReview}
+                          required={isManagerActor && quality.needsReview}
                           value={supForm.supervisorComment}
                           onChange={(e) =>
                             setSupForm({ ...supForm, supervisorComment: e.target.value })
@@ -2366,8 +2316,8 @@ export default function TeacherDossierPage() {
                             className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                           >
                             <CheckCircle2 className="w-4 h-4" />{" "}
-                            {canManagerReview
-                              ? "复核通过并锁定"
+                            {escalation ? "提交经理复核" : canManagerReview
+                              ? "确认复核结论"
                               : supForm.supervisorDecision === "延期"
                                 ? "确认延期观察"
                                 : "确认终审并锁定"}
@@ -2399,6 +2349,7 @@ export default function TeacherDossierPage() {
                               {h.extendDays ? ` (${h.extendDays}天)` : ""}
                             </span>
                           )}
+                          {h.quality && <span className="w-full text-teal-800">{qualityText(h.quality)} {h.quality.rates?.join(" · ")}</span>}
                           {h.comment && <span className="text-slate-600">{h.comment}</span>}
                         </div>
                       ))}
@@ -2415,12 +2366,14 @@ export default function TeacherDossierPage() {
       <ModalPortal open={showOnboard} onClose={() => setShowOnboard(false)}>
         <form onSubmit={handleOnboard} className="space-y-4">
           <h2 className="text-lg font-extrabold text-slate-900">办理入职：{teacher.name}</h2>
+          <p className="text-xs text-slate-600">已排入进行中岗前营的新师将进入岗前培训，其余新师直接进入项目试用期。</p>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">入职日期</label>
               <input
                 type="date"
                 required
+                max={businessDate()}
                 value={onboardForm.onboardDate}
                 onChange={(e) => setOnboardForm({ ...onboardForm, onboardDate: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -2438,6 +2391,25 @@ export default function TeacherDossierPage() {
               </select>
             </div>
           </div>
+          <div className="space-y-3 rounded-xl bg-slate-50 p-3 text-sm">
+            <label className="block font-semibold">入职时毕业身份
+              <select aria-label="入职时毕业身份" value={onboardForm.graduateStatus}
+                onChange={e=>setOnboardForm({...onboardForm,graduateStatus:e.target.value})}
+                className="input-refined mt-1 w-full px-3 py-2">
+                <option value="">暂未核实</option>
+                {graduateStatuses.map(x=><option key={x}>{x}</option>)}
+              </select>
+            </label>
+            <p>专业类别 · {teacher.majorCategory || "待补录"}　学校标签 · {teacher.schoolTag || "待补录"}　毕业年份 · {teacher.graduationYear || "待补录"}</p>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={onboardForm.confirmBackground}
+                disabled={!knownCategory(teacher.majorCategory) && !knownCategory(teacher.schoolTag) && !teacher.graduationYear}
+                onChange={e=>setOnboardForm({...onboardForm,confirmBackground:e.target.checked})}/>
+              已核实以上档案中有值的项目
+            </label>
+            <p className="text-xs leading-5 text-slate-600">毕业身份单独记录。未核实的资料可留空，不影响入职。首次入职记录不随后续改档变化。</p>
+          </div>
+          {err && <p role="alert" className="text-sm text-rose-700">{err}</p>}
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
@@ -2466,6 +2438,8 @@ export default function TeacherDossierPage() {
               <input
                 type="date"
                 required
+                min={teacher.onboardDate || undefined}
+                max={businessDate()}
                 value={churnForm.leaveDate}
                 onChange={(e) => setChurnForm({ ...churnForm, leaveDate: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -2668,13 +2642,24 @@ export default function TeacherDossierPage() {
                 onChange={(e) => setProfileForm({ ...profileForm, schoolTag: e.target.value })}
                 className="input-refined w-full px-2.5 py-1.5"
               >
-                {SCHOOL_TAGS.map((s) => (
+                {Array.from(new Set(["待补录",...schoolTypes,profileForm.schoolTag])).map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
                 ))}
               </select>
             </div>
+            <label>专业类别
+              <select value={profileForm.majorCategory} className="input-refined w-full px-2.5 py-1.5"
+                onChange={e=>setProfileForm({...profileForm,majorCategory:e.target.value})}>
+                {Array.from(new Set(["待补录",...majorTypes,profileForm.majorCategory])).map(v=><option key={v}>{v}</option>)}
+              </select>
+            </label>
+            <label>毕业年份
+              <input type="number" min={1900} max={2099} placeholder="待补录" value={profileForm.graduationYear || ""}
+                className="input-refined w-full px-2.5 py-1.5"
+                onChange={e=>setProfileForm({...profileForm,graduationYear:Number(e.target.value)})}/>
+            </label>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">意向项目</label>
               <select
@@ -3031,111 +3016,33 @@ export default function TeacherDossierPage() {
               <label className="block font-semibold text-slate-600 mb-1">统计月份 (YYYY-MM)</label>
               <input
                 required
-                value={metricsForm.period}
-                onChange={(e) => setMetricsForm({ ...metricsForm, period: e.target.value })}
-                placeholder="2026-11"
+                type="month" aria-label="统计月份" value={metricsForm.period}
+                onChange={e=>setMetricsForm(monthForm(e.target.value,teacher.teachingMetrics.find(m=>m.period===e.target.value)))}
                 className="input-refined w-full px-3 py-2 font-bold"
               />
             </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">S1 学员数</label>
-              <input
-                type="number"
-                min={0}
-                value={metricsForm.s1Students}
-                onChange={(e) => setMetricsForm({ ...metricsForm, s1Students: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">S2 学员数</label>
-              <input
-                type="number"
-                min={0}
-                value={metricsForm.s2Students}
-                onChange={(e) => setMetricsForm({ ...metricsForm, s2Students: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">L1 学员数</label>
-              <input
-                type="number"
-                min={0}
-                value={metricsForm.l1Students}
-                onChange={(e) => setMetricsForm({ ...metricsForm, l1Students: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">学员出勤率 (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                max={100}
-                value={metricsForm.attendanceRate}
-                onChange={(e) => setMetricsForm({ ...metricsForm, attendanceRate: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">体验课转化率 (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                max={100}
-                value={metricsForm.trialConversionRate}
-                onChange={(e) => setMetricsForm({ ...metricsForm, trialConversionRate: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2 font-bold"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">续班率 (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                max={100}
-                value={metricsForm.renewalRate}
-                onChange={(e) => setMetricsForm({ ...metricsForm, renewalRate: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2 font-bold"
-              />
-            </div>
-            <div className="col-span-2">
-              <label className="block font-semibold text-slate-600 mb-1">退班率 (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                min={0}
-                max={100}
-                value={metricsForm.refundRate}
-                onChange={(e) => setMetricsForm({ ...metricsForm, refundRate: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">教学客诉次数</label>
-              <input
-                type="number"
-                min={0}
-                value={metricsForm.teachingComplaints}
-                onChange={(e) => setMetricsForm({ ...metricsForm, teachingComplaints: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">服务客诉次数</label>
-              <input
-                type="number"
-                min={0}
-                value={metricsForm.serviceComplaints}
-                onChange={(e) => setMetricsForm({ ...metricsForm, serviceComplaints: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
+            {counts.map(([key,label])=><label key={key}>{label}
+              <input className="input-refined mt-1 w-full px-2 py-2" type="number" min="0" placeholder="待补录"
+                value={metricsForm[key]} onChange={e=>setMetricsForm({...metricsForm,[key]:e.target.value})}/>
+            </label>)}
           </div>
+          <p className="text-xs leading-5 text-slate-600">空白为未知，机会数填 0 表示无机会。填写人数后自动计算比例。只有百分比时可单填，无法用于跨月研究。切换月份将载入该月已保存的数据。</p>
+          {measures.map(d=>{
+            const hasPair=metricsForm[d.base]!=="" || metricsForm[d.count]!=="";
+            const rate=Number(metricsForm[d.base])>0 && metricsForm[d.count]!=="" ? String(Number((100*Number(metricsForm[d.count])/Number(metricsForm[d.base])).toFixed(2))) : "";
+            return <fieldset key={d.id} className="grid grid-cols-3 gap-2 text-xs">
+              {([[d.count,d.hit],[d.base,d.total],[d.rate,d.title+" %"]] as const).map(([key,label])=>{
+                const auto=key===d.rate && hasPair;
+                return <label key={key} className="min-w-0">{label}
+                  <input type="number" min={0} step={key===d.rate?"any":1} max={key===d.rate?100:undefined}
+                    className="input-refined mt-1 w-full px-2 py-2 read-only:bg-slate-100" readOnly={auto}
+                    aria-label={label} value={auto?rate:metricsForm[key]} placeholder={auto && metricsForm[d.base]==="0"?"无机会":"待补录"}
+                    onChange={e=>setMetricsForm({...metricsForm,[d.rate]:"",[key]:e.target.value})}/>
+                </label>;
+              })}
+            </fieldset>;
+          })}
+          {err && <p role="alert" className="text-xs text-rose-700">{err}</p>}
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1">客诉具体情况摘要（有客诉时必填）</label>
             <input
@@ -3183,8 +3090,8 @@ export default function TeacherDossierPage() {
             <h2 className="text-lg font-extrabold text-slate-900">确认删除月度业务数据？</h2>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
               即将删除 {teacher.name} 的 <strong>{deleteMetricsTarget.period}</strong> 月度数据
-              （体验转化 {deleteMetricsTarget.trialConversionRate}% · 续班 {deleteMetricsTarget.renewalRate}% ·
-              客诉 {(deleteMetricsTarget.teachingComplaints ?? 0) + (deleteMetricsTarget.serviceComplaints ?? 0)} 次）。
+              （体验转化 {displayRate(deleteMetricsTarget,measures[0])} · 续班 {displayRate(deleteMetricsTarget,measures[1])} ·
+              客诉 {deleteMetricsTarget.teachingComplaints ?? "—"} 教学 / {deleteMetricsTarget.serviceComplaints ?? "—"} 服务）。
               该操作仅用于误录删除，将写入操作审计留痕且不可恢复。
             </div>
             <div className="flex justify-end gap-2 pt-1">
@@ -3365,6 +3272,8 @@ export default function TeacherDossierPage() {
               <input
                 type="date"
                 required
+                min={teacher.churnRecord?.onboardDate || teacher.onboardDate || undefined}
+                max={businessDate()}
                 value={updateChurnForm.leaveDate}
                 onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, leaveDate: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -3480,6 +3389,7 @@ export default function TeacherDossierPage() {
               }
               className="input-refined w-full px-3 py-2 text-sm"
             >
+              {teacher.hasActiveCamp && <option value="岗前培训中">岗前培训中（仍在营）</option>}
               <option value="项目试用期">项目试用期（继续带教观察）</option>
               <option value="独立阶段">独立阶段（已转正状态）</option>
             </select>

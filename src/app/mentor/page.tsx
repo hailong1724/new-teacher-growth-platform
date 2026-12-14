@@ -1,5 +1,10 @@
 "use client";
 
+import { MentorDraft } from "@/components/GrowthAssistant";
+import { ObservationFields } from "@/components/ObservationFields";
+import { courses, type Observation, type PracticeQueue } from "@/lib/practice";
+import { GrowthPlan } from "@/components/GrowthPlan";
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -9,7 +14,6 @@ import {
   MessageSquareReply,
   Pencil,
   PlusCircle,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
@@ -19,11 +23,14 @@ import {
   MENTOR_QUICK_STRENGTHS,
   getMentorOverdueThresholdDays,
   getTeacherRiskBadges,
-  parseStringListJson,
 } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
+import { growthStages, type GrowthSummary } from "@/lib/growth";
 
 interface MentorTeacher {
+  mentorId: string | null;
+  growthSummary?: GrowthSummary;
+  practiceQueue?: PracticeQueue;
   id: string;
   name: string;
   project: string;
@@ -33,28 +40,16 @@ interface MentorTeacher {
   isUngraduated: boolean;
   majorCategory: string;
   hasCivilServicePlan: boolean;
-  priorBackground?: string;
-  commStyleSummary?: string;
-  preService?: {
-    totalPoints: number;
-    subjectTestScore?: number | null;
-    focusTagsJson?: string;
-    first4WeeksFocus: string;
-  } | null;
-  finalExams?: Array<{
-    judgeName: string;
-    improvements: string;
-    strengths: string;
-  }>;
   probationReview?: { status: string; extendUntil?: string | null } | null;
   teachingMetrics: Array<{
-    s1Students: number;
-    s2Students: number;
-    l1Students: number;
-    trialConversionRate: number;
-    renewalRate: number;
+    s1Students: number|null;
+    s2Students: number|null;
+    l1Students: number|null;
+    trialConversionRate: number|null;
+    renewalRate: number|null;
   }>;
   mentorshipLogs: Array<{
+    observation?: Observation | null;
     id: string;
     logType: string;
     courseLevel: string;
@@ -84,14 +79,16 @@ export default function MentorWorkbenchPage() {
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [pointsThreshold, setPointsThreshold] = useState(50);
   const [activeId, setActiveId] = useState("");
+  const [editVersion, setEditVersion] = useState(0);
   const [logForm, setLogForm] = useState({
+    observation: null as Observation | null,
     logType: "磨课记录",
     courseLevel: "体验课",
-    score: "85",
+    score: "",
     strengths: "",
     improvements: "",
     prevIssueImproved: "",
-    scenarioSimulated: true,
+    scenarioSimulated: false,
     assistType: "",
   });
   const [replyDraftMap, setReplyDraftMap] = useState<Record<string, string>>({});
@@ -112,6 +109,7 @@ export default function MentorWorkbenchPage() {
     teacherName: string;
   } | null>(null);
   const [editLogForm, setEditLogForm] = useState({
+    observation: null as Observation | null,
     courseLevel: "体验课",
     score: "",
     strengths: "",
@@ -131,7 +129,7 @@ export default function MentorWorkbenchPage() {
       fetch("/api/config").then((r) => r.json()),
     ]).then(([tRes, cRes]) => {
       const list = ((tRes.teachers || []) as MentorTeacher[]).filter((t) =>
-        ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage)
+        growthStages.includes(t.stage) && !!user?.mentorProfileId && t.mentorId === user.mentorProfileId
       );
       setTeachers(list);
       if ((!activeId || !list.some((t) => t.id === activeId)) && list[0]) {
@@ -150,13 +148,19 @@ export default function MentorWorkbenchPage() {
   };
 
   useEffect(() => {
-    load();
+    if (user) load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [user]);
 
   const visibleTeachers =
     stageGroup === "全部" ? teachers : teachers.filter((t) => t.stage === stageGroup);
-  const activeTeacher = teachers.find((t) => t.id === activeId) || visibleTeachers[0];
+  const activeTeacher = visibleTeachers.find((t) => t.id === activeId) || visibleTeachers[0];
+
+  useEffect(() => {
+    setLogForm(prev => ({ ...prev, observation: null, strengths: "", improvements: "", prevIssueImproved: "", assistType: "", scenarioSimulated: false, score: "" }));
+    setToast("");
+    setErr("");
+  }, [activeTeacher?.id]);
 
   const nowMs = Date.now();
   const probationTeachers = teachers.filter((t) => t.stage === "项目试用期");
@@ -166,7 +170,7 @@ export default function MentorWorkbenchPage() {
       mentorOverdueDays,
       mentorOverdueDaysLate
     );
-    const latest = t.mentorshipLogs[0];
+    const latest = t.mentorshipLogs.find(l => l.logType !== "新师自打卡");
     if (!latest) return true;
     const diffDays = (nowMs - new Date(latest.logDate).getTime()) / (1000 * 86400);
     return diffDays > threshold;
@@ -217,6 +221,7 @@ export default function MentorWorkbenchPage() {
     teacherName: string
   ) => {
     setEditLogForm({
+      observation: l.observation ?? null,
       courseLevel: l.courseLevel || "体验课",
       score: l.score != null ? String(l.score) : "",
       strengths: l.strengths || "",
@@ -236,6 +241,7 @@ export default function MentorWorkbenchPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "edit_log",
+        observation: editLogTarget.log.logType === "新师自打卡" ? undefined : editLogForm.observation,
         id: editLogTarget.log.id,
         courseLevel: editLogForm.courseLevel,
         score: editLogForm.score,
@@ -252,6 +258,7 @@ export default function MentorWorkbenchPage() {
       return;
     }
     setEditLogTarget(null);
+    setEditVersion(v => v + 1);
     setToast(`已修订 ${editLogTarget.teacherName} 的「${editLogTarget.log.logType}」`);
     load();
   };
@@ -276,6 +283,10 @@ export default function MentorWorkbenchPage() {
     e.preventDefault();
     const targetId = activeTeacher?.id;
     if (!targetId) return;
+    if (!logForm.observation && !logForm.strengths.trim() && !logForm.improvements.trim()) {
+      setErr("请至少填写一项观察、亮点或待改进项。");
+      return;
+    }
     setErr("");
     const res = await fetch("/api/mentorship", {
       method: "POST",
@@ -289,6 +300,9 @@ export default function MentorWorkbenchPage() {
       setToast(`已保存 ${activeTeacher?.name} 的「${logForm.logType}」`);
       setLogForm({
         ...logForm,
+        score: "",
+        scenarioSimulated: false,
+        observation: null,
         strengths: "",
         improvements: "",
         prevIssueImproved: "",
@@ -389,7 +403,9 @@ export default function MentorWorkbenchPage() {
                 >
                   <span>{t.name}</span>
                   <span className={`text-[10px] ${selected ? "text-indigo-100" : "text-slate-400"}`}>
-                    第{t.onboardWeeks}周
+                    {t.practiceQueue?.some(item => item.owner === "导师") ? "待复查" : t.growthSummary?.pending ? `待验证 ${t.growthSummary.pending}` :
+                      t.growthSummary?.due ? `到期 ${t.growthSummary.due}` :
+                      t.growthSummary && !t.growthSummary.received ? "待交接" : `第${t.onboardWeeks}周`}
                   </span>
                 </button>
               );
@@ -455,23 +471,32 @@ export default function MentorWorkbenchPage() {
                     <div className="p-2 rounded-lg bg-slate-50">
                       <div className="text-slate-400">学员量</div>
                       <div className="font-bold text-slate-800">
-                        {m ? m.s1Students + m.s2Students + m.l1Students : 0}人
+                        {m && m.s1Students!=null && m.s2Students!=null && m.l1Students!=null ? (m.s1Students+m.s2Students+m.l1Students)+"人":"—"}
                       </div>
                     </div>
                     <div className="p-2 rounded-lg bg-indigo-50/70">
                       <div className="text-indigo-600">体验转化</div>
                       <div className="font-bold text-indigo-900">
-                        {m ? `${m.trialConversionRate}%` : "-"}
+                        {m?.trialConversionRate!=null ? `${m.trialConversionRate}%` : "-"}
                       </div>
                     </div>
                     <div className="p-2 rounded-lg bg-emerald-50/70">
                       <div className="text-emerald-600">续班率</div>
                       <div className="font-bold text-emerald-900">
-                        {m ? `${m.renewalRate}%` : "-"}
+                        {m?.renewalRate!=null ? `${m.renewalRate}%` : "-"}
                       </div>
                     </div>
                   </div>
 
+                  {t.growthSummary && <p className="mt-3 text-xs font-semibold text-indigo-700">
+                    {t.growthSummary.received ? "已交接" : "待交接"} · {t.growthSummary.open} 项进行中
+                    {t.growthSummary.pending > 0 && ` · ${t.growthSummary.pending} 项待验证`}
+                    {t.growthSummary.due > 0 && ` · ${t.growthSummary.due} 项到期`}
+                  </p>}
+                  {t.practiceQueue?.filter(item => item.owner === "导师").map(item =>
+                    <p key={item.course} className="mt-2 text-xs font-semibold text-amber-800">
+                      {item.course} · {item.label} · {item.dueDate} 复查
+                    </p>)}
                   {badges.length > 0 && (
                     <div className="flex flex-wrap gap-1 mt-2.5">
                       {badges.map((b, i) => (
@@ -491,6 +516,9 @@ export default function MentorWorkbenchPage() {
 
           {activeTeacher && (
             <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+              <GrowthPlan key={activeTeacher.id} teacherId={activeTeacher.id} stage={activeTeacher.stage}
+                name={activeTeacher.name} className="lg:col-span-5" onChanged={load}
+                refreshKey={activeTeacher.mentorshipLogs.length + ":" + editVersion}/>
               <form onSubmit={handleSubmit} className="lg:col-span-2 card-surface p-5 space-y-4">
                 <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
                   <PlusCircle className="w-4 h-4 text-indigo-600" />
@@ -508,15 +536,16 @@ export default function MentorWorkbenchPage() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">类型</label>
                     <select
-                      value={logForm.logType}
+                      aria-label="记录类型" value={logForm.logType}
                       onChange={(e) => setLogForm({ ...logForm, logType: e.target.value })}
                       className="input-refined w-full px-2 py-2"
                     >
                       <option value="磨课记录">磨课记录</option>
+                      <option value="带教观察">带教观察</option>
                       <option value="线下督课">线下督课</option>
                       <option value="线上督课">线上督课</option>
                     </select>
@@ -524,18 +553,18 @@ export default function MentorWorkbenchPage() {
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">课级</label>
                     <select
-                      value={logForm.courseLevel}
+                      aria-label="记录课型" value={logForm.courseLevel}
                       onChange={(e) => setLogForm({ ...logForm, courseLevel: e.target.value })}
                       className="input-refined w-full px-2 py-2"
                     >
-                      {["体验课", "S1", "S2", "L1", "常规课"].map((lv) => (
+                      {courses.map((lv) => (
                         <option key={lv} value={lv}>{lv}</option>
                       ))}
                     </select>
                   </div>
-                  <div>
+                  <div className="col-span-2">
                     <div className="flex items-center justify-between mb-1">
-                      <label className="font-semibold text-slate-600">评分</label>
+                      <label className="font-semibold text-slate-600">评分（选填）</label>
                       <div className="flex gap-1">
                         {["95", "88", "80", "72"].map((preset) => (
                           <button
@@ -557,6 +586,7 @@ export default function MentorWorkbenchPage() {
                       type="number"
                       min={0}
                       max={100}
+                      aria-label="评分" placeholder="未评分"
                       value={logForm.score}
                       onChange={(e) => setLogForm({ ...logForm, score: e.target.value })}
                       className="input-refined w-full px-2 py-2 font-bold"
@@ -564,6 +594,17 @@ export default function MentorWorkbenchPage() {
                   </div>
                 </div>
 
+                {can("record_mentorship") && <MentorDraft
+                  key={activeTeacher.id + ":" + activeTeacher.mentorshipLogs.length}
+                  teacherId={activeTeacher.id} course={logForm.courseLevel}
+                  apply={draft => setLogForm(prev => ({ ...prev,
+                    strengths: prev.strengths.trim() ? prev.strengths : draft.strengths,
+                    improvements: prev.improvements.trim() ? prev.improvements : draft.improvements,
+                    observation: prev.observation ?? draft.observation,
+                  }))}/>}
+                <p className="text-xs text-slate-500">能力观察、亮点和待改进项至少填写一项，未观察到的内容可以留空。</p>
+                {logForm.logType==="磨课记录" && <p className="text-xs leading-5 text-amber-800">磨课按演练记录。观察实际家长反馈、协同交接等任务时，请将类型改为“带教观察”。</p>}
+                <ObservationFields role={activeTeacher.classRole} course={logForm.courseLevel} value={logForm.observation} change={observation => setLogForm({ ...logForm, observation })}/>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     上次重点问题跟进改善情况
@@ -596,7 +637,7 @@ export default function MentorWorkbenchPage() {
                   </div>
                   <textarea
                     rows={2}
-                    required
+                    required={!logForm.observation && !logForm.improvements.trim()}
                     value={logForm.strengths}
                     onChange={(e) => setLogForm({ ...logForm, strengths: e.target.value })}
                     className="input-refined w-full px-3 py-2 text-xs"
@@ -619,7 +660,7 @@ export default function MentorWorkbenchPage() {
                   </div>
                   <textarea
                     rows={2}
-                    required
+                    required={!logForm.observation && !logForm.strengths.trim()}
                     value={logForm.improvements}
                     onChange={(e) => setLogForm({ ...logForm, improvements: e.target.value })}
                     className="input-refined w-full px-3 py-2 text-xs"
@@ -670,67 +711,6 @@ export default function MentorWorkbenchPage() {
               </form>
 
               <div className="lg:col-span-3 space-y-4">
-                {(activeTeacher.preService ||
-                  (activeTeacher.finalExams && activeTeacher.finalExams.length > 0) ||
-                  activeTeacher.priorBackground ||
-                  activeTeacher.commStyleSummary) && (() => {
-                  const focusTags = parseStringListJson(activeTeacher.preService?.focusTagsJson);
-                  const examHints = (activeTeacher.finalExams || [])
-                    .map((ex) => ex.improvements)
-                    .filter(Boolean);
-                  return (
-                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
-                          <Sparkles className="w-4 h-4 text-amber-600" />
-                          职前与终试移交交接清单
-                        </div>
-                        {activeTeacher.preService?.subjectTestScore != null && (
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-900 font-bold">
-                            功底测：{activeTeacher.preService.subjectTestScore}分
-                          </span>
-                        )}
-                      </div>
-                      {focusTags.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {focusTags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="text-[11px] px-2 py-0.5 rounded-full bg-white text-amber-900 border border-amber-200 font-semibold"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {activeTeacher.preService?.first4WeeksFocus && (
-                        <p className="text-xs text-amber-950 leading-relaxed">
-                          <strong>前 4 周带教重点：</strong>
-                          {activeTeacher.preService.first4WeeksFocus}
-                        </p>
-                      )}
-                      {examHints.length > 0 && (
-                        <p className="text-xs text-slate-700 leading-relaxed">
-                          <strong>终试评委建议重点跟进：</strong>
-                          {examHints.join("；")}
-                        </p>
-                      )}
-                      {activeTeacher.priorBackground && (
-                        <p className="text-xs text-slate-700 leading-relaxed">
-                          <strong>过往背景与特长：</strong>
-                          {activeTeacher.priorBackground}
-                        </p>
-                      )}
-                      {activeTeacher.commStyleSummary && (
-                        <p className="text-xs text-indigo-900 leading-relaxed bg-white/70 px-2.5 py-1.5 rounded-lg border border-amber-200/70">
-                          <strong>脱敏沟通风格与带教建议：</strong>
-                          {activeTeacher.commStyleSummary}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })()}
-
                 <div className="card-surface p-5 space-y-3">
                   <h3 className="font-bold text-slate-900 text-sm">
                     {activeTeacher.name} · 历史带教与自打卡记录
@@ -799,6 +779,9 @@ export default function MentorWorkbenchPage() {
                           </>
                         )}
                       </div>
+                      {l.observation && <p className="break-words text-teal-800">
+                        {l.observation.dimension} · {l.observation.setting} · {l.observation.level}　{l.observation.evidence}
+                      </p>}
                       {l.strengths && <p className="text-slate-700">优势：{l.strengths}</p>}
                       {l.improvements && <p className="text-slate-700">改进/困惑：{l.improvements}</p>}
                       {l.mentorReply && (
@@ -852,7 +835,7 @@ export default function MentorWorkbenchPage() {
                   onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
                   className="input-refined w-full px-2 py-2"
                 >
-                  {["体验课", "S1", "S2", "L1", "常规课"].map((lv) => (
+                  {courses.map((lv) => (
                     <option key={lv} value={lv}>{lv}</option>
                   ))}
                 </select>
@@ -879,6 +862,8 @@ export default function MentorWorkbenchPage() {
                 />
               </div>
             </div>
+            {editLogTarget?.log.logType !== "新师自打卡" && <ObservationFields role={activeTeacher?.classRole??""} course={editLogForm.courseLevel} value={editLogForm.observation}
+              change={observation => setEditLogForm({ ...editLogForm, observation })}/>}
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div>
                 <label className="block font-semibold text-slate-600 mb-1">上次重点问题跟进</label>
@@ -915,7 +900,7 @@ export default function MentorWorkbenchPage() {
               <label className="block text-xs font-semibold text-slate-600 mb-1">优势亮点</label>
               <textarea
                 rows={2}
-                required
+                required={!editLogForm.observation && !editLogForm.improvements.trim()}
                 value={editLogForm.strengths}
                 onChange={(e) => setEditLogForm({ ...editLogForm, strengths: e.target.value })}
                 className="input-refined w-full px-3 py-2 text-xs"
@@ -925,7 +910,7 @@ export default function MentorWorkbenchPage() {
               <label className="block text-xs font-semibold text-slate-600 mb-1">待改进项</label>
               <textarea
                 rows={2}
-                required
+                required={!editLogForm.observation && !editLogForm.strengths.trim()}
                 value={editLogForm.improvements}
                 onChange={(e) => setEditLogForm({ ...editLogForm, improvements: e.target.value })}
                 className="input-refined w-full px-3 py-2 text-xs"

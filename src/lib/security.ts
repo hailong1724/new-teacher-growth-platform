@@ -37,9 +37,13 @@ export function verifyPassword(plain: string, stored: string): boolean {
 /**
  * 生成带 HMAC-SHA256 签名与过期时间戳的 Session Token。
  */
-export function signSessionToken(userId: string): string {
+export function credentialTag(stored:string) {
+  return crypto.createHmac("sha256",getSessionSecret()).update("credential:"+stored).digest("base64url");
+}
+
+export function signSessionToken(userId: string, tag?:string): string {
   const exp = Math.floor(Date.now() / 1000) + SESSION_MAX_AGE_SECONDS;
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp }), "utf8").toString(
+  const payload = Buffer.from(JSON.stringify({ uid: userId, exp, tag }), "utf8").toString(
     "base64url"
   );
   const sig = crypto
@@ -52,7 +56,7 @@ export function signSessionToken(userId: string): string {
 /**
  * 验签并解析 Session Token；伪造或过期均返回 null。
  */
-export function verifySessionToken(token?: string | null): { uid: string } | null {
+export function verifySessionToken(token?: string | null): { uid: string; tag?:string } | null {
   if (!token || !token.includes(".")) return null;
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return null;
@@ -68,13 +72,14 @@ export function verifySessionToken(token?: string | null): { uid: string } | nul
 
     const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
       uid?: unknown;
+      tag?: unknown;
       exp?: unknown;
     };
     if (typeof decoded.uid !== "string" || !decoded.uid) return null;
     if (typeof decoded.exp !== "number" || decoded.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
-    return { uid: decoded.uid };
+    return { uid: decoded.uid, tag:typeof decoded.tag==="string"?decoded.tag:undefined };
   } catch {
     return null;
   }

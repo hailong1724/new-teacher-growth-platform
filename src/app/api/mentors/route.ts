@@ -1,3 +1,6 @@
+import { supervisionDelay } from "@/lib/workbench";
+import { businessDate } from "@/lib/retention";
+import { meanConversion } from "@/lib/analytics-engine";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -35,8 +38,8 @@ export async function GET() {
           include: {
             teachers: {
               include: {
-                mentorshipLogs: { orderBy: { logDate: "desc" }, take: 1 },
-                teachingMetrics: { orderBy: { createdAt: "desc" }, take: 1 },
+                mentorshipLogs: { where: { logType: { not: "新师自打卡" } }, orderBy: { logDate: "desc" }, take: 1 },
+                teachingMetrics: { orderBy: { period: "desc" }, take: 1 },
                 preService: true,
                 churnRecord: true,
               },
@@ -75,7 +78,7 @@ export async function GET() {
 
     const mentorOverdueDays = config?.mentorOverdueDays ?? 7;
     const mentorOverdueDaysLate = config?.mentorOverdueDaysLate ?? 14;
-    const nowMs = Date.now();
+    const today = businessDate();
 
     const enrichedMentors = mentors.map((m) => {
       const activeMentees = m.teachers.filter((t) =>
@@ -92,15 +95,7 @@ export async function GET() {
         .filter((t) => t.stage === "项目试用期")
         .filter((t) => {
           const weeks = resolveDynamicOnboardWeeks(t);
-          const thresholdDays = getMentorOverdueThresholdDays(
-            weeks,
-            mentorOverdueDays,
-            mentorOverdueDaysLate
-          );
-          const lastLog = t.mentorshipLogs[0];
-          if (!lastLog) return true;
-          const diffDays = (nowMs - new Date(lastLog.logDate).getTime()) / (1000 * 86400);
-          return diffDays > thresholdDays;
+          return supervisionDelay(t.mentorshipLogs[0]?.logDate, weeks, mentorOverdueDays, mentorOverdueDaysLate, today);
         })
         .map((t) => {
           const weeks = resolveDynamicOnboardWeeks(t);
@@ -117,12 +112,7 @@ export async function GET() {
           };
         });
 
-      const convRates = m.teachers
-        .map((t) => t.teachingMetrics[0]?.trialConversionRate)
-        .filter((v): v is number => typeof v === "number" && v > 0);
-      const avgConversion = convRates.length
-        ? Number((convRates.reduce((a, b) => a + b, 0) / convRates.length).toFixed(1))
-        : 0;
+      const avgConversion = meanConversion(m.teachers);
 
       return {
         id: m.id,

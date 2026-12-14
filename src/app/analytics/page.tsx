@@ -1,7 +1,12 @@
 "use client";
+import { ResearchCenter } from "./ResearchCenter";
+import { CohortComparisonPanel } from "./CohortComparisonPanel";
+import type { CohortComparison } from "@/lib/cohort-comparison";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { DiscoveredSignal, GpiDimensionStat } from "@/lib/analytics-engine";
 import Link from "next/link";
+import { RetentionMatrix, type RetentionRows } from "./RetentionMatrix";
 import * as XLSX from "xlsx";
 import {
   AlertTriangle,
@@ -68,37 +73,9 @@ interface PivotRow {
   negativeCount: number;
   negativeRate: number;
   regRate: number;
-  avgConversion: number;
+  avgConversion: number | null;
   lift: number;
   lowSample: boolean;
-}
-
-interface DiscoveredSignal {
-  id: string;
-  label: string;
-  categoryLabel: string;
-  dimension1: string;
-  dimension2: string;
-  targetValue1: string;
-  targetValue2: string;
-  total: number;
-  negativeCount: number;
-  regularized: number;
-  rate: number;
-  baselineRate: number;
-  lift: number;
-  lowSample: boolean;
-}
-
-interface GpiDimensionStat {
-  dimension: string;
-  category: "core" | "risk" | "competency" | "values";
-  retainedAvg: number;
-  probationAvg: number;
-  lostAvg: number;
-  diff: number;
-  absDiff: number;
-  pivotDimKey: string | null;
 }
 
 interface GpiCategoryBreakdown {
@@ -141,11 +118,20 @@ interface EvaluatedSavedMetric {
 }
 
 interface AnalyticsData {
+  comparison: CohortComparison;
+  retentionByMonth: RetentionRows;
   summary: {
+    asOf: string;
+    shortChurnSample: number;
+    shortChurnPending: number;
+    shortChurnUnknown: number;
+    shortChurnObserved: number;
     totalTeachers: number;
     onboardedCount: number;
-    overallTrueShortRate: number;
+    overallTrueShortRate: number | null;
     totalChurnRecords: number;
+    unlinkedChurnRecords: number;
+    invalidChurnRecords: number;
     shortChurnTotal: number;
     shortShareWithinChurn: number;
     ungradShortShare: number;
@@ -191,6 +177,7 @@ interface AnalyticsData {
     riskSignals: DiscoveredSignal[];
     strengthSignals: DiscoveredSignal[];
   };
+  showSensitiveGpi: boolean;
   gpiDeepAnalysis: {
     assessedCount: number;
     retainedCount: number;
@@ -213,7 +200,7 @@ interface AnalyticsData {
     regularized: number;
     regRate?: number;
     shortChurnCount: number;
-    avgConversion: number;
+    avgConversion: number | null;
     avgDaysToRegularize?: number | null;
   }>;
   filters?: {
@@ -227,8 +214,8 @@ interface AnalyticsData {
     orgOnboarded: number;
     orgPassRate: number;
     orgRegRate: number;
-    orgShortChurnRate: number;
-    orgAvgConversion: number;
+    orgShortChurnRate: number | null;
+    orgAvgConversion: number | null;
     orgAvgDaysToRegularize: number | null;
   };
   channelPerformance?: Array<{
@@ -239,13 +226,13 @@ interface AnalyticsData {
     regularized: number;
     shortChurn: number;
     effectiveRegRate: number;
-    avgConversion: number;
+    avgConversion: number | null;
   }>;
   avgDaysToRegularize?: number | null;
   interventionClosure?: {
     alertTotal: number;
     alertResolved: number;
-    alertClosureRate: number;
+    alertClosureRate: number | null;
     ticketTotal: number | null;
     ticketHandled: number | null;
     ticketResolved: number | null;
@@ -283,8 +270,9 @@ interface AnalyticsData {
     targetCampus: string;
     stage: string;
     period: string;
-    teachingComplaints: number;
-    serviceComplaints: number;
+    teachingComplaints: number|null;
+    serviceComplaints: number|null;
+    incomplete: number;
     recent3mTotal: number;
     complaintSummary: string;
   }>;
@@ -294,7 +282,8 @@ interface AnalyticsData {
     onboarded: number;
     regularized: number;
     shortChurn: number;
-    shortChurnRate: number;
+    shortChurnRate: number | null;
+    sample: number;
   }>;
   dynamicInsights: string[];
 }
@@ -329,6 +318,8 @@ const GROUP_ORDER: Array<{ key: DimensionCatalogItem["group"]; label: string }> 
 export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
+  const currentRequest = useRef(0);
+  const [loadError, setLoadError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [dim1, setDim1] = useState("gpi_stress_band");
   const [dim2, setDim2] = useState("");
@@ -371,7 +362,9 @@ export default function AnalyticsPage() {
       nextStart: string,
       nextEnd: string
     ) => {
+      const request = ++currentRequest.current;
       setRefreshing(true);
+      setLoadError("");
       try {
         const params = new URLSearchParams({
           dim1: nextDim1,
@@ -384,11 +377,19 @@ export default function AnalyticsPage() {
         });
         const res = await fetch(`/api/analytics?${params.toString()}`);
         const json = await res.json();
-        if (!json.error) {
+        if (!res.ok || json.error) throw new Error("analytics");
+        if (request === currentRequest.current) {
           setData(json);
+          if (!json.showSensitiveGpi && nextDim1.startsWith("gpi_")) setDim1(json.pivotResult.dim1.key);
+          if (!json.showSensitiveGpi && nextDim2.startsWith("gpi_")) setDim2("");
+        }
+      } catch {
+        if (request === currentRequest.current) {
+          setData(null);
+          setLoadError("未能加载当前范围的统计，请检查访问权限或重试。");
         }
       } finally {
-        setRefreshing(false);
+        if (request === currentRequest.current) setRefreshing(false);
       }
     },
     []
@@ -397,6 +398,17 @@ export default function AnalyticsPage() {
   useEffect(() => {
     loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
   }, [dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, loadAnalytics]);
+
+  if (loadError) {
+    return (
+      <div role="alert" className="py-12 text-center text-sm text-slate-600">
+        {loadError}
+        <button className="ml-3 font-bold text-indigo-700" onClick={() =>
+          loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate)
+        }>重试</button>
+      </div>
+    );
+  }
 
   if (!data) {
     return <div className="py-12 text-center text-sm text-slate-500">加载经营分析数据中...</div>;
@@ -510,6 +522,16 @@ export default function AnalyticsPage() {
 
   const handleExportReport = () => {
     const wb = XLSX.utils.book_new();
+    if (data.retentionByMonth.length) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(
+        data.retentionByMonth.flatMap(row => row.windows.map(w => ({
+          统计日: data.summary.asOf, 项目: projectFilter, 培训期次: data.filters?.cohorts.find(c => c.id === cohortFilter)?.name ?? "全部",
+          起始日: startDate || "不限", 截止日: endDate || "不限", 入职月份: row.month, 入职人数: row.total,
+          观察天数: w.days, 可统计人数: w.sample, 留存人数: w.retained, 期内离开: w.left,
+          观察中: w.pending, 日期待核对: w.unknown, "留存率(%)": w.retention ?? "—",
+        })))
+      ), "入职月份留存");
+    }
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.json_to_sheet(
@@ -520,9 +542,9 @@ export default function AnalyticsPage() {
           统计范围: data.pivotResult.scopeLabel,
           总人数: r.total,
           试用期中: r.inProbation,
-          已转正: r.regularized,
+          当前独立阶段: r.regularized,
           "离职或淘汰人数": r.negativeCount,
-          "转正率(%)": r.regRate,
+          "独立阶段占比(%)": r.regRate,
           "离职或淘汰率(%)": r.negativeRate,
           对比平均倍数: r.lift,
           "体验课平均转化(%)": r.avgConversion,
@@ -541,12 +563,12 @@ export default function AnalyticsPage() {
             ? `${m.dim1Label}=${m.targetValue1} 且 ${m.dim2Label}=${m.targetValue2}`
             : `${m.dim1Label}=${m.targetValue1}`,
           统计范围: m.cohortScopeLabel,
-          关注方向: m.focusTarget === "retention" ? "容易转正" : "容易流失",
+          关注方向: m.focusTarget === "retention" ? "独立阶段占比" : "离职或淘汰占比",
           符合条件人数: m.total,
-          已转正: m.regularized,
+          当前独立阶段: m.regularized,
           "离职或淘汰": m.negativeCount,
-          "转正率(%)": m.regRate,
-          "流失率(%)": m.negativeRate,
+          "独立阶段占比(%)": m.regRate,
+          "离职或淘汰占比(%)": m.negativeRate,
           对比平均倍数: m.lift,
           创建人: m.createdBy,
         }))
@@ -558,25 +580,33 @@ export default function AnalyticsPage() {
       wb,
       XLSX.utils.json_to_sheet([
         ...data.discoveries.riskSignals.map((s) => ({
-          发现类型: "容易流失的特征",
+          发现类型: "离职或淘汰占比较高",
           所属分类: s.categoryLabel,
           具体条件: s.label,
           符合人数: s.total,
+          组内事件数: s.negativeCount,
           "占比(%)": s.rate,
-          "整体平均(%)": s.baselineRate,
-          平均水平倍数: s.lift,
+          统计范围: data.pivotResult.scopeLabel,
+          对照人数: s.otherTotal,
+          对照事件数: s.otherCount,
+          "其余有效样本占比(%)": s.baselineRate,
+          差值百分点: s.gap,
         })),
         ...data.discoveries.strengthSignals.map((s) => ({
-          发现类型: "更容易转正的特征",
+          发现类型: "独立阶段占比较高",
           所属分类: s.categoryLabel,
           具体条件: s.label,
           符合人数: s.total,
+          组内事件数: s.regularized,
           "占比(%)": s.rate,
-          "整体平均(%)": s.baselineRate,
-          平均水平倍数: s.lift,
+          统计范围: data.pivotResult.scopeLabel,
+          对照人数: s.otherTotal,
+          对照事件数: s.otherCount,
+          "其余有效样本占比(%)": s.baselineRate,
+          差值百分点: s.gap,
         })),
       ]),
-      "系统自动发现规律"
+      "当前阶段探索"
     );
 
     XLSX.utils.book_append_sheet(
@@ -596,9 +626,12 @@ export default function AnalyticsPage() {
                 ? "胜任力"
                 : "价值观",
         测评项: g.dimension,
-        "转正/优秀均分": g.retainedAvg,
-        "试用期均分": g.probationAvg,
+        "独立阶段均分": g.retainedAvg,
+        独立阶段人数: g.independentN,
+        离职或淘汰人数: g.lostN,
+        "试用期均分": g.probationAvg ?? "—",
         "离职/淘汰均分": g.lostAvg,
+        差值方向: g.category==="risk" ? "离职淘汰减独立阶段" : "独立阶段减离职淘汰",
         两者分差: g.diff,
       }))),
       "GPI报告对比明细"
@@ -610,10 +643,10 @@ export default function AnalyticsPage() {
         data.projectComparison.map((p) => ({
           项目: p.project,
           建档人数: p.total,
-          "终试通过率(%)": p.passRate,
+          "建档录用率(%)": p.passRate,
           已转正: p.regularized,
           "转正率(%)": p.regRate ?? 0,
-          "平均上岗周期(天)": p.avgDaysToRegularize ?? "-",
+          "平均转正周期(天)": p.avgDaysToRegularize ?? "-",
           历史短离数: p.shortChurnCount,
           "平均体验课转化(%)": p.avgConversion,
         }))
@@ -631,12 +664,12 @@ export default function AnalyticsPage() {
             实际入营: c.enrolled,
             已入职: c.onboarded,
             已转正: c.regularized,
-            "有效转正率(%)": c.effectiveRegRate,
+            "独立阶段占比(%)": c.effectiveRegRate,
             短期离职数: c.shortChurn,
             "平均体验课转化(%)": c.avgConversion,
           }))
         ),
-        "招聘渠道有效转正率"
+        "招聘渠道当前独立阶段占比"
       );
     }
 
@@ -654,14 +687,14 @@ export default function AnalyticsPage() {
       ),
       "历史离职人员分布"
     );
-    XLSX.writeFile(wb, `新师人才洞察与经营分析_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `新师人才洞察与经营分析_${data.summary.asOf}.xlsx`);
     fetch("/api/audit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "export_analytics",
         targetName: "新师人才洞察与经营分析工作簿",
-        detail: `导出 6 Sheet 经营分析报表（范围：${data.pivotResult.scopeLabel}）`,
+        detail: `导出经营分析报表 ${wb.SheetNames.length} 个工作表（范围：${data.pivotResult.scopeLabel}）`,
       }),
     }).catch(() => {});
   };
@@ -717,6 +750,7 @@ export default function AnalyticsPage() {
         {can("export_reports") && (
           <button
             type="button"
+            disabled={refreshing}
             onClick={handleExportReport}
             className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
@@ -725,6 +759,7 @@ export default function AnalyticsPage() {
         )}
       </div>
 
+      <ResearchCenter key={user?.id}/>
       {/* 全局筛选器（时间 / 期次 / 项目） */}
       <div className="card-surface p-4 flex flex-wrap items-end gap-3 text-xs">
         <div>
@@ -793,6 +828,11 @@ export default function AnalyticsPage() {
         )}
       </div>
 
+      <p className="text-xs leading-5 text-slate-500">
+        日期按入职日筛选，未入职按建档日。选择培训期次后仅统计当前关联该期的档案和离职记录。
+        导师负载显示项目当前情况，不随日期和期次变化。
+      </p>
+
       {/* 项目主管分级隔离：所辖项目 vs 全事业线均值基准 */}
       {data.filters?.isProjectScoped && data.orgBenchmarks && (
         <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -806,7 +846,7 @@ export default function AnalyticsPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-              <span className="text-slate-400">全线终试通过率</span>{" "}
+              <span className="text-slate-400">全线建档录用率</span>{" "}
               <strong className="text-indigo-900">{data.orgBenchmarks.orgPassRate}%</strong>
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
@@ -815,15 +855,15 @@ export default function AnalyticsPage() {
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
               <span className="text-slate-400">全线短离率</span>{" "}
-              <strong className="text-rose-600">{data.orgBenchmarks.orgShortChurnRate}%</strong>
+              <strong className="text-rose-600">{data.orgBenchmarks.orgShortChurnRate == null ? "—" : `${data.orgBenchmarks.orgShortChurnRate}%`}</strong>
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
               <span className="text-slate-400">全线平均体验转化</span>{" "}
-              <strong className="text-indigo-900">{data.orgBenchmarks.orgAvgConversion}%</strong>
+              <strong className="text-indigo-900">{data.orgBenchmarks.orgAvgConversion == null ? "—" : `${data.orgBenchmarks.orgAvgConversion}%`}</strong>
             </div>
             {data.orgBenchmarks.orgAvgDaysToRegularize !== null && (
               <div className="px-3 py-1.5 rounded-xl bg-white border border-indigo-100">
-                <span className="text-slate-400">全线平均上岗周期</span>{" "}
+                <span className="text-slate-400">全线平均转正周期</span>{" "}
                 <strong className="text-slate-900">
                   {data.orgBenchmarks.orgAvgDaysToRegularize}天
                 </strong>
@@ -840,7 +880,7 @@ export default function AnalyticsPage() {
             <Database className="w-4 h-4 text-indigo-600" />
             <span>
               数据积累进度：{data.dataMaturity.closedLoopCount} /{" "}
-              {data.dataMaturity.recommendedBenchmark} 位走完全流程的新师
+              {data.dataMaturity.recommendedBenchmark} 份有转正或离职结果的入职档案
             </span>
           </div>
           <span className="text-xs text-slate-500">
@@ -879,7 +919,7 @@ export default function AnalyticsPage() {
               <span className="font-bold text-sm">关键数据解读</span>
               {data.summary.sampleSizeWarning && (
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/30">
-                  当前走完全流程仅 {data.dataMaturity.closedLoopCount} 人（积累满 100 人后规律更准）
+                  当前有结果的入职档案 {data.dataMaturity.closedLoopCount} 份，分组差异仅供探索
                 </span>
               )}
             </div>
@@ -905,7 +945,12 @@ export default function AnalyticsPage() {
             {data.summary.shortChurnDays}天内短期离职率
           </div>
           <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-            <AnimatedNumber value={data.summary.overallTrueShortRate} suffix="%" />
+            {data.summary.overallTrueShortRate == null ? "—" : (
+              <AnimatedNumber value={data.summary.overallTrueShortRate} decimals={1} suffix="%" />
+            )}
+          </div>
+          <div className="mt-1 text-xs font-normal text-slate-500">
+            期内离开 {data.summary.shortChurnObserved} / 可统计 {data.summary.shortChurnSample} 人 · 观察中 {data.summary.shortChurnPending} 人 · 日期待核对 {data.summary.shortChurnUnknown} 人
           </div>
         </StaggerItem>
         <StaggerItem className="card-surface p-5">
@@ -917,10 +962,15 @@ export default function AnalyticsPage() {
         <StaggerItem className="card-surface p-5">
           <div className="text-xs font-semibold text-slate-500">历史离职记录</div>
           <div className="text-3xl font-extrabold text-slate-800 mt-1.5">
-            <AnimatedNumber value={data.summary.totalChurnRecords} suffix=" 人" />
+            <AnimatedNumber value={data.summary.totalChurnRecords} suffix=" 条" />
+          </div>
+          <div className="mt-1 text-xs leading-5 text-slate-500">
+            其中 {data.summary.unlinkedChurnRecords} 条未关联档案，仅计入历史分析。另有 {data.summary.invalidChurnRecords} 条日期异常，未计入。
           </div>
         </StaggerItem>
       </StaggerGrid>
+
+      <RetentionMatrix rows={data.retentionByMonth} asOf={data.summary.asOf} />
 
       {/* 一线高频关注问题卡（直接响应教培主管与导师最常问的 3 件事） */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -932,10 +982,10 @@ export default function AnalyticsPage() {
             </span>
           </div>
           {(data.complaintHighlights || []).length === 0 ? (
-            <div className="py-4 text-xs text-slate-400">当前在册新师近 3 个月暂无教学/服务客诉</div>
+            <div className="py-4 text-xs text-slate-400">近 3 个自然月未见已填报客诉，缺报或漏填部分无法判断。</div>
           ) : (
             <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
-              {(data.complaintHighlights || []).slice(0, 4).map((c) => (
+              {(data.complaintHighlights || []).map((c) => (
                 <Link
                   key={c.id}
                   href={`/teachers/${c.id}?tab=probation`}
@@ -945,10 +995,10 @@ export default function AnalyticsPage() {
                     <span>
                       {c.name} · {c.project}
                     </span>
-                    <span className="text-rose-700">近3月 {c.recent3mTotal} 次</span>
+                    <span className="text-rose-700">近3月已报 {c.recent3mTotal} 次</span>
                   </div>
                   <div className="text-[11px] text-slate-600 mt-0.5">
-                    {c.period}（教学{c.teachingComplaints}/服务{c.serviceComplaints}）
+                    近3月已报教学{c.teachingComplaints??"—"} / 服务{c.serviceComplaints??"—"} · 最近有客诉 {c.period} · {c.incomplete} 个月待核对
                     {c.complaintSummary ? ` · ${c.complaintSummary}` : ""}
                   </div>
                 </Link>
@@ -977,14 +1027,14 @@ export default function AnalyticsPage() {
                     {cs.campus}
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    在册 {cs.onboarded} · 转正 {cs.regularized}
+                    入职 {cs.onboarded} · 转正 {cs.regularized}
                   </span>
                   <span
                     className={`font-bold text-[11px] ${
-                      cs.shortChurnRate >= 25 ? "text-rose-600" : "text-emerald-700"
+                      cs.shortChurnRate == null ? "text-slate-500" : cs.shortChurnRate >= 25 ? "text-rose-600" : "text-emerald-700"
                     }`}
                   >
-                    短离 {cs.shortChurnRate}%
+                    短离 {cs.shortChurnRate == null ? "—" : `${cs.shortChurnRate}% (${cs.shortChurn}/${cs.sample})`}
                   </span>
                 </div>
               ))}
@@ -1001,25 +1051,25 @@ export default function AnalyticsPage() {
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70">
-              <div className="text-[11px] text-amber-800">协助/自动亮灯闭环</div>
+              <div className="text-[11px] text-amber-800">预警解除率</div>
               <div className="text-lg font-extrabold text-amber-950 mt-0.5">
-                {data.interventionClosure?.alertClosureRate ?? 100}%
+                {data.interventionClosure?.alertClosureRate == null ? "暂无预警" : `${data.interventionClosure.alertClosureRate}%`}
               </div>
               <div className="text-[10px] text-amber-800/80">
                 {data.interventionClosure?.alertResolved ?? 0} / {data.interventionClosure?.alertTotal ?? 0} 条已跟进
               </div>
             </div>
             <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70">
-              <div className="text-[11px] text-slate-600">保密适应求助闭环</div>
+              <div className="text-[11px] text-slate-600">保密求助解决率</div>
               <div className="text-lg font-extrabold text-slate-900 mt-0.5">
                 {data.interventionClosure?.ticketClosureRate != null
                   ? `${data.interventionClosure.ticketClosureRate}%`
-                  : "已保护"}
+                  : data.interventionClosure?.ticketTotal === 0 ? "暂无求助" : "已保护"}
               </div>
               <div className="text-[10px] text-slate-500">
                 {data.interventionClosure?.ticketTotal != null
                   ? `累计 ${data.interventionClosure.ticketTotal} 条求助`
-                  : "仅 HR 与导师主管可见"}
+                  : "仅授权处理人可见"}
               </div>
             </div>
           </div>
@@ -1032,6 +1082,8 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
+      <CohortComparisonPanel data={data.comparison}/>
+
       {/* 按角色重排核心分析区块 */}
       <div className="flex flex-col gap-6">
       {/* ① 自由组合分析 */}
@@ -1040,13 +1092,13 @@ export default function AnalyticsPage() {
           <div>
             <h2 className="font-bold text-slate-900 flex items-center gap-2 text-base">
               <SlidersHorizontal className="w-4 h-4 text-indigo-600" />
-              ① 自由组合分析（按不同条件看留存与流失）
+              ① 自由组合分析（当前阶段分布）
               {refreshing && (
                 <RefreshCw className="w-3.5 h-3.5 text-indigo-500 animate-spin ml-1" />
               )}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              可按背景、GPI 测评、职前成绩、带教导师等任意条件分组对比；发现有价值的规律后可一键固定追踪。
+              按档案当前阶段计数，包含常规离职。查看固定天数内的短离率，请使用入职月份留存表。
             </p>
           </div>
           <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
@@ -1135,16 +1187,16 @@ export default function AnalyticsPage() {
               当前统计范围：共 <strong>{data.pivotResult.baseline.total} 人</strong>
             </span>
             <span>
-              平均转正率：
+              独立阶段占比
               <strong className="text-emerald-700 ml-1">
-                {data.pivotResult.baseline.regRate}%
+                {data.pivotResult.baseline.total ? data.pivotResult.baseline.regRate+"%" : "—"}
               </strong>
               （{data.pivotResult.baseline.regularized} 人）
             </span>
             <span>
-              {scope === "full_lifecycle" ? "平均流失淘汰率：" : "平均短期离职率："}
+              离职或淘汰占比
               <strong className="text-rose-700 ml-1">
-                {data.pivotResult.baseline.negativeRate}%
+                {data.pivotResult.baseline.total ? data.pivotResult.baseline.negativeRate+"%" : "—"}
               </strong>
               （{data.pivotResult.baseline.negativeCount} 人）
             </span>
@@ -1165,13 +1217,13 @@ export default function AnalyticsPage() {
                 </th>
                 <th className="py-2.5 px-3">总人数</th>
                 {scope !== "closed_only" && <th className="py-2.5 px-3">试用期中</th>}
-                <th className="py-2.5 px-3">已转正</th>
+                <th className="py-2.5 px-3">独立阶段</th>
                 <th className="py-2.5 px-3">
-                  {scope === "full_lifecycle" ? "离职 / 淘汰" : "短期离职"}
+                  离职或淘汰
                 </th>
-                <th className="py-2.5 px-3">转正率</th>
+                <th className="py-2.5 px-3">独立阶段占比</th>
                 <th className="py-2.5 px-3">
-                  {scope === "full_lifecycle" ? "流失/淘汰率" : "短期离职率"}
+                  离职或淘汰占比
                 </th>
                 <th className="py-2.5 px-3">对比平均水平</th>
                 <th className="py-2.5 px-3">体验课平均转化</th>
@@ -1242,7 +1294,7 @@ export default function AnalyticsPage() {
                       )}
                     </td>
                     <td className="py-2.5 px-3 font-semibold text-slate-700">
-                      {row.avgConversion > 0 ? `${row.avgConversion}%` : "-"}
+                      {row.avgConversion != null ? `${row.avgConversion}%` : "-"}
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
@@ -1262,7 +1314,7 @@ export default function AnalyticsPage() {
                                 ? "churn"
                                 : "retention",
                             note: "",
-                            previewSummary: `共 ${row.total} 人 · 转正率 ${row.regRate}% · 流失率 ${row.negativeRate}%`,
+                            previewSummary: `共 ${row.total} 人 · 独立阶段占比 ${row.regRate}% · 离职或淘汰占比 ${row.negativeRate}%`,
                           })
                         }
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-semibold whitespace-nowrap cursor-pointer"
@@ -1278,7 +1330,7 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
-      {/* ② 我关注的重点追踪指标 + 系统自动发现规律 */}
+      {/* ② 我关注的重点追踪指标 + 当前阶段探索 */}
       <div className={`space-y-4 ${roleOrder.tracking}`}>
         <div className="card-surface p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1288,7 +1340,7 @@ export default function AnalyticsPage() {
                 ② 我关注的重点追踪指标
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                把上面发现的有价值规律固定到这里，以后每次有新师入职、转正或离职，数字都会自动更新。
+                固定追踪当前阶段的分组占比，随档案变化更新。
               </p>
             </div>
             <span className="text-xs text-slate-500 font-semibold">
@@ -1362,7 +1414,7 @@ export default function AnalyticsPage() {
                               : "bg-emerald-50 text-emerald-700 border border-emerald-200"
                           }`}
                         >
-                          {isChurnFocus ? "流失提醒" : "容易转正"}
+                          {isChurnFocus ? "离职或淘汰占比" : "独立阶段占比"}
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                           {m.cohortScopeLabel}
@@ -1389,7 +1441,7 @@ export default function AnalyticsPage() {
                       <div className="flex items-baseline justify-between text-xs">
                         <span className="text-slate-500">
                           符合条件 <strong>{m.total}</strong> 人 ·{" "}
-                          {isChurnFocus ? `离职/淘汰 ${m.negativeCount} 人` : `转正 ${m.regularized} 人`}
+                          {isChurnFocus ? `离职/淘汰 ${m.negativeCount} 人` : `独立阶段 ${m.regularized} 人`}
                         </span>
                         <span
                           className={`font-extrabold text-sm ${
@@ -1434,21 +1486,21 @@ export default function AnalyticsPage() {
           )}
         </div>
 
-        {/* 系统自动发现规律 */}
+        <p className="text-xs leading-5 text-slate-600">下方按当前阶段探索差异，比较同一条件下本组与其余资料完整者。两组各满 5 人才展示，按百分点差排序。观察时长可能不同，不能据此判断短离概率、持续优秀或因果关系。</p>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="card-surface p-6 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
                 <Sparkles className="w-4 h-4 text-rose-600" />
-                系统自动发现 · 容易流失的特征
+                阶段对比 · 离职或淘汰占比较高
               </h3>
               <span className="text-[11px] text-slate-500">
-                整体平均 {data.discoveries.baselineNegativeRate}%
+                整体 {data.pivotResult.baseline.total ? data.discoveries.baselineNegativeRate+"%" : "—"}
               </span>
             </div>
             {data.discoveries.riskSignals.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                当前统计范围内暂无明显高于平均水平的流失特征
+                暂无符合人数要求且占比高于对照组的分组
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1463,17 +1515,11 @@ export default function AnalyticsPage() {
                           {sig.categoryLabel}
                         </span>
                         <span className="font-bold text-slate-900">{sig.label}</span>
-                        {sig.lowSample && (
-                          <span className="text-[10px] text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                            人数较少
-                          </span>
-                        )}
                       </div>
                       <div className="text-slate-600">
                         符合条件 <strong>{sig.total}</strong> 人，离职/淘汰{" "}
                         <strong className="text-rose-700">{sig.negativeCount}</strong> 人（
-                        <strong className="text-rose-700">{sig.rate}%</strong>，是平均水平的{" "}
-                        <strong>{sig.lift} 倍</strong>）
+                        <strong className="text-rose-700">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1488,15 +1534,15 @@ export default function AnalyticsPage() {
                         type="button"
                         onClick={() =>
                           handleOpenSaveModal({
-                            name: `${sig.label}（流失提醒）`,
+                            name: `${sig.label}（离职或淘汰占比）`,
                             dimension1: sig.dimension1,
                             dimension2: sig.dimension2,
                             targetValue1: sig.targetValue1,
                             targetValue2: sig.targetValue2,
                             cohortScope: data.discoveries.scope,
                             focusTarget: "churn",
-                            note: `系统发现该类人群流失率是平均水平的 ${sig.lift} 倍`,
-                            previewSummary: `共 ${sig.total} 人 · 流失率 ${sig.rate}% (整体平均 ${sig.baselineRate}%)`,
+                            note: `创建时该组离职或淘汰占比较对照高 ${sig.gap} 个百分点`,
+                            previewSummary: `共 ${sig.total} 人 · 离职或淘汰占比 ${sig.rate}% (其余有效样本 ${sig.baselineRate}%)`,
                           })
                         }
                         className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
@@ -1514,15 +1560,15 @@ export default function AnalyticsPage() {
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
                 <TrendingUp className="w-4 h-4 text-emerald-600" />
-                系统自动发现 · 更容易转正的特征
+                阶段对比 · 独立阶段占比较高
               </h3>
               <span className="text-[11px] text-slate-500">
-                整体平均 {data.discoveries.baselineRegRate}%
+                整体 {data.pivotResult.baseline.total ? data.discoveries.baselineRegRate+"%" : "—"}
               </span>
             </div>
             {data.discoveries.strengthSignals.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                当前统计范围内暂无明显高于平均水平的转正特征
+                暂无符合人数要求且占比高于对照组的分组
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -1537,17 +1583,11 @@ export default function AnalyticsPage() {
                           {sig.categoryLabel}
                         </span>
                         <span className="font-bold text-slate-900">{sig.label}</span>
-                        {sig.lowSample && (
-                          <span className="text-[10px] text-slate-500 bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                            人数较少
-                          </span>
-                        )}
                       </div>
                       <div className="text-slate-600">
-                        符合条件 <strong>{sig.total}</strong> 人，已转正{" "}
-                        <strong className="text-emerald-700">{sig.regularized}</strong> 人（转正率{" "}
-                        <strong className="text-emerald-700">{sig.rate}%</strong>，整体平均{" "}
-                        {sig.baselineRate}%）
+                        符合条件 <strong>{sig.total}</strong> 人，当前独立阶段{" "}
+                        <strong className="text-emerald-700">{sig.regularized}</strong> 人（占比{" "}
+                        <strong className="text-emerald-700">{sig.rate}%</strong>，对照 {sig.otherCount}/{sig.otherTotal} 人 · {sig.baselineRate}%，相差 {sig.gap} 个百分点）
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -1562,15 +1602,15 @@ export default function AnalyticsPage() {
                         type="button"
                         onClick={() =>
                           handleOpenSaveModal({
-                            name: `${sig.label}（高留存特征）`,
+                            name: `${sig.label}（独立阶段占比）`,
                             dimension1: sig.dimension1,
                             dimension2: sig.dimension2,
                             targetValue1: sig.targetValue1,
                             targetValue2: sig.targetValue2,
                             cohortScope: data.discoveries.scope,
                             focusTarget: "retention",
-                            note: `系统发现该类人群转正率达 ${sig.rate}%`,
-                            previewSummary: `共 ${sig.total} 人 · 转正率 ${sig.rate}% (整体平均 ${sig.baselineRate}%)`,
+                            note: `创建时独立阶段占比为 ${sig.rate}%`,
+                            previewSummary: `共 ${sig.total} 人 · 独立阶段占比 ${sig.rate}% (其余有效样本 ${sig.baselineRate}%)`,
                           })
                         }
                         className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
@@ -1595,7 +1635,7 @@ export default function AnalyticsPage() {
               ③ 新师 GPI 报告对比分析
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              对比已经转正/优秀的新师与离职/淘汰的新师在 GPI 报告各项得分上的差距，找出最值得参考的测评项。
+              按当前阶段分组，离职或淘汰包含职前淘汰。每项两组各有至少 5 份有效评分才比较，试用期不足 5 份不显示均分。分差仅描述样本。历史导入的核心评分可能含默认值，需核对原始报告。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1603,7 +1643,7 @@ export default function AnalyticsPage() {
               已统计：{data.gpiDeepAnalysis.assessedCount} 份
             </span>
             <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
-              转正/优秀 {data.gpiDeepAnalysis.retainedCount}
+              独立阶段 {data.gpiDeepAnalysis.retainedCount}
             </span>
             <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold">
               离职/淘汰 {data.gpiDeepAnalysis.lostCount}
@@ -1611,7 +1651,8 @@ export default function AnalyticsPage() {
           </div>
         </div>
 
-        {/* 差距最明显的 GPI 指标胶囊 */}
+        {!data.showSensitiveGpi ? <p className="text-sm text-slate-500">当前账号无测评对比权限。</p> :
+          !activeGpiRows.length ? <p className="text-sm text-slate-500">当前视图暂无满足样本要求的评分对比。</p> : null}
         {data.gpiDeepAnalysis.topPredictors.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-slate-50 border border-slate-200/80">
             <span className="font-bold text-slate-700">目前差距最明显的 GPI 指标：</span>
@@ -1671,12 +1712,12 @@ export default function AnalyticsPage() {
           ))}
         </div>
 
-        {gpiTab === "overview" ? (
+        {activeGpiRows.length > 0 && (gpiTab === "overview" ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-bold text-slate-700">按 GPI 推荐等级看后续结果</h3>
+                  <h3 className="text-xs font-bold text-slate-700">按 GPI 推荐等级看阶段分布</h3>
                   <button
                     type="button"
                     onClick={() => handleSwitchPivot("gpi_recommendation")}
@@ -1690,10 +1731,10 @@ export default function AnalyticsPage() {
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
                       <th className="py-2 px-2.5">推荐等级</th>
                       <th className="py-2 px-2.5">总人数</th>
-                      <th className="py-2 px-2.5">转正</th>
+                      <th className="py-2 px-2.5">独立阶段</th>
                       <th className="py-2 px-2.5">试用期</th>
                       <th className="py-2 px-2.5">离职/淘汰</th>
-                      <th className="py-2 px-2.5">流失率</th>
+                      <th className="py-2 px-2.5">离职或淘汰占比</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1715,7 +1756,7 @@ export default function AnalyticsPage() {
 
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-bold text-slate-700">按 GPI 心理风险等级看后续结果</h3>
+                  <h3 className="text-xs font-bold text-slate-700">按 GPI 心理风险等级看阶段分布</h3>
                   <button
                     type="button"
                     onClick={() => handleSwitchPivot("gpi_risk_level")}
@@ -1729,10 +1770,10 @@ export default function AnalyticsPage() {
                     <tr className="border-b border-slate-200 bg-slate-50 text-slate-500">
                       <th className="py-2 px-2.5">风险等级</th>
                       <th className="py-2 px-2.5">总人数</th>
-                      <th className="py-2 px-2.5">转正</th>
+                      <th className="py-2 px-2.5">独立阶段</th>
                       <th className="py-2 px-2.5">试用期</th>
                       <th className="py-2 px-2.5">离职/淘汰</th>
-                      <th className="py-2 px-2.5">流失率</th>
+                      <th className="py-2 px-2.5">离职或淘汰占比</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1755,7 +1796,7 @@ export default function AnalyticsPage() {
 
             <div>
               <h3 className="text-xs font-bold text-slate-700 mb-3">
-                核心 5 项均分对比：转正/优秀 vs 离职/淘汰
+                核心 5 项均分对比：独立阶段 vs 离职/淘汰
               </h3>
               <div className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
@@ -1770,7 +1811,7 @@ export default function AnalyticsPage() {
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Bar
                       dataKey="retainedAvg"
-                      name="转正/优秀均分"
+                      name="独立阶段均分"
                       fill="#10b981"
                       radius={[6, 6, 0, 0]}
                     />
@@ -1798,8 +1839,8 @@ export default function AnalyticsPage() {
                 {gpiTab === "risk"
                   ? "风险项均分对比（分数越高风险倾向越强）"
                   : gpiTab === "competency"
-                    ? "胜任力均分对比（转正优秀 vs 离职淘汰）"
-                    : "价值观均分对比（转正优秀 vs 离职淘汰）"}
+                    ? "胜任力均分对比（独立阶段 vs 离职淘汰）"
+                    : "价值观均分对比（独立阶段 vs 离职淘汰）"}
               </h3>
               <div className="h-80">
                 <ResponsiveContainer width="100%" height="100%">
@@ -1820,7 +1861,7 @@ export default function AnalyticsPage() {
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Bar
                       dataKey="retainedAvg"
-                      name="转正/优秀均分"
+                      name="独立阶段均分"
                       fill="#10b981"
                       radius={[0, 4, 4, 0]}
                       barSize={10}
@@ -1842,7 +1883,7 @@ export default function AnalyticsPage() {
                 <thead className="sticky top-0 bg-slate-50">
                   <tr className="border-b border-slate-200 text-slate-500 font-bold">
                     <th className="py-2 px-2.5">测评项</th>
-                    <th className="py-2 px-2.5">转正/优秀均分</th>
+                    <th className="py-2 px-2.5">独立阶段均分</th>
                     <th className="py-2 px-2.5">试用期均分</th>
                     <th className="py-2 px-2.5">离职/淘汰均分</th>
                     <th className="py-2 px-2.5">两者分差</th>
@@ -1854,10 +1895,10 @@ export default function AnalyticsPage() {
                     <tr key={row.dimension} className="hover:bg-slate-50/70">
                       <td className="py-2 px-2.5 font-bold text-slate-900">{row.dimension}</td>
                       <td className="py-2 px-2.5 text-emerald-700 font-semibold">
-                        {row.retainedAvg}
+                        {row.retainedAvg}（{row.independentN}人）
                       </td>
-                      <td className="py-2 px-2.5 text-indigo-700">{row.probationAvg}</td>
-                      <td className="py-2 px-2.5 text-rose-600 font-semibold">{row.lostAvg}</td>
+                      <td className="py-2 px-2.5 text-indigo-700">{row.probationAvg ?? "—"}</td>
+                      <td className="py-2 px-2.5 text-rose-600 font-semibold">{row.lostAvg}（{row.lostN}人）</td>
                       <td className="py-2 px-2.5">
                         <span
                           className={`px-2 py-0.5 rounded-full font-bold ${
@@ -1890,7 +1931,7 @@ export default function AnalyticsPage() {
               </table>
             </div>
           </div>
-        )}
+        ))}
       </div>
 
       {/* Executive Row 1 + Row 2 */}
@@ -1898,7 +1939,7 @@ export default function AnalyticsPage() {
       {/* Executive Row 1: Funnel + Quarter Trend */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6">
-          <h2 className="font-bold text-slate-900 mb-4">全链路转化漏斗</h2>
+          <h2 className="font-bold text-slate-900 mb-4">培养各阶段人数快照</h2>
           <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.funnel} margin={{ left: -16, right: 12 }}>
@@ -1951,9 +1992,9 @@ export default function AnalyticsPage() {
               <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
                 <th className="py-2.5 px-3">项目</th>
                 <th className="py-2.5 px-3">建档人数</th>
-                <th className="py-2.5 px-3">终试通过率</th>
+                <th className="py-2.5 px-3">建档录用率</th>
                 <th className="py-2.5 px-3">已转正</th>
-                <th className="py-2.5 px-3">上岗周期</th>
+                <th className="py-2.5 px-3">转正周期</th>
                 <th className="py-2.5 px-3">历史短离数</th>
                 <th className="py-2.5 px-3">平均体验课转化</th>
               </tr>
@@ -1977,7 +2018,7 @@ export default function AnalyticsPage() {
                   </td>
                   <td className="py-2.5 px-3 font-semibold text-rose-600">{p.shortChurnCount}</td>
                   <td className="py-2.5 px-3 font-bold">
-                    {p.avgConversion > 0 ? `${p.avgConversion}%` : "-"}
+                    {p.avgConversion != null ? `${p.avgConversion}%` : "-"}
                   </td>
                 </tr>
               ))}
@@ -2014,15 +2055,15 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
-      {/* Executive Row 3: 招聘渠道有效转正率、独立上岗平均周期与干预闭环率 */}
+      {/* Executive Row 3: 招聘渠道当前独立阶段占比、平均转正周期与干预闭环率 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 card-surface p-6 overflow-x-auto space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold text-slate-900">
-              高层经营效能 · 招聘渠道有效转正率与产能对比
+              高层经营效能 · 招聘渠道当前独立阶段占比与产能对比
             </h2>
             <span className="text-[11px] text-slate-500">
-              衡量各来源渠道「建档 → 实际入营 → 入职 → 最终转正」的真实转化产出
+              衡量各来源渠道「建档 → 实际入营 → 入职 → 最终转正」的当前阶段分布
             </span>
           </div>
           <table className="w-full text-left text-xs border-collapse">
@@ -2033,7 +2074,7 @@ export default function AnalyticsPage() {
                 <th className="py-2.5 px-3">入营</th>
                 <th className="py-2.5 px-3">已入职</th>
                 <th className="py-2.5 px-3">已转正</th>
-                <th className="py-2.5 px-3">有效转正率</th>
+                <th className="py-2.5 px-3">独立阶段占比</th>
                 <th className="py-2.5 px-3">短期离职</th>
                 <th className="py-2.5 px-3">均转化率</th>
               </tr>
@@ -2051,7 +2092,7 @@ export default function AnalyticsPage() {
                   </td>
                   <td className="py-2.5 px-3 font-semibold text-rose-600">{c.shortChurn}</td>
                   <td className="py-2.5 px-3">
-                    {c.avgConversion > 0 ? `${c.avgConversion}%` : "-"}
+                    {c.avgConversion != null ? `${c.avgConversion}%` : "-"}
                   </td>
                 </tr>
               ))}
@@ -2060,10 +2101,10 @@ export default function AnalyticsPage() {
         </div>
 
         <div className="card-surface p-6 space-y-4">
-          <h2 className="font-bold text-slate-900">上岗周期与风险干预闭环</h2>
+          <h2 className="font-bold text-slate-900">转正周期与风险干预闭环</h2>
           <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between">
             <div>
-              <div className="text-xs text-indigo-700 font-semibold">独立上岗平均周期</div>
+              <div className="text-xs text-indigo-700 font-semibold">平均转正周期</div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 入职日期至审批转正天数
                 {data.orgBenchmarks?.orgAvgDaysToRegularize !== null &&
@@ -2080,13 +2121,13 @@ export default function AnalyticsPage() {
 
           <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs">
             <div className="flex justify-between items-center">
-              <span className="font-semibold text-slate-700">需协助 / 自动亮灯闭环率</span>
+              <span className="font-semibold text-slate-700">预警解除率</span>
               <strong className="text-emerald-700 text-sm">
-                {data.interventionClosure?.alertClosureRate ?? 100}%
+                {data.interventionClosure?.alertClosureRate == null ? "暂无预警" : `${data.interventionClosure.alertClosureRate}%`}
               </strong>
             </div>
             <div className="text-[11px] text-slate-500">
-              累计预警 {data.interventionClosure?.alertTotal ?? 0} 条 · 已干预解除{" "}
+              累计预警 {data.interventionClosure?.alertTotal ?? 0} 条 · 已解除{" "}
               {data.interventionClosure?.alertResolved ?? 0} 条
             </div>
           </div>
@@ -2095,9 +2136,9 @@ export default function AnalyticsPage() {
             data.interventionClosure.ticketTotal !== null && (
               <div className="p-3.5 rounded-xl bg-rose-50/50 border border-rose-200/70 space-y-1.5 text-xs">
                 <div className="flex justify-between items-center">
-                  <span className="font-semibold text-rose-900">新师私密适应求助闭环率</span>
+                  <span className="font-semibold text-rose-900">新师私密适应求助解决率</span>
                   <strong className="text-rose-700 text-sm">
-                    {data.interventionClosure.ticketClosureRate ?? 100}%
+                    {data.interventionClosure.ticketClosureRate == null ? "暂无求助" : `${data.interventionClosure.ticketClosureRate}%`}
                   </strong>
                 </div>
                 <div className="text-[11px] text-slate-600">
@@ -2221,8 +2262,8 @@ export default function AnalyticsPage() {
                     }
                     className="input-refined w-full px-3 py-2"
                   >
-                    <option value="churn">容易流失 / 需重点提醒</option>
-                    <option value="retention">容易转正 / 高留存特征</option>
+                    <option value="churn">离职或淘汰占比</option>
+                    <option value="retention">独立阶段占比</option>
                   </select>
                 </div>
                 <div>
@@ -2399,8 +2440,8 @@ export default function AnalyticsPage() {
                     }
                     className="input-refined w-full px-3 py-2"
                   >
-                    <option value="churn">容易流失 / 需重点提醒</option>
-                    <option value="retention">容易转正 / 高留存特征</option>
+                    <option value="churn">离职或淘汰占比</option>
+                    <option value="retention">独立阶段占比</option>
                   </select>
                 </div>
                 <div>

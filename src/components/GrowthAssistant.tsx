@@ -1,0 +1,121 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { LoaderCircle, Sparkles } from "lucide-react";
+import type { Draft } from "@/lib/growth-assistant";
+import type { BriefItem, Evidence } from "@/lib/growth-brief";
+
+const action = "inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50";
+const secondary = "text-xs font-semibold text-indigo-700 hover:underline";
+function useGeneration<T>() {
+  const active = useRef<AbortController | null>(null);
+  const [result, setResult] = useState<T & { model: string }>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => () => active.current?.abort(), []);
+  const clear = useCallback(() => {
+    active.current?.abort();
+    setBusy(false);
+    setError("");
+    setResult(undefined);
+  }, []);
+  async function run(body: object) {
+    clear();
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/growth-assistant", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: controller.signal,
+      });
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (res.ok) setResult(data);
+      else setError(data.error || "生成失败，请重试。");
+    } catch {
+      if (!controller.signal.aborted) setError("连接中断，请重试。");
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return { run, clear, result, error, busy };
+}
+
+function Pending({ cancel }: { cancel: () => void }) {
+  return <span role="status" className="inline-flex items-center gap-2 text-xs text-slate-600">
+    <LoaderCircle className="animate-spin" size={14}/>正在整理，可继续查看记录
+    <button type="button" className={secondary} onClick={cancel}>取消</button>
+  </span>;
+}
+
+export function MentorDraft({ teacherId, course, apply }: {
+  teacherId: string; course: string; apply: (draft: Draft) => void;
+}) {
+  const [note, setNote] = useState("");
+  const { result, error, busy, run, clear } = useGeneration<{draft: Draft}>();
+  // 换课型只丢弃旧课型的生成结果，保留导师手写内容。
+  useEffect(() => { clear(); }, [course, clear]);
+  const draft = result?.draft;
+  const o = draft?.observation;
+  return <details className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 text-xs leading-5">
+    <summary className="cursor-pointer font-semibold text-indigo-800">
+      <Sparkles className="mr-1 inline" size={14}/>AI 整理课堂口述 · 选填
+    </summary>
+    <label className="mt-2 block text-slate-600">仅将下方文字和所选课型发送到公司模型网关。请先去掉姓名、联系方式及保密内容。
+      <textarea className="input-refined mt-2 block w-full p-2 text-sm" rows={3} maxLength={1200}
+        aria-label="课堂口述" placeholder="例如，今天共同授课，分组时我提醒她先示范再请学生复述，随后各组都开始活动了。"
+        value={note} onChange={e => { clear(); setNote(e.target.value); }}/>
+    </label>
+    <div className="mt-2 flex flex-wrap items-center gap-3">
+      {busy ? <Pending cancel={clear}/> : <button className={action} type="button" disabled={!note.trim()}
+        onClick={() => run({ kind:"draft", teacherId, course, note })}>{draft ? "重新整理" : "生成草稿"}</button>}
+      <span className="text-slate-500">{course} · {note.length}/1200</span>
+    </div>
+    {error && <p role="alert" className="mt-2 text-rose-800">{error}</p>}
+    {draft && <div className="mt-3 space-y-2 rounded-lg bg-white p-3 text-slate-700 [overflow-wrap:anywhere]">
+      <p className="font-semibold">请核对草稿 · {result.model}</p>
+      {o && <p><strong>{o.dimension} · {o.setting} · {o.level}</strong><br/>{o.evidence}</p>}
+      {draft.strengths && <p><b>亮点　</b>{draft.strengths}</p>}
+      {draft.improvements && <p><b>待改进　</b>{draft.improvements}</p>}
+      <p className="text-slate-500">仅填空白项，已勾选的观察保留。评分和协助由你选择。核对后再保存，新师可见。</p>
+      <div className="flex flex-wrap gap-3">
+        <button className={action} type="button" onClick={() => { apply(draft); clear(); }}>填入空白项</button>
+        <button className={secondary} type="button" onClick={clear}>丢弃草稿</button>
+      </div>
+    </div>}
+  </details>;
+}
+
+type Scope = { kind: "personal"; teacherId: string } |
+  { kind: "board"; project: string; role: string; month: string };
+export function GrowthBrief({ scope, course, evidence, onMetric }: {
+  scope: Scope; course: string; evidence: Evidence[]; onMetric?: (title: string) => void;
+}) {
+  const { result, error, busy, run, clear } = useGeneration<{ items: BriefItem[] }>();
+  if (!evidence.length) return null;
+  const title = scope.kind === "personal" ? "成长小结" : "项目周会提要";
+  return <section aria-label={title} className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3 text-sm text-slate-800">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div><h3 className="flex items-center gap-1.5 font-semibold text-indigo-900"><Sparkles size={15}/>{title} · {course}</h3>
+        <p className="mt-1 text-xs leading-5 text-slate-600">{scope.kind === "personal" ? "根据本课型的观察变化、上岗节点和支持复查，建议下次练习重点" : "仅用当前筛选范围的汇总指标"}，AI 建议供讨论，不写入档案。</p>
+      </div>
+      {busy ? <Pending cancel={clear}/> : <button type="button" className={action}
+        onClick={() => run({ ...scope, course, facts: evidence.map(e => e.fact) })}>{result ? "重新生成" : "生成" + title}</button>}
+    </div>
+    {error && <p role="alert" className="text-xs text-rose-800">{error}</p>}
+    {result && <div aria-live="polite" className="space-y-2">
+      {result.items.map(item => <div key={item.fact} className="rounded-lg bg-white px-3 py-2 leading-6">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-xs font-semibold leading-5 text-teal-800">
+          {item.fact}
+          {item.metric && onMetric && <button className={secondary} type="button" onClick={() => onMetric(item.metric!)}>查看名单 →</button>}
+        </div>
+        <p className="mt-1">{item.suggestion}</p>
+      </div>)}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>依据来自系统记录 · 建议由 {result.model} 生成</span>
+        <button type="button" className={secondary} onClick={clear}>收起</button>
+      </div>
+    </div>}
+  </section>;
+}

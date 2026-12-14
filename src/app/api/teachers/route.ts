@@ -1,14 +1,23 @@
+import { examEntry } from "@/lib/exam-entry";
+import { graduationYear } from "@/lib/hire-background";
+import { careerSnapshot } from "@/lib/career";
+import { developmentSnapshot } from "@/lib/development";
+import { practiceQueue, canRecordPractice } from "@/lib/practice";
+import { growthAccess, growthSummary } from "@/lib/growth";
+import { businessDate } from "@/lib/retention";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   buildTeacherWhereForUser,
   getScopedProjects,
   getSessionUser,
+  hideOwnHandoffNotes,
   sanitizeTeacherForRole,
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
 import {
+  PROJECT_LEAD_ROLES,
   isGraduationYearUngraduated,
   resolveDynamicOnboardWeeks,
 } from "@/lib/domain";
@@ -63,6 +72,7 @@ export async function GET(req: NextRequest) {
 
     const where = andClauses.length > 0 ? { AND: andClauses } : {};
 
+    const executive = userHasRole(user,"principal","director","teaching_center_mgr") && userHasPermission(user,"view_analytics");
     const [teachers, config] = await Promise.all([
       prisma.teacherProfile.findMany({
         where,
@@ -75,11 +85,20 @@ export async function GET(req: NextRequest) {
           leaveRequests: { orderBy: { createdAt: "desc" } },
           admissionApprovals: { orderBy: { createdAt: "asc" } },
           finalExams: { orderBy: { createdAt: "desc" } },
-          mentorshipLogs: { orderBy: { logDate: "desc" } },
+          mentorshipLogs: { orderBy: [{ logDate: "desc" }, { createdAt: "desc" }], include: { observation: true } },
+          careerEvents: executive ? { orderBy:{ id:"asc" }, select:{
+            kind:true, occurredOn:true, project:true, classRole:true, priorProject:true, priorRole:true, priorDate:true,
+          } } : false,
+          practiceEvents: { select: {
+            id: true, project: true, classRole: true, revision: true, course: true, kind: true,
+            occurredOn: true, relatedId: true, owner: true, dueDate: true, category: true,
+          } },
           teachingMetrics: { orderBy: { period: "desc" } },
           probationReview: true,
           churnRecord: true,
-          assignmentLogs: { orderBy: { createdAt: "desc" } },
+          assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
+          growthGoals: { select: { status: true, dueDate: true } },
+          handoffReceipts: { select: { mentorId: true, assignmentId: true } },
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -104,6 +123,8 @@ export async function GET(req: NextRequest) {
       userHasPermission(user, "decide_final_exam") ||
       userHasRole(user, "director", "principal", "teaching_center_mgr");
 
+    const today = businessDate();
+    const projectView = userHasRole(user, ...PROJECT_LEAD_ROLES) && userHasPermission(user, "view_analytics");
     const sanitized = teachers.map((t) => {
       const dynamicWeeks = resolveDynamicOnboardWeeks(t);
       const threshold = t.cohort?.pointsThreshold ?? globalThreshold;
@@ -116,9 +137,12 @@ export async function GET(req: NextRequest) {
         ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
         : null;
 
+      const { growthGoals, handoffReceipts, practiceEvents, careerEvents, ...safeProfile } = t;
+      const access = growthAccess(user, t);
       const safeLogs = isOnlyNewTeacher
         ? t.mentorshipLogs.map((l) => ({
             ...l,
+            observation: undefined,
             score: null,
             isAlert: false,
             alertStatus: "",
@@ -127,10 +151,10 @@ export async function GET(req: NextRequest) {
             alertActionNote: "",
             alertResolvedBy: "",
           }))
-        : t.mentorshipLogs;
+        : access.write ? t.mentorshipLogs : t.mentorshipLogs.map(l => ({ ...l, observation: undefined }));
 
       // 盲评防锚定：处于待拍板期次且未提交本人打分的评委，暂屏蔽其他评委具体评分
-      const hasSubmittedOwn = t.finalExams.some((ex) => ex.judgeName === user.name);
+      const hasSubmittedOwn = t.finalExams.some((ex) => ex.round === t.trainingRound && ex.judgeName === user.name);
       const shouldMaskPeers =
         !canBypassBlindReview &&
         userHasPermission(user, "judge_final_exam") &&
@@ -140,6 +164,7 @@ export async function GET(req: NextRequest) {
       const safeFinalExams = shouldMaskPeers
         ? t.finalExams.map((ex) => ({
             id: ex.id,
+            round: ex.round,
             drawGroup: ex.drawGroup,
             drawOrder: ex.drawOrder,
             judgeName: "已评分评委（盲评保密）",
@@ -159,9 +184,8 @@ export async function GET(req: NextRequest) {
 
       const base = sanitizeTeacherForRole(
         {
-          ...t,
+          ...hideOwnHandoffNotes(user, safeProfile),
           onboardWeeks: dynamicWeeks,
-          commStyleSummary: isOnlyNewTeacher ? "" : t.commStyleSummary,
           mentorshipLogs: safeLogs,
           finalExams: safeFinalExams,
           radarMentorAvg,
@@ -172,6 +196,15 @@ export async function GET(req: NextRequest) {
       );
       return {
         ...base,
+        examEntry: examEntry(t),
+        career: executive ? careerSnapshot(t, today) : undefined,
+        development: projectView && access.staff && user.projects.includes(t.project) &&
+          canRecordPractice(t.stage, t.onboardDate, today) && !t.churnRecord
+          ? developmentSnapshot(t, today) : undefined,
+        practiceQueue: access.staff && canRecordPractice(t.stage, t.onboardDate, today)
+          ? practiceQueue(practiceEvents, t.project, t.classRole, today) : undefined,
+        growthSummary: access.staff && access.active
+          ? growthSummary({ ...safeProfile, growthGoals, handoffReceipts }, today) : undefined,
         matchedTrackingBadges: showSensitive
           ? getTeacherMatchedTrackingBadges(t, savedRules, threshold)
           : [],
@@ -200,7 +233,7 @@ export async function POST(req: NextRequest) {
     }
 
     const code = body.candidateCode || `C${Date.now().toString().slice(-8)}`;
-    const gradYear = Number(body.graduationYear) || new Date().getFullYear();
+    const gradYear = graduationYear(body.graduationYear);
     const isUngraduated = body.isUngraduated ?? isGraduationYearUngraduated(gradYear);
 
     const cohort = body.cohortId
@@ -208,6 +241,8 @@ export async function POST(req: NextRequest) {
       : await prisma.cohort.findFirst({ orderBy: { createdAt: "desc" } });
 
     const stage = String(body.stage || "待入营");
+    if (["短期离职","常规离职","试用期淘汰"].includes(stage))
+      return NextResponse.json({error:"请在入职档案登记离职，历史记录请使用离职名单导入"}, {status:400});
     const campStatus =
       body.campStatus || (stage === "待入营" ? "待确认" : "已报到");
 
@@ -274,11 +309,11 @@ export async function POST(req: NextRequest) {
         residenceArea: String(body.residenceArea || ""),
         targetCampus: String(body.targetCampus || ""),
         university: body.university || "待补充",
-        schoolTag: body.schoolTag || "普通本科",
+        schoolTag: String(body.schoolTag || "").trim() || "待补录",
         education: body.education || "本科",
         isHighQualityEdu: ["指定语言类", "指定师范类", "211", "双一流"].includes(body.schoolTag),
         major: body.major || "",
-        majorCategory: body.majorCategory || "教育师范",
+        majorCategory: String(body.majorCategory || "").trim() || "待补录",
         graduationYear: gradYear,
         isUngraduated,
         certStatus: body.certStatus || "无教资",
@@ -326,7 +361,7 @@ export async function POST(req: NextRequest) {
       include: { cohort: true, preService: true, assessment: true },
     });
 
-    let autoAccount: { created: boolean; username: string; initialPassword?: string } | null =
+    let autoAccount: { created: boolean; username: string } | null =
       null;
     if (stage === "职前培训中") {
       autoAccount = await ensureNewTeacherAccount({

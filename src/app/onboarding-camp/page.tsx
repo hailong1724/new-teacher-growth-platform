@@ -220,7 +220,6 @@ export default function OnboardingCampPage() {
   const [showEnroll, setShowEnroll] = useState(false);
   const [enrollIds, setEnrollIds] = useState<string[]>([]);
   const [enrollTeam, setEnrollTeam] = useState(TEAM_OPTIONS[0]);
-  const [enrollMoveStage, setEnrollMoveStage] = useState(true);
 
   const [showPointForm, setShowPointForm] = useState(false);
   const [pointForm, setPointForm] = useState({
@@ -389,7 +388,6 @@ export default function OnboardingCampPage() {
         campId,
         teacherIds: enrollIds,
         teamName: enrollTeam,
-        moveToCampStage: enrollMoveStage,
       },
       `已入营 ${enrollIds.length} 位新师`
     );
@@ -594,10 +592,11 @@ export default function OnboardingCampPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={camp.status === "已结营"}
                     onClick={() => setShowEnroll(true)}
                     className="px-3 py-2 rounded-xl bg-amber-400 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-amber-300"
                   >
-                    <UserPlus className="w-3.5 h-3.5" /> 拉新师入营
+                    <UserPlus className="w-3.5 h-3.5" /> {camp.status === "已结营" ? "已结营" : "拉新师入营"}
                   </button>
                   <button
                     type="button"
@@ -1409,6 +1408,9 @@ export default function OnboardingCampPage() {
                 <option value="进行中">进行中</option>
                 <option value="已结营">已结营</option>
               </select>
+              {campForm.status === "已结营" && (
+                <p className="mt-1 text-xs text-amber-800">结营会将已入职、无其他在训营期的岗前新师转入项目试用期。重开营期不会回退人员阶段。</p>
+              )}
             </div>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">运营负责人</label>
@@ -1462,14 +1464,9 @@ export default function OnboardingCampPage() {
                 ))}
               </select>
             </div>
-            <label className="flex items-end gap-2 pb-2 cursor-pointer text-slate-700 font-semibold">
-              <input
-                type="checkbox"
-                checked={enrollMoveStage}
-                onChange={(e) => setEnrollMoveStage(e.target.checked)}
-              />
-              <span>「待入职」自动转「岗前培训中」</span>
-            </label>
+            <p className="self-end text-xs leading-5 text-slate-600">
+              提前排营会保留「待入职」。办理入职时，仍在营的新师将进入「岗前培训中」。
+            </p>
           </div>
           <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
             {(data?.eligibleTeachers || []).length === 0 ? (
