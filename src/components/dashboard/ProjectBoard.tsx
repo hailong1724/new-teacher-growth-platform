@@ -82,6 +82,14 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
           allProjectValue=""
           allProjectLabel="全部负责项目"
           extraRight={campusSelector}
+          extraFiltered={Boolean(campus)}
+          extraActiveBadges={
+            campus ? (
+              <span className="inline-flex items-center rounded-full border border-(--border-strong) bg-(--surface-card) px-2 py-0.5 text-[11px] font-semibold text-secondary">
+                校区：{campus}
+              </span>
+            ) : null
+          }
           onResetAll={() => { setProject(""); setCampus(""); }}
         />
       )}

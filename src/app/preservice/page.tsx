@@ -377,7 +377,13 @@ export default function PreServicePage() {
   const isNoThresholdMode = activeCohort?.template?.passMode === "none";
 
 
-  const updateRowScore = (idx: number, code: string, val: number, maxScore: number) => {
+  const updateRowScore = (
+    idx: number,
+    code: string,
+    val: number,
+    maxScore: number,
+    items: PreServiceTemplateItem[] = activeTemplateItems
+  ) => {
     const clean = Math.max(0, Math.min(maxScore, Number.isNaN(val) ? 0 : val));
     setRows((prev) =>
       prev.map((r, i) => {
@@ -386,22 +392,22 @@ export default function PreServicePage() {
         return {
           ...r,
           scores: nextScores,
-          totalPoints: calcDynamicPreServicePoints(activeTemplateItems, nextScores),
+          totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
       })
     );
   };
 
-  const fillFullPoints = (idx: number) => {
+  const fillFullPoints = (idx: number, items: PreServiceTemplateItem[] = activeTemplateItems) => {
     setRows((prev) =>
       prev.map((r, i) => {
         if (i !== idx) return r;
         const nextScores: Record<string, number> = { ...r.scores };
-        for (const item of activeTemplateItems) nextScores[item.code] = item.maxScore;
+        for (const item of items) nextScores[item.code] = item.maxScore;
         return {
           ...r,
           scores: nextScores,
-          totalPoints: calcDynamicPreServicePoints(activeTemplateItems, nextScores),
+          totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
       })
     );
@@ -465,6 +471,11 @@ export default function PreServicePage() {
   const position = queue.findIndex((r) => r.teacherId === drawerId);
   const activeRow = queue[position];
   const drawerIdx = rows.indexOf(activeRow);
+  const activeRowCohort = activeRow ? cohortFor(activeRow) : null;
+  const drawerTemplateItems: PreServiceTemplateItem[] =
+    activeRowCohort?.template?.items && activeRowCohort.template.items.length > 0
+      ? activeRowCohort.template.items
+      : activeTemplateItems;
 
   const handleDrawerSave = async (opts?: { advance?: boolean }) => {
     if (!activeRow) return;
@@ -1191,7 +1202,7 @@ export default function PreServicePage() {
             canScore ? (
               <button
                 type="button"
-                onClick={() => fillFullPoints(drawerIdx)}
+                onClick={() => fillFullPoints(drawerIdx, drawerTemplateItems)}
                 className="btn-secondary border !py-1 !px-2.5 text-xs cursor-pointer"
               >
                 <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
@@ -1253,11 +1264,13 @@ export default function PreServicePage() {
             <section className="space-y-3">
               <h3 className="text-sm font-extrabold">分项积分打分</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {activeTemplateItems.map((item) => (
+                {drawerTemplateItems.map((item) => (
                   <ScoreStepper
                     key={item.code}
                     value={activeRow.scores[item.code] ?? 0}
-                    onChange={(v) => updateRowScore(drawerIdx, item.code, v === "" ? 0 : v, item.maxScore)}
+                    onChange={(v) =>
+                      updateRowScore(drawerIdx, item.code, v === "" ? 0 : v, item.maxScore, drawerTemplateItems)
+                    }
                     min={0}
                     max={item.maxScore}
                     disabled={!canScore}
@@ -1810,7 +1823,7 @@ export default function PreServicePage() {
           {/* Cohort CRUD */}
           <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-sm">培训期次管理（CRUD）</h2>
+              <h2 className="font-bold text-sm">培训期次管理</h2>
               {canManageCohort && (
                 <button
                   type="button"
@@ -1889,7 +1902,7 @@ export default function PreServicePage() {
           <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-bold text-sm">职前培训方案模板（CRUD）</h2>
+                <h2 className="font-bold text-sm">职前培训方案模板</h2>
                 <p className="text-[11px] text-secondary mt-0.5">
                   支持「标准开营版」与「单项目直通免开营版」自由新建、编辑打分项，新建期次时按需绑定。
                 </p>

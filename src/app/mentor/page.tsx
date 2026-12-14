@@ -870,7 +870,7 @@ export default function MentorWorkbenchPage() {
                       ))}
                     </SelectField>
                     <p className="text-muted text-[11px] leading-4 mt-1">
-                      选择后会自动进入管理协同待办队列，无需另填表单。
+                      选择后会自动进入管理协同待办提醒，无需另填表单。
                     </p>
                     <div className="mt-1">
                       <InfoTip

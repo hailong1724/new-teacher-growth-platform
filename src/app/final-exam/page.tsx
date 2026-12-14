@@ -170,7 +170,11 @@ export default function FinalExamPage() {
   const teachers = candidates.filter((t) => t.cohortId === currentCohort?.id);
   const orderById = new Map(teachers.map((t, index) => [t.id, t.drawOrder ?? index + 1]));
   const matchesProject = (t: ExamTeacher) => projectFilter === "全部" || t.project === projectFilter;
-  const transferQueue = transfers.filter((t) => t.cohortId === currentCohort?.id && matchesProject(t));
+  const matchesTransferProject = (t: ExamTeacher) =>
+    projectFilter === "全部" ||
+    t.project === projectFilter ||
+    t.pendingTransferProject === projectFilter;
+  const transferQueue = transfers.filter((t) => t.cohortId === currentCohort?.id && matchesTransferProject(t));
   const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
   for (const t of teachers) projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
   const visibleTeachers = teachers.filter((t) => matchesProject(t) &&
@@ -393,7 +397,7 @@ export default function FinalExamPage() {
           ? `已将 ${selectedTeacher?.name} 退回「二培待分班」池`
           : decisionForm.decision === "不通过"
             ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档为职前未通过`
-            : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」队列`
+            : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」待审批名单`
     );
     setDecisionForm({ ...decisionForm, note: "", finalProject: "" });
     refresh();
@@ -643,11 +647,11 @@ export default function FinalExamPage() {
         {/* Left: Grouped Queue */}
         <div className="card-surface min-w-0 p-5 space-y-4">
           <div className="flex items-center justify-between px-1 pb-1 border-b border-(--border-subtle)">
-            <span className="text-xs font-bold text-secondary">终试队列</span>
+            <span className="text-xs font-bold text-secondary">终试名单</span>
             <span className="text-xs font-bold text-brand">{visibleTeachers.length} 人</span>
           </div>
-          {groupedSections.length === 0 ? (
-            <div className="py-6 text-center text-xs text-muted">当前筛选下暂无进入终试队列的候选人</div>
+          {visibleTeachers.length === 0 ? (
+            <div className="py-6 text-center text-xs text-muted">当前筛选下暂无进入终试名单的候选人</div>
           ) : (
             groupedSections.map(({ key, label, items: list }) => (
               <div key={key} className="space-y-2">
@@ -713,7 +717,7 @@ export default function FinalExamPage() {
         </div>
 
         {/* Right: Judge Form + Multi-Judge Summary & Final Decision */}
-        <div className="lg:col-span-2 space-y-5">
+        <div className="lg:col-span-2 min-w-0 space-y-5">
           {canJudge && selectedTeacher && (
           <form onSubmit={handleSubmitJudge} className="card-surface p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-3">

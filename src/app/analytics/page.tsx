@@ -2,6 +2,7 @@
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { LOSS_STAGES } from "@/lib/domain";
+import { formatCohortMeta } from "@/lib/project-cohort";
 import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
@@ -874,7 +875,7 @@ export default function AnalyticsPage() {
             <option value="全部">全部职前批次</option>
             {(data.filters?.cohorts || []).map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name}
+                {formatCohortMeta(c).optionLabel}
               </option>
             ))}
           </SelectField>

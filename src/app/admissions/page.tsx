@@ -279,8 +279,15 @@ export default function AdmissionsPage() {
     items: items.filter((t) => {
       const id = t.cohortId || t.cohort?.id;
       if (cohortId !== "全部" && (cohortId === "未分批次" ? id : id !== cohortId)) return false;
-      if (key === activeTab) projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
-      return project === "全部" || t.project === project;
+      const isTransferTab = key === "transfer";
+      if (key === activeTab) {
+        projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
+        if (isTransferTab && t.pendingTransferProject && t.pendingTransferProject !== t.project) {
+          projectCounts[t.pendingTransferProject] = (projectCounts[t.pendingTransferProject] ?? 0) + 1;
+        }
+      }
+      if (project === "全部") return true;
+      return t.project === project || (isTransferTab && t.pendingTransferProject === project);
     }),
   }));
   const currentList = scopedTabs.find((tab) => tab.key === activeTab)?.items ?? [];
@@ -613,7 +620,7 @@ export default function AdmissionsPage() {
                               onClick={() => openDecisionModal(t, "trainer", "通过")}
                               className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                             >
-                              拍板通过 / 转岗
+                              定档通过 / 转岗
                             </button>
                             <button
                               type="button"

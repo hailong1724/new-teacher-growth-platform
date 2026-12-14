@@ -220,6 +220,8 @@ export function ScopeFilterBar({
   onGroupByChange?: (val: GroupByMode) => void;
   allowCohortGroup?: boolean;
   onResetAll?: () => void;
+  extraFiltered?: boolean;
+  extraActiveBadges?: React.ReactNode;
   extraRight?: React.ReactNode;
   className?: string;
 }) {
@@ -229,7 +231,7 @@ export function ScopeFilterBar({
     Boolean(onCohortChange) &&
     cohortValue !== undefined &&
     cohortValue !== allCohortValue;
-  const isFiltered = hasProjectFilter || hasCohortFilter;
+  const isFiltered = hasProjectFilter || hasCohortFilter || Boolean(extraFiltered);
 
   const groupOptions: ReadonlyArray<{ value: GroupByMode; label: string }> =
     allowCohortGroup
@@ -342,6 +344,7 @@ export function ScopeFilterBar({
                 size="xs"
               />
             )}
+            {extraActiveBadges}
           </div>
           {onResetAll && (
             <button

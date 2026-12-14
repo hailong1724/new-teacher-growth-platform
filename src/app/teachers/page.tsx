@@ -782,13 +782,13 @@ export default function TeachersRosterPage() {
             </div>
             {form.stage === "职前培训中" && (
               <div>
-                <label className="block font-semibold text-secondary mb-1">归属期次</label>
+                <label className="block font-semibold text-secondary mb-1">职前批次</label>
                 <select
                   value={form.cohortId}
                   onChange={(e) => setForm({ ...form, cohortId: e.target.value })}
                   className="input-refined w-full px-3 py-2"
                 >
-                  <option value="">默认最新期次</option>
+                  <option value="">自动匹配最新职前批次</option>
                   {cohorts.map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}

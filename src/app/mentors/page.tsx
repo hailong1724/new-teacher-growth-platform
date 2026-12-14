@@ -16,6 +16,7 @@ import {
   Clock,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
+import { displayStageLabel } from "@/lib/ui-copy";
 import { ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { CAMPUSES, PROJECTS } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
@@ -588,7 +589,7 @@ export default function MentorManagementPage() {
                           {t.targetCampus && (
                             <StatusBadge tone="success" label={`意向校区：${t.targetCampus}`} />
                           )}
-                          <span className="text-muted text-xs">{t.stage}</span>
+                          <span className="text-muted text-xs">{displayStageLabel(t.stage, "staff")}</span>
                         </div>
                         {t.preService?.first4WeeksFocus && (
                           <div className="text-xs surface-warm-soft rounded-lg p-2.5 leading-relaxed">
@@ -725,7 +726,7 @@ export default function MentorManagementPage() {
                                 setMsg("");
                                 setPairModalTarget({ teacher: selectedTeacher, mentor: m });
                               }}
-                              className="btn-primary-glow w-full px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+                              className="btn-primary-glow w-full px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               配对这位导师
                             </button>

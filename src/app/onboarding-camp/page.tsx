@@ -232,6 +232,7 @@ function parseWindows(camp: Camp | null, fallback: string[]): string[] {
 export default function OnboardingCampPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<CampData | null>(null);
+  const [configuredProjects, setConfiguredProjects] = useState<string[]>([]);
   const [campId, setCampId] = useState("");
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("schedule");
   const [loaded, setLoaded] = useState(false);
@@ -312,7 +313,16 @@ export default function OnboardingCampPage() {
   const load = useCallback(
     async (targetCampId?: string) => {
       const qs = targetCampId ? `?campId=${encodeURIComponent(targetCampId)}` : "";
-      const res = await fetch(`/api/onboarding-camp${qs}`);
+      const [res, cfgRes] = await Promise.all([
+        fetch(`/api/onboarding-camp${qs}`),
+        fetch("/api/config").catch(() => null),
+      ]);
+      if (cfgRes?.ok) {
+        const cfg = (await cfgRes.json().catch(() => ({}))) as { projects?: string[] };
+        if (Array.isArray(cfg.projects) && cfg.projects.length > 0) {
+          setConfiguredProjects(cfg.projects);
+        }
+      }
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         setErr((d as { error?: string }).error || "加载岗前训练营数据失败");
@@ -425,7 +435,10 @@ export default function OnboardingCampPage() {
   };
 
   const campers = data?.enrollments ?? [];
-  const availableProjects = data ? Array.from(new Set([...PROJECTS, ...campers.map((e) => e.teacherProject).filter(Boolean)])) : [];
+  const baseProjects = configuredProjects.length > 0 ? configuredProjects : PROJECTS;
+  const availableProjects = data
+    ? Array.from(new Set([...baseProjects, ...campers.map((e) => e.teacherProject).filter(Boolean)]))
+    : [];
   const { project, setProject, resetScope } = useScopedFilters({
     userId: user?.id,
     allowedProjects: availableProjects,
@@ -516,6 +529,10 @@ export default function OnboardingCampPage() {
 
   const handleAddPoints = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!enrollments.some((item) => item.teacherId === pointForm.teacherId)) {
+      setErr("请在当前筛选项目中选择营员");
+      return;
+    }
     const ok = await post({ action: "add_points", campId, ...pointForm }, "积分已录入");
     if (ok) {
       setShowPointForm(false);
@@ -525,6 +542,10 @@ export default function OnboardingCampPage() {
 
   const handleCreateObs = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!enrollments.some((item) => item.teacherId === obsForm.teacherId)) {
+      setErr("请在当前筛选项目中选择营员");
+      return;
+    }
     const ok = await post({ action: "create_observation", campId, ...obsForm }, "听课任务已创建");
     if (ok) {
       setShowObsForm(false);
@@ -1760,13 +1781,20 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {/* 录入积分 */}
-      <ModalPortal open={showPointForm} onClose={() => setShowPointForm(false)} maxWidth="max-w-md">
+      <ModalPortal
+        open={showPointForm}
+        onClose={() => {
+          setShowPointForm(false);
+          setPointForm((prev) => ({ ...prev, teacherId: "" }));
+        }}
+        maxWidth="max-w-md"
+      >
         <form onSubmit={handleAddPoints} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">表扬加分</h2>
           <SelectField
             label="营员"
             required
-            value={pointForm.teacherId}
+            value={enrollments.some((e) => e.teacherId === pointForm.teacherId) ? pointForm.teacherId : ""}
             onChange={(e) => setPointForm({ ...pointForm, teacherId: e.target.value })}
           >
             <option value="">请选择营员</option>
@@ -1813,7 +1841,10 @@ export default function OnboardingCampPage() {
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowPointForm(false)}
+              onClick={() => {
+                setShowPointForm(false);
+                setPointForm((prev) => ({ ...prev, teacherId: "" }));
+              }}
               className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
@@ -1830,13 +1861,20 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {/* 创建听课任务 */}
-      <ModalPortal open={showObsForm} onClose={() => setShowObsForm(false)} maxWidth="max-w-md">
+      <ModalPortal
+        open={showObsForm}
+        onClose={() => {
+          setShowObsForm(false);
+          setObsForm((prev) => ({ ...prev, teacherId: "" }));
+        }}
+        maxWidth="max-w-md"
+      >
         <form onSubmit={handleCreateObs} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">创建周末入班听课任务</h2>
           <SelectField
             label="听课新师"
             required
-            value={obsForm.teacherId}
+            value={enrollments.some((e) => e.teacherId === obsForm.teacherId) ? obsForm.teacherId : ""}
             onChange={(e) => setObsForm({ ...obsForm, teacherId: e.target.value })}
           >
             <option value="">请选择营员</option>
