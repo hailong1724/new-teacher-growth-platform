@@ -1,5 +1,6 @@
 import { displayStageLabel } from "@/lib/ui-copy";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
+import { CohortBadge, ProjectBadge, ScopeFilterBar } from "@/components/ui/ScopeBadges";
 import { DevelopmentBoard } from "./DevelopmentBoard";
 import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
@@ -29,6 +30,13 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
   const projectPool = teachers.filter(t => options.projects.includes(t.project) && (!project || project === t.project));
   const campuses = Array.from(new Set(projectPool.map(t => t.targetCampus?.trim() || "").filter(Boolean))).sort();
   const [campus, setCampus] = useBoardFilter("campus", ["", ...campuses], "");
+  const campusSelector = campuses.length > 0 && (
+    <SelectField wrapperClassName="max-w-full" aria-label="按校区筛选" value={campus}
+      onChange={e => setCampus(e.target.value)} className="!w-auto max-w-full text-xs">
+      <option value="">全部校区</option>
+      {campuses.map(c => <option key={c} value={c}>{c}</option>)}
+    </SelectField>
+  );
   const pool = projectPool.filter(t => !campus || (t.targetCampus?.trim() || "") === campus);
   const avg = meanConversion(pool);
   const q = search.trim().toLowerCase();
@@ -49,7 +57,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">项目新师管理</h1>
           <p className="mt-1.5 text-sm leading-6 text-secondary">看看项目里每位新师走到哪一步了，需要你协助或复核的排在最前面。</p>
-          <div className="mt-1.5 text-sm text-secondary">{options.today}　{options.projects.join(" / ") || "暂无负责项目"}</div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-secondary">
+            {options.today}
+            {options.projects.length === 1 && <ProjectBadge project={options.projects[0]} size="xs" />}
+            {!options.projects.length && "暂无负责项目"}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
           <Link className="btn-secondary" href="/final-exam">终试考核 · {examCount} 人待定</Link>
@@ -60,17 +72,19 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
       <div className="flex flex-wrap items-center justify-between gap-2">
         {analytics && <SegmentedTabs ariaLabel="项目视图" value={mode} onChange={setMode}
           options={modes.map(value => ({ value, label: value }))} />}
-        {options.projects.length > 1 && <SelectField wrapperClassName="max-w-full" aria-label="筛选负责项目" value={project}
-              onChange={e => setProject(e.target.value)} className="!w-auto max-w-full text-xs">
-              <option value="">全部负责项目</option>
-              {options.projects.map(p => <option key={p}>{p}</option>)}
-            </SelectField>}
-        {campuses.length >= 1 && <SelectField wrapperClassName="max-w-full" aria-label="按校区筛选" value={campus}
-              onChange={e => setCampus(e.target.value)} className="!w-auto max-w-full text-xs">
-              <option value="">全部校区</option>
-              {campuses.map(c => <option key={c} value={c}>{c}</option>)}
-            </SelectField>}
+        {options.projects.length <= 1 && campusSelector}
       </div>
+      {options.projects.length > 1 && (
+        <ScopeFilterBar
+          projects={options.projects}
+          projectValue={project}
+          onProjectChange={setProject}
+          allProjectValue=""
+          allProjectLabel="全部负责项目"
+          extraRight={campusSelector}
+          onResetAll={() => { setProject(""); setCampus(""); }}
+        />
+      )}
       {analytics && mode === "培养成效" ? <DevelopmentBoard project={project} pool={pool} today={options.today}/> : <>
       <div className="grid grid-cols-3 gap-2 sm:gap-4">
           {cards.map(({label, key, icon: Icon}) => (
@@ -132,7 +146,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
           {list.map(({teacher: t, actions, date, tenure, note, practice, keys, project: team}) => (
             <article key={t.id} className="grid grid-cols-2 items-center gap-3 px-4 py-4 text-sm hover:bg-(--surface-hover) lg:grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] lg:gap-4 lg:px-6">
               <div><Link className="font-bold hover:underline" href={`/teachers/${t.id}`}>{t.name}</Link>
-                <p className="mt-1 text-xs text-muted">{team}</p></div>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <ProjectBadge project={team} size="xs" />
+                  {t.onboardDate && <CohortBadge kind="month" name={t.onboardDate.slice(0, 7)} size="xs" />}
+                </div>
+              </div>
               <div className="text-right lg:text-left">{displayStageLabel(t.stage, "staff")}
                 <p className="mt-1 text-xs text-muted">{keys.has("departed") ? (tenure ? `离职时在职 ${tenure} 天` : "离职日期待核对") : tenure ? `入职第 ${tenure} 天` : t.stage === "岗前培训中" ? "待核实入职日期" : "尚未入职"}</p></div>
               <div className="text-xs text-secondary"><span className="lg:hidden">导师　</span>{t.mentorName || "未分配"}

@@ -16,6 +16,7 @@ import {
   Clock,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
+import { ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { CAMPUSES, PROJECTS } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
@@ -66,6 +67,7 @@ interface UnassignedTeacher {
   id: string;
   name: string;
   project: string;
+  cohort?: { id: string; name: string; mode?: string | null; status?: string | null } | null;
   targetCampus?: string;
   classRole: string;
   stage: string;
@@ -115,13 +117,13 @@ function isMentorAvailable(m: MentorRow): boolean {
 }
 
 export default function MentorManagementPage() {
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const [tab, setTab] = useState<"unassigned" | "pool" | "alerts" | "stats">("unassigned");
   const [mentors, setMentors] = useState<MentorRow[]>([]);
   const [unassigned, setUnassigned] = useState<UnassignedTeacher[]>([]);
   const [logs, setLogs] = useState<AssignLog[]>([]);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertRow[]>([]);
-  const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [projects, setProjects] = useState<string[]>([]);
   const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
@@ -129,7 +131,12 @@ export default function MentorManagementPage() {
   const [matchFilter, setMatchFilter] = useState<"all" | "sameProject" | "available">("all");
   const [alertNoteMap, setAlertNoteMap] = useState<Record<string, string>>({});
   const [campusFilter, setCampusFilter] = useState("");
-  const [projectFilter, setProjectFilter] = useState("");
+  const { project: projectFilter, setProject: setProjectFilter } = useScopedFilters({
+    userId: user?.id,
+    allowedProjects: projects,
+    syncCohort: false,
+    allProjectValue: "",
+  });
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -193,9 +200,7 @@ export default function MentorManagementPage() {
       if (typeof mData.mentorOverdueDaysLate === "number") {
         setMentorOverdueDaysLate(mData.mentorOverdueDaysLate);
       }
-      if (Array.isArray(cData.projects) && cData.projects.length > 0) {
-        setProjects(cData.projects);
-      }
+      setProjects(Array.isArray(cData.projects) && cData.projects.length ? cData.projects : [...PROJECTS]);
       if (Array.isArray(cData.campuses) && cData.campuses.length > 0) {
         setCampuses(cData.campuses);
       }
@@ -206,11 +211,8 @@ export default function MentorManagementPage() {
     load();
   }, []);
 
-  useEffect(() => {
-    if (!unassigned.some((t) => t.id === selectedTeacherId)) {
-      setSelectedTeacherId(unassigned[0]?.id || "");
-    }
-  }, [unassigned, selectedTeacherId]);
+  const filteredUnassigned = unassigned.filter((t) => !projectFilter || t.project === projectFilter);
+  const selectedTeacher = filteredUnassigned.find((t) => t.id === selectedTeacherId) ?? filteredUnassigned[0];
 
   const sortMentorsForTeacher = (t: UnassignedTeacher) => {
     return [...mentors].sort((a, b) => {
@@ -411,7 +413,6 @@ export default function MentorManagementPage() {
     load();
   };
 
-  const totalOverdue = mentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
   const remainingSlots = mentors.reduce(
     (sum, m) => sum + (isMentorAvailable(m) ? m.maxCapacity - m.activeCount : 0),
     0
@@ -419,14 +420,12 @@ export default function MentorManagementPage() {
   const poolCampuses = Array.from(
     new Set(mentors.map((m) => m.campus?.trim() || "").filter(Boolean))
   ).sort();
-  const poolProjects = Array.from(new Set(mentors.map((m) => m.project))).sort();
   const filteredMentors = mentors.filter(
     (m) =>
       (!campusFilter || (m.campus?.trim() || "") === campusFilter) &&
       (!projectFilter || m.project === projectFilter)
   );
-  const selectedTeacher =
-    unassigned.find((t) => t.id === selectedTeacherId) || null;
+  const totalOverdue = filteredMentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
   const candidateMentors = selectedTeacher
     ? sortMentorsForTeacher(selectedTeacher).filter((m) => {
         if (matchFilter === "sameProject") return m.project === selectedTeacher.project;
@@ -477,7 +476,7 @@ export default function MentorManagementPage() {
         onChange={(k) => setTab(k)}
         ariaLabel="导师团队与带教配对功能分区"
         options={[
-          { value: "unassigned", label: "待配对新师", badge: unassigned.length || undefined },
+          { value: "unassigned", label: "待配对新师", badge: filteredUnassigned.length || undefined },
           {
             value: "pool",
             label: "导师团队",
@@ -488,16 +487,49 @@ export default function MentorManagementPage() {
         ]}
       />
 
+      {(tab === "unassigned" || tab === "pool") && (
+        <ScopeFilterBar
+          projects={projects}
+          projectValue={projectFilter}
+          onProjectChange={setProjectFilter}
+          allProjectValue=""
+          allProjectLabel="全部项目"
+          onResetAll={() => {
+            setProjectFilter("");
+            setCampusFilter("");
+          }}
+          extraRight={tab === "pool" && (
+            <>
+              <SelectField
+                aria-label="按校区筛选导师"
+                value={campusFilter}
+                onChange={(e) => setCampusFilter(e.target.value)}
+                wrapperClassName="max-w-full"
+                className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+              >
+                <option value="">全部校区</option>
+                {poolCampuses.map((c) => <option key={c} value={c}>{c}</option>)}
+              </SelectField>
+              {campusFilter && !projectFilter && (
+                <button type="button" className="text-brand text-xs font-bold" onClick={() => setCampusFilter("")}>
+                  恢复查看全部
+                </button>
+              )}
+            </>
+          )}
+        />
+      )}
+
       {/* Tab 1: Two-Column Visual Mentor Pairing Workbench */}
       {tab === "unassigned" && (
         <div className="space-y-5">
           {/* Capacity bar */}
           <BentoCard padding="sm" className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-secondary">
-              待配对新师 <strong>{unassigned.length}</strong> 位 · 导师团队可承接名额{" "}
+              待配对新师 <strong>{filteredUnassigned.length}</strong> 位 · 全部项目导师可承接名额{" "}
               <strong>{remainingSlots}</strong> 个
             </span>
-            {unassigned.length > remainingSlots && (
+            {filteredUnassigned.length > remainingSlots && (
               <StatusBadge
                 tone="warm"
                 label="待配对新师多于可承接名额，可考虑跨项目借调或适当扩充导师团队"
@@ -505,12 +537,12 @@ export default function MentorManagementPage() {
             )}
           </BentoCard>
 
-          {unassigned.length === 0 ? (
+          {filteredUnassigned.length === 0 ? (
             <BentoCard padding="lg">
               <EmptyState
                 illustration="caught-up"
-                title="所有通过终试的新师都已找到带教导师啦"
-                description="后续有新师通过终试后会自动出现在这里。"
+                title={projectFilter ? "该项目暂无待配对新师" : "所有通过终试的新师都已找到带教导师啦"}
+                description={projectFilter ? "可以切换项目或恢复查看全部。" : "后续有新师通过终试后会自动出现在这里。"}
               />
             </BentoCard>
           ) : (
@@ -519,8 +551,8 @@ export default function MentorManagementPage() {
               <div className="space-y-3">
                 <h2 className="font-bold text-sm">1. 选择一位待配对的新师</h2>
                 <div className="space-y-2.5">
-                  {unassigned.map((t) => {
-                    const active = t.id === selectedTeacherId;
+                  {filteredUnassigned.map((t) => {
+                    const active = t.id === selectedTeacher?.id;
                     return (
                       <div
                         key={t.id}
@@ -550,7 +582,9 @@ export default function MentorManagementPage() {
                           >
                             档案 <ExternalLink className="w-3 h-3" />
                           </Link>
-                          <StatusBadge tone="brand" label={`${t.project} · ${t.classRole}`} />
+                          <ProjectCohortTags project={t.project} cohort={t.cohort} size="xs"
+                            className="max-w-full [&>span]:max-w-full [&>span]:whitespace-normal [&>span]:wrap-anywhere" />
+                          <span className="text-xs text-secondary">{t.classRole}</span>
                           {t.targetCampus && (
                             <StatusBadge tone="success" label={`意向校区：${t.targetCampus}`} />
                           )}
@@ -612,7 +646,7 @@ export default function MentorManagementPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold">{m.name}</span>
                             <StatusBadge tone="neutral" label={m.level} />
-                            <span className="text-xs text-secondary">{m.project}</span>
+                            <ProjectBadge project={m.project} size="xs" />
                             {m.campus && (
                               <span className="inline-flex items-center gap-0.5 text-xs text-secondary">
                                 <MapPin className="w-3 h-3" /> {m.campus}
@@ -752,48 +786,9 @@ export default function MentorManagementPage() {
       {tab === "pool" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl surface-subtle text-xs">
-            <span className="font-semibold text-secondary">导师团队筛选：</span>
-            <select
-              aria-label="按校区筛选导师"
-              value={campusFilter}
-              onChange={(e) => setCampusFilter(e.target.value)}
-              className="select-refined px-3 py-1.5 text-xs font-medium"
-            >
-              <option value="">全部校区</option>
-              {poolCampuses.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="按项目筛选导师"
-              value={projectFilter}
-              onChange={(e) => setProjectFilter(e.target.value)}
-              className="select-refined px-3 py-1.5 text-xs font-medium"
-            >
-              <option value="">全部项目</option>
-              {poolProjects.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
             <span className="text-secondary">
               符合条件 {filteredMentors.length} / {mentors.length} 位导师
             </span>
-            {(campusFilter || projectFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setCampusFilter("");
-                  setProjectFilter("");
-                }}
-                className="btn-secondary px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
-              >
-                重置
-              </button>
-            )}
             <InfoTip
               triggerText="带教节奏提醒规则"
               content={
@@ -814,7 +809,7 @@ export default function MentorManagementPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-base">{m.name}</span>
                         <StatusBadge tone="brand" label={m.level} />
-                        <span className="text-xs text-secondary">{m.project}</span>
+                        <ProjectBadge project={m.project} size="xs" />
                         {m.campus && (
                           <span className="inline-flex items-center gap-0.5 text-xs text-secondary">
                             <MapPin className="w-3 h-3" /> {m.campus}
@@ -1013,7 +1008,7 @@ export default function MentorManagementPage() {
                       >
                         {al.teacher.name}
                       </Link>
-                      <StatusBadge tone="neutral" label={al.teacher.project} />
+                      <ProjectBadge project={al.teacher.project} size="xs" />
                       {al.assistType && (
                         <StatusBadge tone="brand" label={`需协助：${al.assistType}`} />
                       )}
@@ -1081,7 +1076,7 @@ export default function MentorManagementPage() {
                     <td className="py-3.5 px-5 font-bold flex items-center gap-1.5">
                       <Award className="w-3.5 h-3.5 text-brand" /> {m.name}
                     </td>
-                    <td className="py-3.5 px-4">{m.project}</td>
+                    <td className="py-3.5 px-4"><ProjectBadge project={m.project} size="xs" /></td>
                     <td className="py-3.5 px-4 font-semibold">{m.totalMentored} 人</td>
                     <td className="py-3.5 px-4">{m.activeCount} / {m.maxCapacity}</td>
                     <td className="py-3.5 px-4 font-bold">{m.regularizedCount} 人</td>
@@ -1119,14 +1114,16 @@ export default function MentorManagementPage() {
               </div>
             )}
             <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl surface-brand-soft p-4 text-sm font-bold">
-              <span>
-                {pairModalTarget.teacher.name}（{pairModalTarget.teacher.project}）
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                {pairModalTarget.teacher.name}
+                <ProjectBadge project={pairModalTarget.teacher.project} size="xs" />
               </span>
               <span aria-hidden="true" className="text-brand">
                 ⇄
               </span>
-              <span>
-                {pairModalTarget.mentor.name}（{pairModalTarget.mentor.project}）
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                {pairModalTarget.mentor.name}
+                <ProjectBadge project={pairModalTarget.mentor.project} size="xs" />
               </span>
             </div>
             {pairModalTarget.teacher.preService?.first4WeeksFocus && (
@@ -1140,6 +1137,12 @@ export default function MentorManagementPage() {
             </p>
             {pairModalTarget.mentor.project !== pairModalTarget.teacher.project ? (
               <div>
+                <div className="surface-warm-soft mb-3 flex flex-wrap items-center gap-2 rounded-xl p-3 text-xs font-semibold">
+                  跨项目借调
+                  <ProjectBadge project={pairModalTarget.teacher.project} size="xs" />
+                  ⇄
+                  <ProjectBadge project={pairModalTarget.mentor.project} size="xs" />
+                </div>
                 <label
                   htmlFor="pair-reason"
                   className="block text-xs font-semibold text-secondary mb-1"

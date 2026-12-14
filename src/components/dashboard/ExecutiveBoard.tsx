@@ -1,5 +1,6 @@
 import { displayStageLabel } from "@/lib/ui-copy";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import { AnimatedNumber } from "@/components/ui/MotionPrimitives";
 import { complaintStatus } from "@/lib/quality";
 import { CareerBoard } from "./CareerBoard";
@@ -119,7 +120,11 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">新师经营驾驶舱</h1>
           <p className="mt-1.5 text-sm leading-6 text-secondary">先看整体留存与入职进展，有待处理事项直接点右侧去办。</p>
-          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted"><CalendarDays size={14}/> 留存统计截至 {today} 零点</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+            <span className="inline-flex items-center gap-1"><CalendarDays size={14}/> 留存统计截至 {today} 零点</span>
+            {project && <ProjectBadge project={project} size="xs" />}
+            {month && <CohortBadge kind="month" name={month} size="xs" />}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <SelectField wrapperClassName="max-w-full" aria-label="入职月份" className={selectClass} value={month} onChange={e => setMonth(e.target.value)}>
@@ -138,7 +143,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
         onChange={setBoardTab}
         options={[
           { value: "focus", label: "今日聚焦" },
-          { value: "cohorts", label: "批次与项目对比" },
+          { value: "cohorts", label: "入职月份与项目对比" },
           ...(trackingNode != null
             ? [{ value: "tracking" as const, label: "风险与追踪", badge: trackingBadge ? trackingBadge : undefined }]
             : []),
@@ -186,7 +191,9 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
               const report = stats.reportFor(t);
               return <Link key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs hover:text-(--brand-text)"
                 href={`/teachers/${t.id}?tab=${detail==="gaps" ? "mentor" : detail === "complaints" || detail === "regular" ? "probation" : "profile"}`}>
-                <span>{t.name}　{t.project}　{t.onboardDate} 入职</span>
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {t.name} <ProjectBadge project={t.project} size="xs" /> {t.onboardDate} 入职
+                </span>
                 <b>{detail === "retention" ? w.pending ? "观察中" : w.unknown ? "待核对" : w.left ? "期内离开" : "期末留存" :
                   detail === "complaints" || detail === "gaps" ? `${stats.reportMonth} ${complaintStatus(report).label} 教学 ${report?.teachingComplaints??"—"} · 服务 ${report?.serviceComplaints??"—"}` : displayStageLabel(t.stage, "staff")}</b>
               </Link>;
@@ -259,7 +266,9 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
                   setBoardTab("focus");
                   setTimeout(() => document.getElementById("retention-curve")?.scrollIntoView({ block: "center" }), 0);
                 }}
-                  className="cursor-pointer px-2 py-3.5 text-brand hover:underline">{p}</button></th>
+                  className="inline-flex cursor-pointer items-center gap-1 px-2 py-3.5 text-brand hover:underline">
+                  <ProjectBadge project={p} size="sm" /><ChevronRight size={14} aria-hidden />
+                </button></th>
                 <td className="px-2">{subset.length}</td>
                 {[row.windows[2], row.windows[4]].map(w => <td className="px-2" key={w.days}>{w.sample ?
                   <>{percent(w.retention)} <span className="text-xs text-muted">({w.retained}/{w.sample})</span></> : w.unknown ? "待核对" : w.pending ? "观察中" : "—"}</td>)}
