@@ -1,4 +1,5 @@
-import { BentoCard, EmptyState, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
+import { displayStageLabel } from "@/lib/ui-copy";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
 import { DevelopmentBoard } from "./DevelopmentBoard";
 import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
@@ -47,6 +48,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">项目新师管理</h1>
+          <p className="mt-1.5 text-sm leading-6 text-secondary">看看项目里每位新师走到哪一步了，需要你协助或复核的排在最前面。</p>
           <div className="mt-1.5 text-sm text-secondary">{options.today}　{options.projects.join(" / ") || "暂无负责项目"}</div>
         </div>
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
@@ -87,7 +89,13 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
       </div>
       <BentoCard as="section" padding="none" className="overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:px-6">
-          <h2 className="font-bold">新师跟进清单 <span className="ml-1 text-sm font-medium text-muted">{list.length} 人</span></h2>
+          <div className="flex items-center gap-1">
+            <h2 className="font-bold">新师跟进清单 <span className="ml-1 text-sm font-medium text-muted">{list.length} 人</span></h2>
+            <InfoTip label="查看新师跟进说明" content={<>
+              <p>每位新师只列一次，可能有多件事需要跟进。已离职新师尚未完成的协助单独列出，不计入当前人数和待办。</p>
+              <p>带教提醒只看导师记录。尚未首次带教，或前四周超过 {options.early} 天、之后超过 {options.late} 天没有跟进时，会在这里提醒。</p>
+            </>} />
+          </div>
           <div className="flex flex-wrap gap-2">
             <label className="flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--surface-card) px-3 py-2 focus-within:border-(--brand-color) focus-within:ring-2 focus-within:ring-(--brand-color)/25">
               <Search size={15} className="text-muted"/>
@@ -125,7 +133,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
             <article key={t.id} className="grid grid-cols-2 items-center gap-3 px-4 py-4 text-sm hover:bg-(--surface-hover) lg:grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] lg:gap-4 lg:px-6">
               <div><Link className="font-bold hover:underline" href={`/teachers/${t.id}`}>{t.name}</Link>
                 <p className="mt-1 text-xs text-muted">{team}</p></div>
-              <div className="text-right lg:text-left">{t.stage}
+              <div className="text-right lg:text-left">{displayStageLabel(t.stage, "staff")}
                 <p className="mt-1 text-xs text-muted">{keys.has("departed") ? (tenure ? `离职时在职 ${tenure} 天` : "离职日期待核对") : tenure ? `入职第 ${tenure} 天` : t.stage === "岗前培训中" ? "待核实入职日期" : "尚未入职"}</p></div>
               <div className="text-xs text-secondary"><span className="lg:hidden">导师　</span>{t.mentorName || "未分配"}
                 <p className="mt-1 text-muted">{date || "暂无带教记录"}</p></div>
@@ -154,10 +162,9 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
                 setFilter("all"); setSearch(""); setProject(""); setCampus("");
               }}>清除筛选</button>
             } /> :
-            <EmptyState illustration="caught-up" title="当前项目暂无在途新师或待接收人员" />
+            <EmptyState illustration="caught-up" title="当前项目暂无需要跟进或接收的新师" />
           )}
         </div>
-        <p className="border-t border-(--border-subtle) px-5 py-3 text-xs leading-5 text-muted">按人去重，同一人可有多件事。离职遗留单列未结协助，不计入在途和当前待办。仅统计导师记录，前四周超过 {options.early} 天、其后超过 {options.late} 天未跟进或仍未首次带教时提示。</p>
       </BentoCard>
       <div className="flex flex-wrap gap-x-6 gap-y-2 px-1 text-sm text-secondary">
         <strong>{project || "所辖项目"}概况</strong>

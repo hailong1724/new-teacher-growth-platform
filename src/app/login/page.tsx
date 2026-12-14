@@ -125,10 +125,15 @@ export default function LoginPage() {
             <ThemeSwitcher />
           </div>
           <div className="my-auto pt-5 lg:py-8">
-            <h2 className="mb-5 text-2xl font-bold tracking-tight lg:mb-7 lg:text-3xl">
+            <h2 className="text-2xl font-bold tracking-tight lg:text-3xl">
               {activating ? "设置个人密码" : "欢迎回来"}
             </h2>
-            <form onSubmit={handleSubmit} className="space-y-4 lg:space-y-5">
+            {!activating && (
+              <p className="mt-2 text-sm leading-relaxed text-secondary">
+                已有账号的同事请直接登录；新加入的老师可点击下方完成首次激活。
+              </p>
+            )}
+            <form onSubmit={handleSubmit} className="mt-5 space-y-4 lg:mt-7 lg:space-y-5">
               {activated && (
                 <p role="status" className="surface-growth-soft rounded-xl border p-3 text-sm">
                   已设置个人密码，请使用新密码登录。
@@ -136,7 +141,7 @@ export default function LoginPage() {
               )}
               {activating && (
                 <p className="text-secondary text-sm leading-relaxed">
-                  首次使用或重置密码时，请向账号管理员单独领取激活码。有效期为 24 小时。
+                  首次使用或忘记密码，请联系师训老师或 HR 领取一次性激活码（24 小时内有效）。
                 </p>
               )}
               {error && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm font-medium">{error}</p>}
@@ -171,7 +176,7 @@ export default function LoginPage() {
                 </label>
               )}
               <label className="block text-sm font-semibold">
-                {activating ? "个人新密码（8 至 128 位，需含字母与数字）" : "密码"}
+                {activating ? "设置个人密码（至少 8 位，需包含字母和数字）" : "密码"}
                 <span className="relative mt-2 block">
                   <LockKeyhole aria-hidden="true" className="text-secondary absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
                   <input
@@ -189,7 +194,7 @@ export default function LoginPage() {
               </label>
               <button type="submit" disabled={submitting}
                 className="btn-primary-glow mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold">
-                {submitting ? "提交中…" : activating ? "确认设置个人密码" : "登录系统"}
+                {submitting ? "提交中…" : activating ? "确认设置个人密码" : "进入工作台"}
                 <ArrowRight aria-hidden="true" className="size-4" />
               </button>
             </form>
