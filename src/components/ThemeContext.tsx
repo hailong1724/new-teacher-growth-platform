@@ -2,57 +2,39 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 
-export type ThemeKey = "aurora" | "academy" | "linear" | "forest" | "executive";
+export type ThemeKey = "sprout" | "ink";
 
 export interface ThemeMeta {
   key: ThemeKey;
   name: string;
   tag: string;
   description: string;
-  /** [侧边栏底色, 主题强调色, 页面背景色] */
   swatches: [string, string, string];
 }
 
 export const THEMES: ThemeMeta[] = [
   {
-    key: "aurora",
-    name: "靛青极光",
-    tag: "当前默认",
-    description: "深曜石侧边栏 · 靛紫极光渐变 · 轻磨砂质感",
-    swatches: ["#11172b", "#4f46e5", "#f4f6fb"],
+    key: "sprout",
+    name: "温润萌芽",
+    tag: "默认",
+    description: "暖纸画布 · 松石青绿 · 琥珀点缀",
+    swatches: ["#ede7d8", "#0f766e", "#faf8f3"],
   },
   {
-    key: "academy",
-    name: "温润书院",
-    tag: "方案 A",
-    description: "暖米白纸感 · 浅雾灰侧边栏 · 深松石青主色",
-    swatches: ["#f2eee6", "#0f766e", "#faf8f4"],
-  },
-  {
-    key: "linear",
-    name: "极简办公",
-    tag: "方案 B",
-    description: "飞书/Linear 风格 · 纯净浅白边栏 · 克莱因蓝",
-    swatches: ["#f8fafc", "#2563eb", "#f7f8fa"],
-  },
-  {
-    key: "forest",
-    name: "青绿成长",
-    tag: "方案 C",
-    description: "深墨绿护眼侧边栏 · 翡翠绿主色 · 育人辨识度",
-    swatches: ["#0f2922", "#059669", "#f4f8f6"],
-  },
-  {
-    key: "executive",
-    name: "典雅海蓝",
-    tag: "方案 D",
-    description: "深海蓝中台侧边栏 · 商务宝蓝 · 鎏金细节",
-    swatches: ["#0f1e3a", "#1d4ed8", "#f2f5f9"],
+    key: "ink",
+    name: "青墨专注",
+    tag: "理性",
+    description: "深青墨侧栏 · 净白画布 · 专注阅读",
+    swatches: ["#13223d", "#1e40af", "#f5f7fb"],
   },
 ];
 
 const STORAGE_KEY = "ntgp-theme";
-const VALID_KEYS = new Set<ThemeKey>(THEMES.map((t) => t.key));
+
+function resolveTheme(saved: string | null): ThemeKey {
+  // aurora、academy、forest 及未知值均迁移到默认主题。
+  return saved === "ink" || saved === "linear" || saved === "executive" ? "ink" : "sprout";
+}
 
 interface ThemeContextValue {
   theme: ThemeKey;
@@ -61,40 +43,34 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: "aurora",
+  theme: "sprout",
   themeMeta: THEMES[0],
   setTheme: () => {},
 });
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeKey>("aurora");
+  const [selection, setTheme] = useState<ThemeKey | null>(null);
+  const theme = selection ?? "sprout";
 
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY) as ThemeKey | null;
-      if (saved && VALID_KEYS.has(saved)) {
-        setThemeState(saved);
-        document.documentElement.setAttribute("data-theme", saved);
-      } else {
-        document.documentElement.setAttribute("data-theme", "aurora");
-      }
+      setTheme(resolveTheme(window.localStorage.getItem(STORAGE_KEY)));
     } catch {
-      document.documentElement.setAttribute("data-theme", "aurora");
+      setTheme("sprout");
     }
   }, []);
 
-  const setTheme = (next: ThemeKey) => {
-    setThemeState(next);
-    document.documentElement.setAttribute("data-theme", next);
+  useEffect(() => {
+    if (!selection) return;
+    document.documentElement.setAttribute("data-theme", selection);
     try {
-      window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.setItem(STORAGE_KEY, selection);
     } catch {
-      // ignore storage quota / privacy mode errors
+      // 隐私模式下仍可在本次访问中切换主题。
     }
-  };
+  }, [selection]);
 
-  const themeMeta = THEMES.find((t) => t.key === theme) ?? THEMES[0];
-
+  const themeMeta = THEMES.find((item) => item.key === theme) ?? THEMES[0];
   return (
     <ThemeContext.Provider value={{ theme, themeMeta, setTheme }}>
       {children}

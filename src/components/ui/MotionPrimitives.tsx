@@ -119,8 +119,8 @@ export function ScoreRing({
   max = 100,
   size = 64,
   strokeWidth = 6,
-  color = "#4f46e5",
-  trackColor = "#e2e8f0",
+  color = "var(--brand-color)",
+  trackColor = "var(--border-subtle)",
   label,
 }: {
   value: number;
@@ -163,12 +163,12 @@ export function ScoreRing({
           strokeDasharray={circumference}
           initial={{ strokeDashoffset: reduce ? offset : circumference }}
           animate={{ strokeDashoffset: offset }}
-          transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: reduce ? 0 : 0.85, ease: [0.22, 1, 0.36, 1] }}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-        <span className="text-xs font-bold text-slate-900">{value}</span>
-        <span className="text-[9px] text-slate-400 mt-0.5">/{max}</span>
+        <span className="text-xs font-bold text-(--page-text)">{value}</span>
+        <span className="text-[9px] text-(--text-muted) mt-0.5">/{max}</span>
       </div>
     </div>
   );
@@ -203,23 +203,59 @@ export function ModalPortal({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
+          transition={{ duration: reduce ? 0 : 0.12 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-(--scrim) backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
         >
           <motion.div
             initial={reduce ? { opacity: 1 } : { opacity: 0.92, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 32 }}
             onClick={(e) => e.stopPropagation()}
-            style={{ backgroundColor: "#ffffff" }}
-            className={`bg-white rounded-2xl border border-slate-200 shadow-2xl w-full ${maxWidth} p-6 relative z-10`}
+            style={{
+              backgroundColor: "var(--surface-card)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--page-text)",
+            }}
+            className={`my-auto rounded-2xl border shadow-2xl w-full ${maxWidth} p-4 sm:p-6 relative z-10`}
           >
             {children}
           </motion.div>
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+const petalColors = ["var(--brand-color)", "var(--growth-color)", "var(--warm-color)"];
+
+export function CelebrateBurst({ active, className = "" }: { active: boolean; className?: string }) {
+  const reduce = useReducedMotion();
+  if (!active || reduce) return null;
+
+  return (
+    <span aria-hidden="true" className={`pointer-events-none absolute inset-0 ${className}`}>
+      {Array.from({ length: 8 }, (_, i) => {
+        const angle = i * Math.PI / 4;
+        const distance = i % 2 ? 32 : 42;
+        return (
+          <motion.span
+            key={i}
+            className="absolute top-1/2 left-1/2 -mt-1 -ml-0.5 h-2 w-1 rounded-tl-full rounded-br-full"
+            style={{ backgroundColor: petalColors[i % petalColors.length] }}
+            initial={{ x: 0, y: 0, opacity: 0, scale: 0.5 }}
+            animate={{
+              x: Math.cos(angle) * distance,
+              y: Math.sin(angle) * distance,
+              rotate: i * 45 + 70,
+              scale: [0.5, 1, 0.7],
+              opacity: [0, 1, 0],
+            }}
+            transition={{ duration: 0.65, ease: "easeOut" }}
+          />
+        );
+      })}
+    </span>
   );
 }
