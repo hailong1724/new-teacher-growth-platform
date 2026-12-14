@@ -272,3 +272,12 @@ npm run db:provider:sqlite     # 切回本地 sqlite
 ### 7.14 新师本地账号激活（2026-12-14）
 
 [上线审计第八节](./RELEASE_READINESS.md)记录 E 的本地修复。停用历史新师统一口令，名册不再返回密码。企业登录入口保留，账号管理员可按人签发一次性激活码，暂定 24 小时有效。登录页自行设密。新师旧版本地会话需重新登录。生产构建、类型检查、63 项单测、25 组隔离接口回归及 Chrome 390/1440 像素签发到登录通过。未修改数据库结构、真实账号或部署。下一步在隔离副本演练初始化、迁移与备份恢复，再核对预发布 SSO、会话密钥、演示数据隔离及交付渠道。
+
+### 7.15 三轨并行改造：P0 权限与通知、P1 一线减负与人味回归、P2 看板与分析瘦身（2026-12-14）
+
+通过隔离 Git Worktree 并行调度本地 `codex`（Track A）、`claude`（Track B）与 `dsh`（Track C）完成合并交付，并经 `codex exec review` 跨模型审查与修复（`c387803`）：
+
+- **Track A（P0 权限解死锁与通知对齐）**：`hr_*` / `training_*` 可为单角色 `new_teacher` 签发激活码（保留多角色账号保护与 `manage_users` 隔离），`/preservice` 与 `/teachers/[id]` 新增一次性激活码弹窗；新师本地密码门槛调整为 8–128 位（12 位以下须含字母与数字）；`/api/import` 与 `/settings/import` 按导入类型细分授权（注：`training_lead` 因自带 `manage_teachers` 权限，除抽签/评委外亦可见候选人与离职导入）；移除总监默认 `record_mentorship` 权限与未入职新师/校长/招聘专员侧边栏的「岗前训练营」噪音；通知中心修正跨项目跳转链接（`/admissions?queue=transfer`）、去污名化措辞并补齐交接/验证/上岗支持/心得请假待办。
+- **Track B（P1 一线减负与人味找回）**：`SystemConfig` 新增 `teachingResourcesJson` 及规则页可配置「新师教学资源快捷链接」（校验 HTTP/HTTPS）；`AdaptationCheck` 与 `/api/adaptation` 改为日常对话语气、增加可选 300 字心里话输入框并在合并未结工单时原子追加；`/my-growth` 删除重复里程碑卡片、分阶段展示并拆分为「今日与本周 / 成长档案与轨迹」2 Tab，新增本地持久化「首次接班准备清单」与「教学资源快捷入口」，修复离职/淘汰阶段迎新文案；`/mentor` 拆分为「1 分钟快录与今日待办 / 培养计划与成长轨迹」2 Tab 并替换第 4 KPI 为待办动作汇总，各子面板统计免责小字收敛进折叠口径说明；`parseBrief` 放行教学建议合理数字并保留统计拦截，新增带权限说明与折叠自动停止的浏览器原生语音口述按钮。
+- **Track C（P1/P2 看板场景对齐与分析页瘦身）**：`ProjectBoard` 在保留底层 16 键 `QueueKey` 基础上聚合为 6 个高频大组（支持「按具体事项细分」展开与按校区联动过滤 `matches`/`pool`/培养成效）；校长首页收折 `CareerBoard` 与隐藏待补全噪音，HR 新增「视图 B：招聘渠道转化漏斗」与基于终审通过日期的等待天数，师训/培训师新增「各期次训练营概况」与动态模板分环，导师主管补充交接/验证/复查执行汇总，训带双角色新增 `/mentor` 直达入口；`/mentors` 新增校区筛选与供需条；`/analytics` 拆分为「经营与留存 / 归因研究实验室 / 自由透视与 GPI 深挖」3 个顶层视图 Tab。
+- **验证状态**：`node_modules/.bin/tsx --test tests/*.test.ts` 78/78 通过、`npx tsc --noEmit` 退出码 0、`npm run build`（51 页）成功、`node tests/dashboard-flow.mjs` 25 组 E2E 回归全部通过；本地 `http://127.0.0.1:3099` 浏览器实机巡检 `maochengyi`、`peiweisen`、`wangxinrui`、`yundan`、`lisiqi`、`liujiayi`、`linxiaoqing` 共 7 个角色（含 `1440x900` 桌面与 `390x844` 手机端），零脚本报错与零横向溢出。未修改生产库，下一步仍待补齐 PostgreSQL 正式迁移目录、COS 对象存储实现与真实小范围试运行验证。
