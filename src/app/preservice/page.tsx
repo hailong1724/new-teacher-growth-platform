@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
+import { displayStageLabel } from "@/lib/ui-copy";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -177,17 +180,29 @@ function parseScores(raw?: string | null): Record<string, number> {
 }
 
 export default function PreServicePage() {
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
-  const [projects, setProjects] = useState<string[]>([...PROJECTS]);
-  const [cohortId, setCohortId] = useState("全部");
+  const [projects, setProjects] = useState<string[]>([]);
+  const { project, setProject, cohortId, setCohortId, groupBy, setGroupBy, resetScope } = useScopedFilters({
+    userId: user?.id,
+    allowedProjects: projects,
+    availableCohortIds: cohorts.map((c) => c.id),
+    syncCohort: true,
+    allProjectValue: "全部",
+    allCohortValue: "全部",
+  });
   const [rows, setRows] = useState<ScoreRow[]>([]);
-  const [pendingPool, setPendingPool] = useState<PendingCandidate[]>([]);
-  const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
-  const [leaveRequests, setLeaveRequests] = useState<LeaveItem[]>([]);
-  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [allPending, setPendingPool] = useState<PendingCandidate[]>([]);
+  const [allSubmissions, setSubmissions] = useState<SubmissionItem[]>([]);
+  const [allLeaves, setLeaveRequests] = useState<LeaveItem[]>([]);
+  const [checkedIds, setSelectedPendingIds] = useState<string[]>([]);
+  const matchesProject = (item: { project: string }) => project === "全部" || item.project === project;
+  const pendingPool = allPending.filter(matchesProject);
+  const selectedPendingIds = checkedIds.filter((id) => pendingPool.some((p) => p.id === id));
+  const submissions = allSubmissions.filter((s) => matchesProject(s.teacher));
+  const leaveRequests = allLeaves.filter((l) => matchesProject(l.teacher));
   const [enrollCohortId, setEnrollCohortId] = useState("");
   const [createdAccounts, setCreatedAccounts] = useState<
     Array<{ name: string; username: string }>
@@ -241,16 +256,19 @@ export default function PreServicePage() {
   const canException = can("approve_preservice_exception");
   const canScore = can("score_preservice");
 
-  const load = useCallback((cid = cohortId) => {
+  const requestId = React.useRef(0);
+  const selectedCohort = React.useRef(cohortId);
+  const load = useCallback((cid: string) => {
+    if (cid !== selectedCohort.current) return;
+    const request = ++requestId.current;
     Promise.all([
       fetch(`/api/preservice${cid !== "全部" ? `?cohortId=${encodeURIComponent(cid)}` : ""}`).then(
         (r) => r.json()
       ),
       fetch("/api/config").then((r) => r.json()),
     ]).then(([preRes, cfgRes]) => {
-      if (Array.isArray(cfgRes.projects) && cfgRes.projects.length > 0) {
-        setProjects(cfgRes.projects);
-      }
+      if (request !== requestId.current) return;
+      setProjects(Array.isArray(cfgRes.projects) && cfgRes.projects.length ? cfgRes.projects : [...PROJECTS]);
       const cList = (preRes.cohorts || []) as CohortItem[];
       const tList = (preRes.templates || []) as TemplateItem[];
       setCohorts(cList);
@@ -259,10 +277,11 @@ export default function PreServicePage() {
       setLeaveRequests(preRes.leaveRequests || []);
       setPendingPool(preRes.pendingCandidates || []);
 
-      if (!enrollCohortId) {
-        const firstActive = cList.find((c) => c.status === "进行中") || cList[0];
-        if (firstActive) setEnrollCohortId(firstActive.id);
-      }
+      const active = cList.filter((c) => c.status === "进行中");
+      setEnrollCohortId((prev) =>
+        active.find((c) => c.id === prev)?.id ||
+        active.find((c) => c.id === cid)?.id || active[0]?.id || ""
+      );
 
       const rawTeachers = (preRes.teachers || []) as Array<{
         id: string;
@@ -339,9 +358,12 @@ export default function PreServicePage() {
         })
       );
     });
-  }, [cohortId, enrollCohortId]);
+  }, []);
 
   useEffect(() => {
+    selectedCohort.current = cohortId;
+    setEnrollCohortId("");
+    setSelectedPendingIds([]);
     load(cohortId);
   }, [cohortId, load]);
 
@@ -410,7 +432,7 @@ export default function PreServicePage() {
       const res = await fetch("/api/preservice", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows }),
+        body: JSON.stringify({ rows: filteredRows }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -424,13 +446,28 @@ export default function PreServicePage() {
     }
   };
 
-  // Scoring drawer state (index into `rows`)
-  const [drawerIdx, setDrawerIdx] = useState<number | null>(null);
+  const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
+  for (const r of rows) projectCounts[r.project] = (projectCounts[r.project] ?? 0) + 1;
+  const filteredRows = rows.filter((r) =>
+    (cohortId === "全部" || r.cohortId === cohortId) && (project === "全部" || r.project === project)
+  );
+  const cohortFor = (r: ScoreRow) => cohorts.find((c) => c.id === r.cohortId);
+  const sections: CohortGroup<ScoreRow>[] = groupBy === "project"
+    ? groupByProject(filteredRows, (r) => r.project, projects)
+    : groupBy === "cohort"
+      ? groupByCohort(filteredRows, cohortFor)
+      : [{ key: "all", label: "", items: filteredRows }];
+  const queue = sections.flatMap((section) => section.items);
+
+  // Navigate in display order, but edit the original row even after a reload.
+  const [drawerId, setDrawerId] = useState<string | null>(null);
   const [drawerSaving, setDrawerSaving] = useState(false);
-  const activeRow = drawerIdx !== null ? rows[drawerIdx] ?? null : null;
+  const position = queue.findIndex((r) => r.teacherId === drawerId);
+  const activeRow = queue[position];
+  const drawerIdx = rows.indexOf(activeRow);
 
   const handleDrawerSave = async (opts?: { advance?: boolean }) => {
-    if (drawerIdx === null || !rows[drawerIdx]) return;
+    if (!activeRow) return;
     const row = rows[drawerIdx];
     setSaving(true);
     setDrawerSaving(true);
@@ -448,13 +485,8 @@ export default function PreServicePage() {
         return;
       }
       setMsg(`已保存「${row.name}」的动态考核积分与带教关注点`);
-      if (opts?.advance && drawerIdx < rows.length - 1) {
-        setDrawerIdx(drawerIdx + 1);
-        load(cohortId);
-      } else {
-        setDrawerIdx(null);
-        load(cohortId);
-      }
+      setDrawerId(opts?.advance ? queue[position + 1]?.teacherId ?? null : null);
+      load(cohortId);
     } finally {
       setSaving(false);
       setDrawerSaving(false);
@@ -501,7 +533,7 @@ export default function PreServicePage() {
     setSelectedPendingIds([]);
     setCohortId(enrollCohortId);
     setMsg(`「${d.cohortName}」新入营 ${d.enrolled} 人，已在本期 ${d.unchanged} 人，状态变化或无权限跳过 ${d.rejected} 人`);
-    load(enrollCohortId);
+    if (cohortId === enrollCohortId) load(cohortId);
   };
 
   const handleRevertEnroll = async (row: ScoreRow) => {
@@ -517,7 +549,7 @@ export default function PreServicePage() {
       setErr(d.error || "撤回入营失败");
       return;
     }
-    setMsg(`已撤回「${row.name}」的入营记录，退回至「${d.stage}」池`);
+    setMsg(`已撤回「${row.name}」的入营记录，退回至「${displayStageLabel(d.stage)}」池`);
     load(cohortId);
   };
 
@@ -534,7 +566,7 @@ export default function PreServicePage() {
       setErr(d.error || "恢复失败");
       return;
     }
-    setMsg(`已恢复「${row.name}」在训状态（当前阶段：${d.stage}）`);
+    setMsg(`已恢复「${row.name}」在训状态（当前阶段：${displayStageLabel(d.stage)}）`);
     load(cohortId);
   };
 
@@ -690,8 +722,18 @@ export default function PreServicePage() {
     }
     setCohortModalOpen(false);
     setMsg(editingCohortId ? "已更新培训期次配置" : `已新建培训期次「${d.cohort.name}」`);
-    if (d.cohort?.id && !editingCohortId) setCohortId(d.cohort.id);
-    load(d.cohort?.id || cohortId);
+    if (d.cohort?.id && !editingCohortId) {
+      // Register the new option before the shared hook validates the selection.
+      setCohorts((prev) => [{
+        ...d.cohort,
+        projects: payload.projects,
+        leadTrainers: payload.leadTrainers,
+        template: templates.find((t) => t.id === d.cohort.templateId) ?? null,
+      }, ...prev]);
+      setCohortId(d.cohort.id);
+    } else {
+      load(cohortId);
+    }
   };
 
   const handleToggleCohortStatus = async (c: CohortItem) => {
@@ -725,7 +767,7 @@ export default function PreServicePage() {
     }
     setMsg(`已删除空培训期次「${c.name}」`);
     if (cohortId === c.id) setCohortId("全部");
-    load("全部");
+    else load(cohortId);
   };
 
   // Template Modal Handlers
@@ -795,7 +837,7 @@ export default function PreServicePage() {
   const pendingWait = pendingPool.filter((p) => p.stage === "待入营");
   const pendingRetrain = pendingPool.filter((p) => p.stage === "二培待分班");
 
-  const passedCount = rows.filter((r) => {
+  const passedCount = filteredRows.filter((r) => {
     const rowCohort = cohorts.find((c) => c.id === r.cohortId);
     return rowCohort?.template?.passMode === "none" || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
   }).length;
@@ -810,20 +852,7 @@ export default function PreServicePage() {
           <h1 className="text-2xl font-extrabold tracking-tight">
             职前训练营工作台
           </h1>
-          <SelectField
-            value={cohortId}
-            onChange={(e) => setCohortId(e.target.value)}
-            aria-label="切换培训期次"
-            wrapperClassName="min-w-0"
-            className="!w-auto min-w-56 text-xs font-semibold"
-          >
-            <option value="全部">全部培训期次</option>
-            {cohorts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · {c.template?.name || c.businessLine}（{c.status}）
-              </option>
-            ))}
-          </SelectField>
+          <p className="basis-full text-sm text-secondary">按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。</p>
           {activeCohort && (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
@@ -835,7 +864,7 @@ export default function PreServicePage() {
                 }
               />
               <InfoTip
-                label="达标口径说明"
+                label="达标条件说明"
                 content={
                   isNoThresholdMode
                     ? "该期次绑定「直通免门槛」方案：无需积分达标，可直接参试抽签。"
@@ -850,15 +879,22 @@ export default function PreServicePage() {
           {canScore && activeTab === "scoring" && (
             <button
               onClick={handleSaveAll}
-              disabled={saving || rows.length === 0}
+              disabled={saving || filteredRows.length === 0}
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
-              {saving ? "保存中..." : "保存全班动态评分"}
+              {saving ? "保存中..." : "保存当前列表评分"}
             </button>
           )}
         </div>
       </div>
+
+      <ScopeFilterBar
+        projects={projects} projectCounts={projectCounts} projectValue={project} onProjectChange={(value) => { setSelectedPendingIds([]); setProject(value); }}
+        cohorts={cohorts} cohortValue={cohortId} onCohortChange={setCohortId}
+        groupBy={activeTab === "scoring" ? groupBy : undefined} onGroupByChange={setGroupBy}
+        onResetAll={() => { setSelectedPendingIds([]); resetScope(); }}
+      />
 
       {/* KPI tiles */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -866,7 +902,7 @@ export default function PreServicePage() {
           <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
             <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" /> 在营学员
           </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{rows.length}</div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{filteredRows.length}</div>
         </BentoCard>
         <BentoCard padding="sm" tone="growth">
           <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
@@ -898,7 +934,7 @@ export default function PreServicePage() {
           {
             value: "scoring",
             label: "成绩录入",
-            badge: rows.length,
+            badge: filteredRows.length,
             icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
           },
           {
@@ -956,8 +992,8 @@ export default function PreServicePage() {
               提示：当前处于「全部期次」汇总视图，按默认标准列展示；选择具体期次（如「精简直通班」）可切换为该期次专属模板维度。
             </div>
           )}
-          <table className="w-full table-fixed text-left text-xs border-collapse">
-            <thead>
+          <table className="w-full table-fixed text-left text-xs border-collapse max-lg:block">
+            <thead className="max-lg:sr-only">
               <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
                 <th className="py-3 px-3 w-[17%]">学员</th>
                 <th className="py-3 px-3 w-[16%]">积分 / 门槛</th>
@@ -967,138 +1003,159 @@ export default function PreServicePage() {
                 <th className="py-3 px-3 w-[14%]">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-(--border-subtle)">
-              {rows.length === 0 ? (
+            <tbody className="max-lg:block max-lg:[&>tr]:block max-lg:[&>tr>td]:block divide-y divide-(--border-subtle)">
+              {filteredRows.length === 0 ? (
                 <tr>
                   <td colSpan={6}>
                     <EmptyState
                       illustration="garden"
-                      title="当前期次下暂无在营培训学员"
-                      description="请到「学员分班」标签拉人入班"
+                      title="当前筛选下暂无在营学员"
+                      description="可调整筛选条件，或前往「学员分班」安排入营。"
                     />
                   </td>
                 </tr>
               ) : (
-                rows.map((r, idx) => {
-                  const rowCohort = cohorts.find(c => c.id === r.cohortId);
-                  const direct = rowCohort?.template?.passMode === "none";
-                  const passed = direct || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
-                  const threshold = rowCohort?.pointsThreshold ?? 0;
-                  const pct = direct
-                    ? 100
-                    : threshold > 0
-                      ? Math.min(100, Math.round((r.totalPoints / threshold) * 100))
-                      : 100;
-                  return (
-                    <tr key={r.teacherId} className="hover:bg-(--surface-hover)/60 align-top">
-                      <td className="py-3 px-3">
-                        <Link
-                          href={`/teachers/${r.teacherId}?tab=preservice`}
-                          className="font-bold hover:text-brand hover:underline"
-                        >
-                          {r.name}
-                        </Link>
-                        <div className="text-[11px] text-muted mt-0.5">
-                          {r.project} · 第{r.trainingRound}轮
-                        </div>
-                        {r.stage === "职前淘汰" && (
-                          <StatusBadge tone="danger" label="已淘汰" className="mt-1" />
-                        )}
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <StatusBadge
-                          tone={passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
-                          icon={
-                            passed ? (
-                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            ) : (
-                              <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            )
-                          }
-                          label={
-                            direct
-                              ? `${r.totalPoints} 分 · 直通`
-                              : !rowCohort
-                                ? `${r.totalPoints} 分 · 待核期次`
-                                : !passed && r.specialExamOverride
-                                  ? `${r.totalPoints} / ${threshold} 分 · 特批`
-                                  : `${r.totalPoints} / ${threshold} 分`
-                          }
-                        />
-                        <div className="mt-1.5 h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-(--surface-subtle)">
-                          <div
-                            className={`h-full rounded-full ${passed ? "bg-(--growth-color)" : "bg-(--brand-color)"}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <span className="inline-flex items-center rounded-lg border border-(--border-subtle) surface-subtle px-2 py-1 font-bold tabular-nums whitespace-nowrap">
-                          {r.subjectTestScore !== "" ? `${r.subjectTestScore} 分` : "待录"}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <div className="flex flex-wrap gap-1">
-                          {r.focusTags.slice(0, 2).map((tag) => (
-                            <span
-                              key={tag}
-                              className="surface-warm-soft border border-(--warm-border) rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
+                sections.map((section) => (
+                  <React.Fragment key={section.key}>
+                    {groupBy !== "none" && (
+                      <tr>
+                        <td colSpan={6}>
+                          <GroupHeader kind={groupBy} title={section.label} count={section.items.length}
+                            mode={section.mode} status={section.status} />
+                        </td>
+                      </tr>
+                    )}
+                    {section.items.map((r) => {
+                      const rowCohort = cohortFor(r);
+                      const direct = rowCohort?.template?.passMode === "none";
+                      const passed = direct || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
+                      const threshold = rowCohort?.pointsThreshold ?? 0;
+                      const pct = direct
+                        ? 100
+                        : threshold > 0
+                          ? Math.min(100, Math.round((r.totalPoints / threshold) * 100))
+                          : 100;
+                      return (
+                        <tr key={r.teacherId} className="hover:bg-(--surface-hover)/60 align-top max-lg:!grid max-lg:grid-cols-2 max-lg:[&>td]:min-w-0 max-lg:[&>td]:py-2">
+                          <td className="py-3 px-3 max-lg:col-span-2">
+                            <Link
+                              href={`/teachers/${r.teacherId}?tab=preservice`}
+                              className="font-bold hover:text-brand hover:underline"
                             >
-                              {tag}
-                            </span>
-                          ))}
-                          {r.focusTags.length > 2 && (
-                            <span className="inline-flex items-center rounded-md border border-(--border-subtle) surface-subtle px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
-                              +{r.focusTags.length - 2}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-1 truncate text-[11px] text-secondary" title={r.first4WeeksFocus}>
-                          {r.first4WeeksFocus || "暂无重点建议"}
-                        </div>
-                      </td>
+                              {r.name}
+                            </Link>
+                            <div className="text-[11px] text-muted mt-0.5">
+                              <div className="flex flex-wrap gap-1">
+                                <ProjectBadge project={r.project} size="xs" className="max-w-full !whitespace-normal break-all" />
+                                <CohortBadge kind="preservice" name={rowCohort?.name} mode={rowCohort?.mode} size="xs"
+                                  className="max-w-full !whitespace-normal break-all" />
+                              </div>
+                              第{r.trainingRound}轮
+                            </div>
+                            {r.stage === "职前淘汰" && (
+                              <StatusBadge tone="danger" label="未通过" className="mt-1" />
+                            )}
+                          </td>
 
-                      <td className="py-3 px-3">
-                        <StatusBadge
-                          tone={
-                            r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
-                              ? "success"
-                              : "neutral"
-                          }
-                          label={
-                            r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
-                              ? "已填写"
-                              : "待补充"
-                          }
-                        />
-                        <div className="mt-1 truncate text-[11px] text-secondary" title={r.trainerStageEval}>
-                          {r.trainerStageEval || "—"}
-                        </div>
-                      </td>
+                          <td className="py-3 px-3">
+                            <div className="mb-1 text-muted lg:hidden">积分 / 门槛</div>
+                            <StatusBadge
+                              tone={passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
+                              icon={
+                                passed ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                                )
+                              }
+                              label={
+                                direct
+                                  ? `${r.totalPoints} 分 · 直通`
+                                  : !rowCohort
+                                    ? `${r.totalPoints} 分 · 待核期次`
+                                    : !passed && r.specialExamOverride
+                                      ? `${r.totalPoints} / ${threshold} 分 · 特批`
+                                      : `${r.totalPoints} / ${threshold} 分`
+                              }
+                            />
+                            <div className="mt-1.5 h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-(--surface-subtle)">
+                              <div
+                                className={`h-full rounded-full ${passed ? "bg-(--growth-color)" : "bg-(--brand-color)"}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </td>
 
-                      <td className="py-3 px-3 space-y-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setDrawerIdx(idx)}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
-                            canScore
-                              ? "btn-primary-glow"
-                              : "btn-secondary"
-                          }`}
-                        >
-                          {canScore ? "打分与评价" : "查看详情"}
-                          <ChevronRight className="w-3.5 h-3.5 inline ml-0.5" aria-hidden="true" />
-                        </button>
-                        {r.stage === "职前培训中" && (
-                          <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
+                          <td className="py-3 px-3">
+                            <div className="mb-1 text-muted lg:hidden">功底测</div>
+                            <span className="inline-flex items-center rounded-lg border border-(--border-subtle) surface-subtle px-2 py-1 font-bold tabular-nums whitespace-nowrap">
+                              {r.subjectTestScore !== "" ? `${r.subjectTestScore} 分` : "待录"}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="mb-1 text-muted lg:hidden">带教重点摘要</div>
+                            <div className="flex flex-wrap gap-1">
+                              {r.focusTags.slice(0, 2).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="surface-warm-soft border border-(--warm-border) rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                              {r.focusTags.length > 2 && (
+                                <span className="inline-flex items-center rounded-md border border-(--border-subtle) surface-subtle px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                                  +{r.focusTags.length - 2}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 truncate text-[11px] text-secondary" title={r.first4WeeksFocus}>
+                              {r.first4WeeksFocus || "暂无重点建议"}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="mb-1 text-muted lg:hidden">阶段观察</div>
+                            <StatusBadge
+                              tone={
+                                r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
+                                  ? "success"
+                                  : "neutral"
+                              }
+                              label={
+                                r.trainerStageEval || r.trainerAttitudeEval || r.trainerSocialEval
+                                  ? "已填写"
+                                  : "待补充"
+                              }
+                            />
+                            <div className="mt-1 truncate text-[11px] text-secondary" title={r.trainerStageEval}>
+                              {r.trainerStageEval || "—"}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 space-y-1.5 max-lg:col-span-2">
+                            <button
+                              type="button"
+                              onClick={() => setDrawerId(r.teacherId)}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                                canScore
+                                  ? "btn-primary-glow"
+                                  : "btn-secondary"
+                              }`}
+                            >
+                              {canScore ? "打分与评价" : "查看详情"}
+                              <ChevronRight className="w-3.5 h-3.5 inline ml-0.5" aria-hidden="true" />
+                            </button>
+                            {r.stage === "职前培训中" && (
+                              <IssueActivationButton teacherProfileId={r.teacherId} name={r.name} />
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
+                ))
               )}
             </tbody>
           </table>
@@ -1106,14 +1163,16 @@ export default function PreServicePage() {
       )}
 
       {/* Spacious Scoring SlideDrawer */}
-      {activeRow && drawerIdx !== null && (
+      {activeRow && (
         <SlideDrawer
           open={activeRow != null}
-          onClose={() => setDrawerIdx(null)}
+          onClose={() => setDrawerId(null)}
           maxWidth="max-w-2xl"
           title={
             <span className="flex flex-wrap items-center gap-2">
               {activeRow.name}
+              <ProjectBadge project={activeRow.project} />
+              <CohortBadge kind="preservice" name={cohortFor(activeRow)?.name} mode={cohortFor(activeRow)?.mode} showPrefix />
               <StatusBadge
                 tone={
                   (() => {
@@ -1127,7 +1186,7 @@ export default function PreServicePage() {
               />
             </span>
           }
-          subtitle={`${activeRow.project} · 第 ${activeRow.trainingRound} 轮 · ${activeRow.stage}`}
+          subtitle={`第 ${activeRow.trainingRound} 轮 · ${displayStageLabel(activeRow.stage)}`}
           headerExtra={
             canScore ? (
               <button
@@ -1145,20 +1204,20 @@ export default function PreServicePage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={drawerIdx === 0}
-                  onClick={() => setDrawerIdx((cur) => (cur === null ? null : cur - 1))}
+                  disabled={position === 0}
+                  onClick={() => setDrawerId(queue[position - 1].teacherId)}
                   className="btn-secondary px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   ← 上一位
                 </button>
                 <span className="text-xs font-bold tabular-nums text-secondary">
-                  {drawerIdx + 1} / {rows.length}
+                  {position + 1} / {queue.length}
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setDrawerIdx(null)}
+                  onClick={() => setDrawerId(null)}
                   className="btn-secondary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
                 >
                   关闭
@@ -1173,7 +1232,7 @@ export default function PreServicePage() {
                     >
                       {drawerSaving ? "保存中..." : "保存并关闭"}
                     </button>
-                    {drawerIdx < rows.length - 1 && (
+                    {position < queue.length - 1 && (
                       <button
                         type="button"
                         disabled={drawerSaving}
@@ -1229,7 +1288,7 @@ export default function PreServicePage() {
 
             {/* Section 3: 重点关注标签 & 前 4 周带教建议 */}
             <section className="space-y-3 border-t border-(--border-subtle) pt-4">
-              <h3 className="text-sm font-extrabold">重点关注标签 & 前 4 周带教建议</h3>
+              <h3 className="text-sm font-extrabold">重点关注标签与前 4 周带教建议 · 新师可见</h3>
               <div className="flex flex-wrap gap-2">
                 {PRESERVICE_FOCUS_TAGS.map((tag) => {
                   const selected = activeRow.focusTags.includes(tag);
@@ -1262,7 +1321,7 @@ export default function PreServicePage() {
 
             {/* Section 4: 阶段观察与评价 */}
             <section className="space-y-3 border-t border-(--border-subtle) pt-4">
-              <h3 className="text-sm font-extrabold">阶段观察与评价</h3>
+              <h3 className="text-sm font-extrabold">阶段观察与评价 · 仅内部可见，新师不可见</h3>
               <div className="space-y-3">
                 <div>
                   <label className="text-secondary mb-1 block text-xs font-semibold">课堂 / 阶段表现</label>
@@ -1452,9 +1511,9 @@ export default function PreServicePage() {
           {/* Right: 当前在营异动与撤回/恢复 */}
           <BentoCard className="space-y-3">
             <h2 className="font-bold text-sm">
-              在营学员调度、误拉撤回与淘汰恢复（{rows.length} 人）
+              在营学员调度、误拉撤回与恢复在训（{filteredRows.length} 人）
             </h2>
-            {rows.length === 0 ? (
+            {filteredRows.length === 0 ? (
               <EmptyState
                 illustration="garden"
                 title="当前期次暂无学员"
@@ -1462,7 +1521,7 @@ export default function PreServicePage() {
               />
             ) : (
               <div className="space-y-2.5">
-                {rows.map((r) => (
+                {filteredRows.map((r) => (
                   <div
                     key={r.teacherId}
                     className="p-3 rounded-xl border border-(--border-subtle) surface-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -1470,7 +1529,7 @@ export default function PreServicePage() {
                     <div>
                       <strong>{r.name}</strong>
                       <span className="text-secondary ml-2">
-                        {r.project} · 第{r.trainingRound}轮 · {r.stage} · {r.totalPoints}分
+                        {r.project} · 第{r.trainingRound}轮 · {displayStageLabel(r.stage)} · {r.totalPoints}分
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -1541,7 +1600,7 @@ export default function PreServicePage() {
                                 }}
                                 className="surface-danger-soft border border-(--danger-border) px-2 py-1 rounded-lg font-semibold cursor-pointer"
                               >
-                                <Ban className="w-3 h-3 inline mr-1" /> 退营淘汰
+                                <Ban className="w-3 h-3 inline mr-1" /> 办理退营
                               </button>
                             </>
                           )}
@@ -1770,9 +1829,9 @@ export default function PreServicePage() {
                   <BentoCard key={c.id} tone="subtle" padding="sm" className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-extrabold text-sm">{c.name}</div>
+                        <CohortBadge kind="preservice" name={c.name} mode={c.mode} status={c.status} showPrefix className="max-w-full !whitespace-normal break-all" />
                         <div className="text-secondary mt-0.5">
-                          {c.startDate} ~ {c.endDate} · {c.mode === "single" ? "单项目直通" : "多项目合营"}
+                          {c.startDate} ~ {c.endDate}
                         </div>
                       </div>
                       <StatusBadge
@@ -1785,7 +1844,10 @@ export default function PreServicePage() {
                       {c.template?.passMode === "none" ? "免门槛" : `${c.pointsThreshold}分`}
                     </div>
                     <div className="text-muted">
-                      项目：{c.projects.join(" / ") || c.businessLine} · 运营：{c.opsOwnerName || "-"} · 在籍 {count} 人
+                      <div className="flex flex-wrap gap-1 mb-1">
+                        {(c.projects.length ? c.projects : [c.businessLine]).map((p) => <ProjectBadge key={p} project={p} size="xs" />)}
+                      </div>
+                      运营：{c.opsOwnerName || "-"} · 在籍 {count} 人
                     </div>
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {canManageCohort && (
