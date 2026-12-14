@@ -484,6 +484,7 @@ model SystemConfig {
   webhookPlatform       String  @default("wecom")
   webhookUrl            String  @default("")
   webhookEventsJson     String  @default("[\"teaching_alert\",\"support_ticket\",\"checkin_question\",\"cross_transfer\",\"probation_pending\",\"probation_returned\",\"mentor_overdue\",\"admission_pending\",\"admission_retrain\",\"preservice_leave\",\"preservice_submission\"]")
+  teachingResourcesJson String  @default("[]")
 }
 
 model TeacherSupportTicket {

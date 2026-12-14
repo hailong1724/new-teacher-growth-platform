@@ -63,6 +63,9 @@ function HandoffPanel({ handoff: h, write, receive, draft }: {
         </div>)}
       </div>)}
     </div>
+    {write && <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+      <p className="mt-1 leading-5 text-slate-500">交接信息汇总自职前培训、终试反馈与岗前赛课；点击「设为目标」会生成培养目标，发布后新师可见。确认交接后系统会记录确认人与日期。</p>
+    </details>}
     {(h.background || h.communication) && <details className="mt-3 text-xs leading-6 text-slate-600">
       <summary className="cursor-pointer font-semibold">内部交接备注 · 新师不可见</summary>
       {h.background && <p>过往经历　{h.background}</p>}

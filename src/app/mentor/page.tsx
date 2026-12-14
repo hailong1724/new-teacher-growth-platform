@@ -79,6 +79,7 @@ export default function MentorWorkbenchPage() {
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [pointsThreshold, setPointsThreshold] = useState(50);
   const [activeId, setActiveId] = useState("");
+  const [mentorTab, setMentorTab] = useState<"quick" | "plan">("quick");
   const [editVersion, setEditVersion] = useState(0);
   const [logForm, setLogForm] = useState({
     observation: null as Observation | null,
@@ -180,7 +181,15 @@ export default function MentorWorkbenchPage() {
       !t.probationReview ||
       ["草稿", "已退回重评", "延期观察中"].includes(t.probationReview.status)
   ).length;
-  const totalLogCount = teachers.reduce((sum, t) => sum + t.mentorshipLogs.length, 0);
+  // 待办动作 = 未交接 + 待验证目标 + 导师负责的上岗复查任务（按名下在途新师实时汇总）
+  const todoActionCount = teachers.reduce(
+    (sum, t) =>
+      sum +
+      (t.growthSummary && !t.growthSummary.received ? 1 : 0) +
+      (t.growthSummary?.pending ?? 0) +
+      (t.practiceQueue?.filter((item) => item.owner === "导师").length ?? 0),
+    0
+  );
 
   const appendPhrase = (field: "strengths" | "improvements", phrase: string) => {
     setLogForm((prev) => {
@@ -375,8 +384,8 @@ export default function MentorWorkbenchPage() {
           <div className="text-2xl font-extrabold text-amber-600 mt-1">{pendingEvalCount} 人</div>
         </div>
         <div className="card-surface p-4">
-          <div className="text-xs font-semibold text-slate-500">累计已提交带教记录</div>
-          <div className="text-2xl font-extrabold text-indigo-700 mt-1">{totalLogCount} 条</div>
+          <div className="text-xs font-semibold text-slate-500">待办动作（交接/验证/复查）</div>
+          <div className="text-2xl font-extrabold text-indigo-700 mt-1">{todoActionCount} 项</div>
         </div>
       </div>
 
@@ -515,10 +524,72 @@ export default function MentorWorkbenchPage() {
           </div>
 
           {activeTeacher && (
+            <div className="space-y-4">
+              {/* 2 Tab 切换：切换徒弟时保留当前 Tab */}
+              <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 text-sm w-fit">
+                {(
+                  [
+                    { k: "quick", label: "1 分钟快录与今日待办" },
+                    { k: "plan", label: "培养计划与成长轨迹" },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.k}
+                    type="button"
+                    onClick={() => setMentorTab(t.k)}
+                    className={`px-4 py-2 rounded-lg font-bold cursor-pointer transition-colors ${
+                      mentorTab === t.k
+                        ? "bg-white text-indigo-950 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* 当前徒弟待办提示条 */}
+              {mentorTab === "quick" &&
+                (Boolean(activeTeacher.growthSummary && !activeTeacher.growthSummary.received) ||
+                  (activeTeacher.growthSummary?.pending ?? 0) > 0 ||
+                  activeTeacher.practiceQueue?.some((item) => item.owner === "导师")) && (
+                  <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 font-semibold text-amber-900">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{activeTeacher.name} 的待办：</span>
+                      {activeTeacher.growthSummary && !activeTeacher.growthSummary.received && (
+                        <span className="px-2 py-0.5 rounded-full bg-white border border-amber-200">待确认带教交接</span>
+                      )}
+                      {(activeTeacher.growthSummary?.pending ?? 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-white border border-amber-200">
+                          {activeTeacher.growthSummary!.pending} 项目标待验证
+                        </span>
+                      )}
+                      {activeTeacher.practiceQueue
+                        ?.filter((item) => item.owner === "导师")
+                        .map((item) => (
+                          <span key={item.course} className="px-2 py-0.5 rounded-full bg-white border border-amber-200">
+                            {item.course} · {item.label} · {item.dueDate} 复查
+                          </span>
+                        ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMentorTab("plan")}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-bold cursor-pointer hover:bg-amber-700 whitespace-nowrap"
+                    >
+                      切换到培养计划处理 →
+                    </button>
+                  </div>
+                )}
+
             <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-              <GrowthPlan key={activeTeacher.id} teacherId={activeTeacher.id} stage={activeTeacher.stage}
-                name={activeTeacher.name} className="lg:col-span-5" onChanged={load}
-                refreshKey={activeTeacher.mentorshipLogs.length + ":" + editVersion}/>
+              {mentorTab === "plan" && (
+                <GrowthPlan key={activeTeacher.id} teacherId={activeTeacher.id} stage={activeTeacher.stage}
+                  name={activeTeacher.name} className="lg:col-span-5" onChanged={load}
+                  refreshKey={activeTeacher.mentorshipLogs.length + ":" + editVersion}/>
+              )}
+              {mentorTab === "quick" && (
               <form onSubmit={handleSubmit} className="lg:col-span-2 card-surface p-5 space-y-4">
                 <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
                   <PlusCircle className="w-4 h-4 text-indigo-600" />
@@ -694,9 +765,13 @@ export default function MentorWorkbenchPage() {
                         </option>
                       ))}
                     </select>
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      说明：若连续 2 次“仍需跟进”或评分 &lt; 75 / 骤降 ≥ 10 分，系统会自动亮灯提醒主管协助，无需导师手动点红。
+                    <p className="text-[11px] leading-4 text-slate-500 mt-1">
+                      选择跨角色协助后，会自动同步到项目主管的「上岗与支持」跟进队列，无需另填表单。
                     </p>
+                    <details className="text-[11px] text-slate-400 mt-1">
+                      <summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+                      <p className="mt-1 leading-4">若连续 2 次“仍需跟进”或评分 &lt; 75 / 骤降 ≥ 10 分，系统会自动亮灯提醒主管协助，无需导师手动点红。</p>
+                    </details>
                   </div>
                 </div>
 
@@ -709,13 +784,31 @@ export default function MentorWorkbenchPage() {
                   </button>
                 </div>
               </form>
+              )}
 
               <div className="lg:col-span-3 space-y-4">
                 <div className="card-surface p-5 space-y-3">
-                  <h3 className="font-bold text-slate-900 text-sm">
-                    {activeTeacher.name} · 历史带教与自打卡记录
-                  </h3>
-                  {activeTeacher.mentorshipLogs.map((l) => (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-bold text-slate-900 text-sm">
+                      {activeTeacher.name} · {mentorTab === "quick" ? "近期打卡与最近 5 条记录" : "全部历史带教与自打卡记录"}
+                    </h3>
+                    {mentorTab === "quick" && activeTeacher.mentorshipLogs.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setMentorTab("plan")}
+                        className="text-xs font-semibold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        查看全部历史 →
+                      </button>
+                    )}
+                  </div>
+                  {mentorTab === "quick" && activeTeacher.mentorshipLogs.length === 0 && (
+                    <p className="py-4 text-center text-xs text-slate-400">暂无带教与打卡记录，保存第一条后这里会实时更新。</p>
+                  )}
+                  {(mentorTab === "quick"
+                    ? activeTeacher.mentorshipLogs.slice(0, 5)
+                    : activeTeacher.mentorshipLogs
+                  ).map((l) => (
                     <div
                       key={l.id}
                       className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
@@ -813,6 +906,7 @@ export default function MentorWorkbenchPage() {
                   ))}
                 </div>
               </div>
+            </div>
             </div>
           )}
         </>

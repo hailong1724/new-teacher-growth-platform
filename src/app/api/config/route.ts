@@ -41,6 +41,14 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+// Next.js 路由文件不允许额外运行时导出：纯校验函数放在 lib，这里仅做类型转出。
+export type { TeachingResourceItem } from "@/lib/growth-assistant";
+import {
+  parseTeachingResources,
+  validateTeachingResources,
+  type TeachingResourceItem,
+} from "@/lib/growth-assistant";
+
 export async function GET() {
   try {
     const user = await getSessionUser();
@@ -73,6 +81,7 @@ export async function GET() {
       return list.length > 0 ? list : [...DRAW_GROUPS];
     })();
     const webhookEvents = parseWebhookEvents(config?.webhookEventsJson);
+    const teachingResources = parseTeachingResources(config?.teachingResourcesJson);
     return NextResponse.json({
       config: {
         id: config?.id ?? "default",
@@ -91,10 +100,12 @@ export async function GET() {
         webhookPlatform: config?.webhookPlatform ?? "wecom",
         webhookUrl: canManageConfig ? (config?.webhookUrl ?? "") : "",
         webhookEvents,
+        teachingResources,
       },
       projects,
       campuses,
       drawGroups,
+      teachingResources,
       cohorts,
       templates,
       auditLogs,
@@ -224,6 +235,16 @@ export async function PATCH(req: NextRequest) {
         )
       : existing?.webhookEventsJson ?? JSON.stringify(parseWebhookEvents(undefined));
 
+    let nextTeachingResources = parseTeachingResources(existing?.teachingResourcesJson);
+    let resourcesChanged = false;
+    if (body.teachingResources !== undefined) {
+      const checked = validateTeachingResources(body.teachingResources);
+      if (!checked.ok) return NextResponse.json({ error: checked.error }, { status: 400 });
+      nextTeachingResources = checked.items;
+      resourcesChanged = true;
+    }
+    const teachingResourcesJson = JSON.stringify(nextTeachingResources);
+
     const updated = await prisma.systemConfig.upsert({
       where: { id: "default" },
       update: {
@@ -242,6 +263,7 @@ export async function PATCH(req: NextRequest) {
         webhookPlatform,
         webhookUrl,
         webhookEventsJson,
+        teachingResourcesJson,
       },
       create: {
         id: "default",
@@ -260,6 +282,7 @@ export async function PATCH(req: NextRequest) {
         webhookPlatform,
         webhookUrl,
         webhookEventsJson,
+        teachingResourcesJson,
       },
     });
 
@@ -267,15 +290,17 @@ export async function PATCH(req: NextRequest) {
       data: {
         operatorName: user.name,
         operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，二培上限 ${maxRetrainRounds} 次，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个`,
+        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，二培上限 ${maxRetrainRounds} 次，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个` +
+          (resourcesChanged ? `，教学资源链接 ${nextTeachingResources.length} 条` : ""),
       },
     });
 
     return NextResponse.json({
-      config: { ...updated, projects: nextProjects, campuses: nextCampuses, drawGroups: nextDrawGroups },
+      config: { ...updated, projects: nextProjects, campuses: nextCampuses, drawGroups: nextDrawGroups, teachingResources: nextTeachingResources },
       projects: nextProjects,
       campuses: nextCampuses,
       drawGroups: nextDrawGroups,
+      teachingResources: nextTeachingResources,
     });
   } catch (err) {
     console.error("PATCH /api/config error:", err);

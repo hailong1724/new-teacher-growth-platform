@@ -42,7 +42,9 @@ function PracticeActions({ data, course, rows, save }: {
         </div>;
       })}
     </div>
-    {task && visit && <p className="text-xs text-slate-600">本课型仍待上岗回访确认。其他支持的复查不会关闭这项提醒。</p>}
+    {task && visit && <details className="text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+      <p className="mt-1 leading-5 text-slate-500">本课型仍待上岗回访确认。其他支持的复查不会关闭这项提醒。</p>
+    </details>}
     {task ? <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm leading-6 text-amber-950">
       <div className="flex flex-wrap items-center gap-2 font-semibold">
         <CalendarClock size={16}/>{task.kind === "导师反馈" ? "导师已反馈，待项目确认" : task.category}

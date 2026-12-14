@@ -10,6 +10,7 @@ export function AdaptationCheck({changed}:{changed:()=>void}) {
   const [prompt,setPrompt]=useState<Prompt|null>(null);
   const [answer,setAnswer]=useState("");
   const [topic,setTopic]=useState("");
+  const [note,setNote]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
@@ -28,11 +29,11 @@ export function AdaptationCheck({changed}:{changed:()=>void}) {
     setBusy(true);setError("");
     try {
       const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({key:prompt.key,answer:value,topic,share})});
+        body:JSON.stringify({key:prompt.key,answer:value,topic,share,note:note.trim()})});
       const data=await res.json();
       if (!res.ok) {setError(data.error);return;}
       setPrompt(null);
-      setMessage(data.linked?"已交给保密支持团队，请在下方「我的求助记录」查看进展。":
+      setMessage(data.linked?"已转给支持团队，他们会在这里回复你，可在下方「我的求助记录」查看进展。":
         value==="跳过"?"已跳过，不影响打卡。":"已为你记录，没有通知其他人。需要帮助时可随时使用私密适应求助。");
       if (data.linked) changed();
     } catch {setError("暂时无法确认提交结果，请刷新查看。");}
@@ -46,7 +47,7 @@ export function AdaptationCheck({changed}:{changed:()=>void}) {
     {prompt && <fieldset disabled={busy} className="space-y-3">
       <legend className="font-bold">{prompt.title}</legend>
       {prompt.reply && <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-3 [overflow-wrap:anywhere]">上次回复　{prompt.reply}</p>}
-      <p className="text-xs leading-5 text-slate-600">自愿回答，可跳过。感受仅自己可见，不进入考核。只有确认求助才通知支持团队。</p>
+      <p className="text-xs leading-5 text-slate-600">随时可以跳过，只是想听听你最近的真实感受。仅自己可见，不进入任何考核。</p>
       <div className="flex flex-wrap gap-2">{answersFor(prompt).map(v=>
         <button type="button" key={v} aria-pressed={answer===v} className={choice} onClick={()=>{setAnswer(v);setTopic("");}}>{v}</button>)}</div>
       {need && !prompt.topic && <div className="space-y-2">
@@ -55,7 +56,17 @@ export function AdaptationCheck({changed}:{changed:()=>void}) {
           aria-pressed={topic===v} onClick={()=>setTopic(v)}>{v}</button>)}</div>
       </div>}
       {need && (topic || prompt.topic) && <div className="space-y-2 rounded-lg bg-teal-50 p-3 text-xs leading-5">
-        <p>求助将发送「{prompt.topic || topic}」类别和协助请求给获授权的保密工单处理人员（默认招聘主管、导师主管、教管经理和总监）。不发到群里。匿名会隐藏身份，实名会显示档案信息。同类同方式的未结求助会合并。</p>
+        <p>只有你点击下方按钮，才会把这次的求助（「{prompt.topic || topic}」）转给 HR 与导师主管/教管支持团队，不会发到任何工作群，也不会展示给直属带教导师。</p>
+        <textarea
+          value={note}
+          onChange={e=>setNote(e.target.value)}
+          maxLength={300}
+          rows={3}
+          aria-label="想补充说两句吗"
+          placeholder="想补充说两句吗？（选填，比如哪节课最费力、希望获得哪种协助，不写也能直接发送）"
+          className="w-full rounded-lg border border-teal-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400"
+        />
+        <details className="text-slate-500"><summary className="cursor-pointer hover:text-slate-700">了解隐私保护方式</summary><p className="mt-1">匿名提交会隐藏你的姓名和校区；实名提交方便支持团队更快联动排班或教研资源；同主题尚未结束的求助会合并在同一条对话里方便连续跟进。</p></details>
         <div className="flex flex-wrap gap-2">{prompt.ticketId ?
           <button className={choice} onClick={()=>submit("reopen")}>继续{prompt.anonymous?"匿名":"实名"}求助</button> :
           <><button className={choice} onClick={()=>submit("anonymous")}>确认匿名求助</button>

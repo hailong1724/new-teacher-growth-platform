@@ -7,6 +7,8 @@ import { notifyBusinessEvent } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
 import { businessDate } from "@/lib/retention";
 
+import { normalizeSupportNote, reopenTicketAppend, supportTicketContent } from "@/lib/growth-assistant";
+
 const fail=(error:string,status:number)=>NextResponse.json({error},{status});
 const stale=()=>fail("回访已更新，请刷新后查看。",409);
 async function identity() {
@@ -35,6 +37,9 @@ export async function POST(req:NextRequest) {
   if (!req.headers.get("content-type")?.startsWith("application/json")) return fail("请求格式错误",415);
   const body=await req.json().catch(()=>null);
   if (!body || typeof body.key!=="string") return fail("请核对回访内容",400);
+  const checkedNote=normalizeSupportNote(body.note);
+  if (!checkedNote.ok) return fail("补充说明最多 300 字，请精简后再发送。",400);
+  const note=checkedNote.note;
   const today=businessDate();
   try {
     const result=await prisma.$transaction(async tx=>{
@@ -63,14 +68,14 @@ export async function POST(req:NextRequest) {
           const changed=await tx.teacherSupportTicket.updateMany({
             where:{id:previous.id,teacherId,status:"已解决",updatedAt:previous.updatedAt},
             data:{status:"待跟进",resolvedAt:null,hideFromMentor:true,
-              content:previous.content+"\n"+today+" 新师申请继续协助。"},
+              content:previous.content+reopenTicketAppend(today,note)},
           });
           if (!changed.count) return stale();
           ticketId=previous.id;
           notify=true;
         } else {
           const ticket=await tx.teacherSupportTicket.create({data:{teacherId,category,
-            isAnonymous,hideFromMentor:true,content:"希望获得「"+topic+"」方面的帮助，请在本页回复。"}});
+            isAnonymous,hideFromMentor:true,content:supportTicketContent(topic,note)}});
           ticketId=ticket.id;
           notify=true;
         }

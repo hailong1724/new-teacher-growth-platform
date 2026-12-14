@@ -27,8 +27,12 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
         <span className="text-xs text-slate-500">同一场景对照 · 展开查看观察依据</span>
       </div>
       {monthly.length > 0 && <section className="space-y-3 rounded-xl bg-slate-50 p-3" aria-label="跨月观察">
-        <p className="text-xs leading-5 text-slate-600"><strong className="mr-2 text-slate-900">跨月观察</strong>
-          每月取最后一次记录，跳过缺记录的月份。待观察不判断进退。</p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+          <strong className="text-slate-900">跨月观察</strong>
+          <details className="text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+            <p className="mt-1 leading-5">每月取最后一次记录，跳过缺记录的月份。待观察不判断进退。</p>
+          </details>
+        </div>
         {monthly.map(({ key, months, assisted }) => <div key={key}>
           <div className="mb-2 flex flex-wrap justify-between gap-1 text-xs">
             <strong>{key.replace("/", " · ")}</strong>
@@ -80,7 +84,9 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
         {pairs.length ? pairs.map(pair => <p key={pair}>{pair}</p>) :
           <p className="text-slate-600">暂无可对照的同场景观察。</p>}
       </div>)}
-      <p className="text-slate-500">取最近三项安排，对照安排日前和下次安排前的最近表现，排除安排当天。变化原因需结合实际带教核实。</p>
+      <details className="text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
+        <p className="mt-1 leading-5">取最近三项安排，对照安排日前和下次安排前的最近表现，排除安排当天。变化原因需结合实际带教核实。</p>
+      </details>
     </section>}
     <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600">
       {durations.map(([label, d]) => d !== null && <span key={label}>{label} <strong className="text-slate-900">{d} 天</strong></span>)}

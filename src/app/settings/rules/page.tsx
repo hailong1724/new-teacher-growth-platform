@@ -6,6 +6,9 @@ import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
 import { PROJECTS, CAMPUSES, DRAW_GROUPS, ROLES, WEBHOOK_EVENT_LABELS } from "@/lib/domain";
+import type { TeachingResourceItem } from "@/app/api/config/route";
+
+const TEACHING_RESOURCE_CATEGORIES = ["示范课", "备课包", "家长沟通", "入职指引"] as const;
 
 interface AuditLog {
   id: string;
@@ -58,6 +61,18 @@ export default function SettingsRulesPage() {
   const [testWebhookMsg, setTestWebhookMsg] = useState("");
   const [cfgMsg, setCfgMsg] = useState("");
   const [cfgErr, setCfgErr] = useState("");
+  const [resources, setResources] = useState<TeachingResourceItem[]>([]);
+  const [resourceDraft, setResourceDraft] = useState<Omit<TeachingResourceItem, "id">>({
+    title: "",
+    category: "示范课",
+    project: "全部",
+    url: "",
+    desc: "",
+  });
+  const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
+  const [resourceMsg, setResourceMsg] = useState("");
+  const [resourceErr, setResourceErr] = useState("");
+  const [savingResources, setSavingResources] = useState(false);
 
   const loadConfig = useCallback(() => {
     fetch("/api/config")
@@ -94,6 +109,8 @@ export default function SettingsRulesPage() {
                 : Object.keys(WEBHOOK_EVENT_LABELS),
           });
         }
+        const list = d.config?.teachingResources ?? d.teachingResources;
+        if (Array.isArray(list)) setResources(list);
         setAuditLogs(d.auditLogs || []);
         setWebhookLogs(d.webhookLogs || []);
       });
@@ -235,6 +252,80 @@ export default function SettingsRulesPage() {
     Number(config.mentorWeight) +
     Number(config.businessWeight) +
     Number(config.dailyWeight);
+
+  const resetResourceDraft = () => {
+    setResourceDraft({ title: "", category: "示范课", project: "全部", url: "", desc: "" });
+    setEditingResourceId(null);
+  };
+
+  const handleUpsertResource = () => {
+    setResourceErr("");
+    setResourceMsg("");
+    const title = resourceDraft.title.trim();
+    const url = resourceDraft.url.trim();
+    if (!title || title.length > 60) {
+      setResourceErr("资源名称须为 1–60 字");
+      return;
+    }
+    if (!/^https?:\/\//i.test(url)) {
+      setResourceErr("链接必须以 http:// 或 https:// 开头");
+      return;
+    }
+    if (resourceDraft.desc.trim().length > 120) {
+      setResourceErr("一句话说明最多 120 字");
+      return;
+    }
+    const item: TeachingResourceItem = {
+      id: editingResourceId || `res-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      category: resourceDraft.category,
+      project: resourceDraft.project || "全部",
+      url,
+      desc: resourceDraft.desc.trim(),
+    };
+    setResources((prev) =>
+      editingResourceId ? prev.map((r) => (r.id === editingResourceId ? item : r)) : [...prev, item]
+    );
+    resetResourceDraft();
+    setResourceMsg("已加入待保存列表，点击「保存教学资源链接」后全站生效");
+  };
+
+  const handleEditResource = (r: TeachingResourceItem) => {
+    setEditingResourceId(r.id);
+    setResourceDraft({ title: r.title, category: r.category, project: r.project, url: r.url, desc: r.desc });
+    setResourceErr("");
+    setResourceMsg("");
+  };
+
+  const handleRemoveResource = (id: string) => {
+    setResources((prev) => prev.filter((r) => r.id !== id));
+    if (editingResourceId === id) resetResourceDraft();
+    setResourceMsg("已从待保存列表移除，点击「保存教学资源链接」后全站生效");
+  };
+
+  const handleSaveResources = async () => {
+    setSavingResources(true);
+    setResourceMsg("");
+    setResourceErr("");
+    try {
+      const res = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ teachingResources: resources }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const list = data.config?.teachingResources ?? data.teachingResources;
+        if (Array.isArray(list)) setResources(list);
+        setResourceMsg("教学资源链接已保存，新师端「教学资源快捷入口」实时生效");
+        loadConfig();
+      } else {
+        setResourceErr(data.error || "保存失败");
+      }
+    } finally {
+      setSavingResources(false);
+    }
+  };
 
   return (
     <PageWrapper className="space-y-6">
@@ -745,6 +836,147 @@ export default function SettingsRulesPage() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* 新师教学资源快捷链接 */}
+      <div className="card-surface p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
+            <Sliders className="w-5 h-5 text-teal-600" />
+            新师教学资源快捷链接
+          </h2>
+          <span className="text-xs text-slate-500">
+            共 {resources.length} 条 · 保存后展示在新师端「今日与本周」的教学资源快捷入口
+          </span>
+        </div>
+        <p className="text-xs text-slate-500">
+          为一线新师配置示范课、备课包、家长沟通与入职指引的外链资源；「全部项目」对每位新师可见，具体项目只对该项目新师展示。链接仅支持 http/https。
+        </p>
+
+        {resources.length > 0 && (
+          <div className="space-y-2">
+            {resources.map((r) => (
+              <div
+                key={r.id}
+                className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                      {r.category}
+                    </span>
+                    <span className="font-bold text-slate-900">{r.title}</span>
+                    <span className="text-slate-400">{r.project === "全部" ? "全部项目" : r.project}</span>
+                  </div>
+                  <div className="text-slate-500 truncate max-w-xl">{r.url}</div>
+                  {r.desc && <div className="text-slate-600">{r.desc}</div>}
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleEditResource(r)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveResource(r.id)}
+                    className="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold cursor-pointer"
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="p-4 rounded-xl bg-teal-50/50 border border-teal-200/70 space-y-2.5 text-xs">
+          <div className="font-bold text-teal-900">
+            {editingResourceId ? "编辑资源链接" : "添加资源链接"}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              value={resourceDraft.title}
+              maxLength={60}
+              onChange={(e) => setResourceDraft({ ...resourceDraft, title: e.target.value })}
+              placeholder="资源名称（≤60字），如：S1 示范课合集"
+              className="input-refined px-3 py-2"
+            />
+            <select
+              value={resourceDraft.category}
+              onChange={(e) =>
+                setResourceDraft({
+                  ...resourceDraft,
+                  category: e.target.value as TeachingResourceItem["category"],
+                })
+              }
+              className="input-refined px-3 py-2 font-semibold"
+            >
+              {TEACHING_RESOURCE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <select
+              value={resourceDraft.project}
+              onChange={(e) => setResourceDraft({ ...resourceDraft, project: e.target.value })}
+              className="input-refined px-3 py-2 font-semibold"
+            >
+              <option value="全部">全部项目</option>
+              {config.projects.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          </div>
+          <input
+            value={resourceDraft.url}
+            onChange={(e) => setResourceDraft({ ...resourceDraft, url: e.target.value })}
+            placeholder="https://...（仅支持 http/https 链接）"
+            className="input-refined w-full px-3 py-2 font-mono text-[11px]"
+          />
+          <input
+            value={resourceDraft.desc}
+            maxLength={120}
+            onChange={(e) => setResourceDraft({ ...resourceDraft, desc: e.target.value })}
+            placeholder="一句话说明（选填，≤120字），如：入职首月必看的双语故事示范课"
+            className="input-refined w-full px-3 py-2"
+          />
+          <div className="flex justify-end gap-2">
+            {editingResourceId && (
+              <button
+                type="button"
+                onClick={resetResourceDraft}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 cursor-pointer"
+              >
+                取消编辑
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleUpsertResource}
+              className="px-3 py-1.5 rounded-lg bg-teal-600 text-white font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-teal-700"
+            >
+              <Plus className="w-3.5 h-3.5" /> {editingResourceId ? "更新到列表" : "添加到列表"}
+            </button>
+          </div>
+        </div>
+
+        {resourceErr && (
+          <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">{resourceErr}</div>
+        )}
+        {resourceMsg && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold">{resourceMsg}</div>
+        )}
+
+        <button
+          type="button"
+          onClick={handleSaveResources}
+          disabled={savingResources}
+          className="btn-primary-glow w-full sm:w-auto px-6 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50 cursor-pointer"
+        >
+          {savingResources ? "保存中..." : "保存教学资源链接"}
+        </button>
       </div>
     </PageWrapper>
   );
