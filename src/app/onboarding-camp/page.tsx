@@ -8,11 +8,19 @@ import {
   CalendarCheck,
   CheckCircle2,
   Coins,
+  Flower2,
   Flame,
   Gift,
+  Hourglass,
+  Leaf,
+  MessagesSquare,
   Pencil,
   Plus,
   ShoppingBag,
+  Sparkles,
+  Sprout,
+  Sunrise,
+  Ticket,
   Trash2,
   Trophy,
   UserPlus,
@@ -20,6 +28,14 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
+import {
+  BentoCard,
+  EmptyState,
+  SegmentedTabs,
+  SelectField,
+  StatusBadge,
+  TactileCheckbox,
+} from "@/components/ui/Primitives";
 import {
   DEFAULT_ONBOARDING_SCHEDULE,
   ONBOARDING_AWARD_TAGS,
@@ -164,6 +180,21 @@ const TABS = [
 ] as const;
 
 const TEAM_OPTIONS = ["笃行一队", "笃行二队", "蓄力一队", "蓄力二队"];
+
+const JOURNEY_STEPS = [
+  { dayKey: "day1", icon: Sprout, title: "播种", hint: "理念导入 · 导师双选" },
+  { dayKey: "day2", icon: Sunrise, title: "破土", hint: "教学基础 · 课堂管控" },
+  { dayKey: "day3", icon: Flower2, title: "含苞", hint: "家校沟通 · 续班逻辑" },
+  { dayKey: "day4", icon: Sparkles, title: "绽放", hint: "赛课结营 · 积分兑换" },
+] as const;
+
+const CATALOG_ICONS: Record<string, typeof Gift> = {
+  pass_card: Ticket,
+  flower_set: Flower2,
+  shell: Sparkles,
+  leaf: Leaf,
+  yue_1v1: MessagesSquare,
+};
 
 function parseSchedule(camp: Camp | null): OnboardingScheduleDay[] {
   if (!camp) return DEFAULT_ONBOARDING_SCHEDULE;
@@ -351,13 +382,16 @@ export default function OnboardingCampPage() {
   };
 
   if (!loaded) {
-    return <div className="py-12 text-center text-sm text-slate-500">加载岗前训练营工作台中...</div>;
+    return <div className="py-12 text-center text-sm text-secondary">加载岗前训练营工作台中...</div>;
   }
 
   const camp = data?.activeCamp || null;
   const schedule = parseSchedule(camp);
   const windows = parseWindows(camp, data?.redemptionWindows || []);
   const enrollments = data?.enrollments || [];
+  const totalEarnedAll = enrollments.reduce((sum, e) => sum + e.totalEarned, 0);
+  const passCardHolders = enrollments.filter((e) => e.hasPassCard).length;
+  const confirmedObservations = (data?.observations || []).filter((o) => o.status === "已确认").length;
   const myEnrollment = enrollments.find((e) => e.teacherId === myTeacherId) || null;
   const catalog = data?.redemptionCatalog || [];
   const redemptionActorId = isTrainee && !canManage ? myTeacherId : redeemForm.teacherId;
@@ -507,43 +541,73 @@ export default function OnboardingCampPage() {
     .filter((e) => e.avgContestScore !== null)
     .sort((a, b) => (b.avgContestScore ?? 0) - (a.avgContestScore ?? 0));
 
+  const openCreateCamp = () => {
+    setCampEditMode("create");
+    setCampForm({
+      name: "",
+      startDate: new Date().toISOString().slice(0, 10),
+      endDate: new Date().toISOString().slice(0, 10),
+      status: "进行中",
+      opsOwnerName: user?.name || "",
+    });
+    setShowCampModal(true);
+  };
+
   return (
     <PageWrapper className="space-y-5">
-      {/* Hero + Camp Selector */}
+      {/* Hero + Camp Selector + 4-Day Journey */}
       <div className="hero-aurora p-6 lg:p-7 text-white">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight flex items-center gap-2">
-              <Flame className="w-6 h-6 text-amber-300" /> 岗前训练营 · FY27 笃行·蓄力
+              <Flame className="w-6 h-6" aria-hidden="true" /> 岗前训练营 · FY27 笃行·蓄力
             </h1>
-            <p className="text-sm text-indigo-100/90 mt-1">
+            <p className="text-sm text-white/85 mt-1">
               入职后 4 天集中蓄力：课表考勤 → 周末入班听课 → 积分榜 → 兑换商城 → 结营赛课（P1–P5）
             </p>
           </div>
           {camp && (
-            <div className="bg-white/12 border border-white/20 rounded-2xl px-4 py-3 text-xs space-y-1">
+            <div className="bg-white/12 border border-white/20 rounded-2xl px-4 py-3 text-xs space-y-1.5">
               <div className="font-bold text-sm">{camp.name}</div>
-              <div className="text-indigo-100">
+              <div className="text-white/85">
                 {camp.startDate} ~ {camp.endDate} · 运营负责人：{camp.opsOwnerName || "待指定"}
               </div>
               <span
-                className={`inline-block px-2 py-0.5 rounded-full font-bold ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
                   camp.status === "进行中"
-                    ? "bg-emerald-400/25 text-emerald-100"
-                    : "bg-slate-400/25 text-slate-100"
+                    ? "bg-white text-(--brand-text)"
+                    : "bg-white/20 border border-white/25 text-white"
                 }`}
               >
-                {camp.status}
+                {camp.status === "进行中" ? "✓" : "◦"} {camp.status}
               </span>
             </div>
           )}
         </div>
 
+        <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {[
+            { icon: Users, label: "在营营员", value: `${enrollments.length} 人` },
+            { icon: Coins, label: "累计获得", value: `${totalEarnedAll} 分` },
+            { icon: Ticket, label: "PASS 卡持有", value: `${passCardHolders} 人` },
+            { icon: CheckCircle2, label: "已确认听课", value: `${confirmedObservations} 次` },
+          ].map((m) => (
+            <div key={m.label} className="rounded-xl border border-white/20 bg-white/10 px-3.5 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/75">
+                <m.icon className="w-3.5 h-3.5" aria-hidden="true" /> {m.label}
+              </div>
+              <div className="mt-0.5 text-lg font-extrabold tabular-nums">{m.value}</div>
+            </div>
+          ))}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2 mt-5">
-          <select
+          <SelectField
             value={campId}
             onChange={(e) => load(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-white/95 text-slate-900 text-xs font-semibold border border-white/30 min-w-56"
+            aria-label="切换营期"
+            wrapperClassName="min-w-0"
+            className="!w-auto min-w-56 text-xs font-semibold"
           >
             {(data?.camps || []).length === 0 && <option value="">暂无营期</option>}
             {(data?.camps || []).map((c) => (
@@ -551,23 +615,13 @@ export default function OnboardingCampPage() {
                 {c.name}（{c.status}）
               </option>
             ))}
-          </select>
+          </SelectField>
           {canManage && (
             <>
               <button
                 type="button"
-                onClick={() => {
-                  setCampEditMode("create");
-                  setCampForm({
-                    name: "",
-                    startDate: new Date().toISOString().slice(0, 10),
-                    endDate: new Date().toISOString().slice(0, 10),
-                    status: "进行中",
-                    opsOwnerName: user?.name || "",
-                  });
-                  setShowCampModal(true);
-                }}
-                className="px-3 py-2 rounded-xl bg-white text-indigo-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-indigo-50"
+                onClick={openCreateCamp}
+                className="px-3 py-2 rounded-xl bg-white text-(--brand-text) text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-white/85"
               >
                 <Plus className="w-3.5 h-3.5" /> 新建营期
               </button>
@@ -594,7 +648,7 @@ export default function OnboardingCampPage() {
                     type="button"
                     disabled={camp.status === "已结营"}
                     onClick={() => setShowEnroll(true)}
-                    className="px-3 py-2 rounded-xl bg-amber-400 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-amber-300"
+                    className="px-3 py-2 rounded-xl bg-(--warm-color) text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--warm-color)/85 disabled:opacity-50"
                   >
                     <UserPlus className="w-3.5 h-3.5" /> {camp.status === "已结营" ? "已结营" : "拉新师入营"}
                   </button>
@@ -602,7 +656,7 @@ export default function OnboardingCampPage() {
                     type="button"
                     disabled={busy}
                     onClick={() => del("camp", camp.id, "营期")}
-                    className="px-3 py-2 rounded-xl bg-rose-500/80 border border-rose-300/40 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-rose-500 disabled:opacity-50"
+                    className="px-3 py-2 rounded-xl bg-(--danger-color)/85 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--danger-color) disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" /> 删除营期
                   </button>
@@ -611,96 +665,142 @@ export default function OnboardingCampPage() {
             </>
           )}
         </div>
+
+        {/* 4-Day Journey stepper: snap strip on mobile, connected steps on desktop */}
+        <ol className="snap-strip gap-2.5 mt-5 lg:gap-3 lg:overflow-x-visible" aria-label="四天营期旅程">
+          {JOURNEY_STEPS.map((step, idx) => {
+            const day = schedule.find((d) => d.dayKey === step.dayKey);
+            const Icon = step.icon;
+            return (
+              <React.Fragment key={step.dayKey}>
+                {idx > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="mt-[1.85rem] hidden w-3 -mx-1.5 self-start border-t-2 border-dashed border-white/40 lg:block"
+                  />
+                )}
+                <li className="min-w-[13.5rem] max-w-[80vw] rounded-2xl border border-white/20 bg-white/10 px-3.5 py-3 lg:min-w-0 lg:flex-1 lg:text-center">
+                  <div className="flex items-center gap-2.5 lg:flex-col lg:gap-2">
+                    <span className="grid size-9 shrink-0 place-items-center rounded-full border border-white/35 bg-[color-mix(in_oklab,white_22%,var(--brand-color))] shadow-sm lg:mx-auto">
+                      <Icon className="w-4 h-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 lg:w-full">
+                      <div className="text-sm font-extrabold leading-tight">
+                        {idx + 1}. {step.title}
+                        <span className="ml-1.5 text-[10px] font-semibold text-white/70">
+                          {day?.dateLabel || `Day${idx + 1}`}
+                        </span>
+                      </div>
+                      <div className="text-[11px] leading-snug text-white/85 mt-0.5">
+                        {day ? day.theme : step.hint}
+                      </div>
+                    </div>
+                  </div>
+                </li>
+              </React.Fragment>
+            );
+          })}
+        </ol>
       </div>
 
       {err && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {err}
         </div>
       )}
       {msg && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+        <div role="status" className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {msg}
         </div>
       )}
 
       {!camp ? (
-        <div className="card-surface p-10 text-center space-y-2">
-          <div className="text-base font-bold text-slate-900">还没有岗前训练营营期</div>
-          <p className="text-xs text-slate-500">
-            {canManage
-              ? "点击「新建营期」创建 FY27 笃行·蓄力 营期，系统将自动载入 4 天课表与三次兑换窗口。"
-              : "请等待师训运营团队开营并入营后，再来查看课表、积分与赛课信息。"}
-          </p>
-        </div>
+        <BentoCard padding="none">
+          <EmptyState
+            illustration="garden"
+            title="还没有岗前训练营营期"
+            description={
+              canManage
+                ? "点击「新建营期」创建 FY27 笃行·蓄力 营期，系统将自动载入 4 天课表与三次兑换窗口。"
+                : "请等待师训运营团队开营并入营后，再来查看课表、积分与赛课信息。"
+            }
+            action={
+              canManage ? (
+                <button type="button" onClick={openCreateCamp} className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold cursor-pointer">
+                  <Plus className="w-3.5 h-3.5 inline mr-1" /> 新建营期
+                </button>
+              ) : undefined
+            }
+          />
+        </BentoCard>
       ) : (
         <>
           {/* Tabs */}
-          <div className="flex flex-wrap gap-2">
-            {TABS.map((t) => {
-              const Icon = t.icon;
-              const active = tab === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setTab(t.key)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border cursor-pointer transition-colors ${
-                    active
-                      ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                      : "bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-700"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" /> {t.label}
-                </button>
-              );
-            })}
-          </div>
+          <SegmentedTabs
+            id="onboarding-camp-tabs"
+            ariaLabel="岗前训练营模块"
+            value={tab}
+            onChange={setTab}
+            options={TABS.map((t) => ({
+              value: t.key,
+              label: t.label,
+              icon: <t.icon className="w-3.5 h-3.5" aria-hidden="true" />,
+            }))}
+          />
 
           {/* P1 课表与考勤 */}
           {tab === "schedule" && (
             <div className="space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                {schedule.map((d, idx) => (
-                  <div key={d.dayKey} className="card-surface p-5 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold border border-indigo-100">
-                        {d.dateLabel || `Day${idx + 1}`}
-                      </span>
-                      <span className="text-[11px] text-slate-400 font-semibold">{d.dayKey}</span>
-                    </div>
-                    <div className="font-extrabold text-slate-900 text-sm">{d.title}</div>
-                    <div className="text-xs text-slate-600 leading-relaxed">{d.theme}</div>
-                    <div className="space-y-1 pt-1 border-t border-slate-100">
-                      {(d.sessions || []).map((s) => (
-                        <div key={s} className="text-[11px] text-slate-500 flex items-start gap-1.5">
-                          <span className="text-indigo-400 mt-0.5">•</span>
-                          <span>{s}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                {schedule.map((d, idx) => {
+                  const journey = JOURNEY_STEPS[idx % JOURNEY_STEPS.length];
+                  const JourneyIcon = journey.icon;
+                  return (
+                    <BentoCard key={d.dayKey} padding="sm" className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <StatusBadge
+                          label={d.dateLabel || `Day${idx + 1}`}
+                          tone="brand"
+                          icon={<JourneyIcon className="w-3 h-3" aria-hidden="true" />}
+                        />
+                        <span className="text-[11px] text-muted font-semibold">{d.dayKey}</span>
+                      </div>
+                      <div className="font-extrabold text-sm">{d.title}</div>
+                      <div className="text-xs text-secondary leading-relaxed">{d.theme}</div>
+                      <div className="space-y-1 pt-1 border-t border-(--border-subtle)">
+                        {(d.sessions || []).map((s) => (
+                          <div key={s} className="text-[11px] text-secondary flex items-start gap-1.5">
+                            <span className="text-brand mt-0.5" aria-hidden="true">•</span>
+                            <span>{s}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </BentoCard>
+                  );
+                })}
               </div>
 
-              <div className="card-surface p-5 space-y-3">
+              <BentoCard className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                    <CalendarCheck className="w-4 h-4 text-indigo-600" /> 营员考勤矩阵（一键签到 +5 分）
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <CalendarCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 营员考勤矩阵（一键签到 +5 分）
                   </h2>
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[11px] text-muted">
                     共 {enrollments.length} 位营员 · 首次签到自动幂等发放出勤积分
                   </span>
                 </div>
                 {enrollments.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-slate-400">
-                    暂无营员{canManage ? "，请点击「拉新师入营」批量入营" : ""}
-                  </div>
+                  <EmptyState
+                    compact
+                    illustration="caught-up"
+                    title="暂无营员"
+                    description={canManage ? "点击「拉新师入营」批量入营" : "等待运营批量入营"}
+                  />
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs min-w-[640px]">
                       <thead>
-                        <tr className="text-left text-slate-500 border-b border-slate-100">
+                        <tr className="text-left text-secondary border-b border-(--border-subtle)">
                           <th className="py-2 pr-3 font-bold">营员</th>
                           <th className="py-2 pr-3 font-bold">战队</th>
                           {schedule.map((d) => (
@@ -715,47 +815,45 @@ export default function OnboardingCampPage() {
                         {enrollments.map((e) => {
                           const canCheck = canManage || e.teacherId === myTeacherId;
                           return (
-                            <tr key={e.id} className="border-b border-slate-50">
+                            <tr key={e.id} className="border-b border-(--border-subtle)">
                               <td className="py-2.5 pr-3">
-                                <div className="font-bold text-slate-800">{e.teacherName}</div>
-                                <div className="text-[10px] text-slate-400">
+                                <div className="font-bold">{e.teacherName}</div>
+                                <div className="text-[10px] text-muted">
                                   {e.teacherProject} · {e.teacherStage}
                                 </div>
                               </td>
-                              <td className="py-2.5 pr-3 font-semibold text-slate-600">{e.teamName}</td>
+                              <td className="py-2.5 pr-3 font-semibold text-secondary">{e.teamName}</td>
                               {schedule.map((d) => {
                                 const st = e.attendance[d.dayKey] || "待签到";
                                 const checked = st === "已签到";
                                 return (
                                   <td key={d.dayKey} className="py-2.5 pr-3 text-center">
                                     {checked ? (
-                                      <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
-                                        <CheckCircle2 className="w-3 h-3" /> 已签到
-                                      </span>
+                                      <StatusBadge
+                                        tone="success"
+                                        label="已签到"
+                                        icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
+                                      />
                                     ) : canCheck ? (
                                       <button
                                         type="button"
                                         disabled={busy}
                                         onClick={() => handleCheckin(e.teacherId, d.dayKey)}
-                                        className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold border border-indigo-200 hover:bg-indigo-100 cursor-pointer disabled:opacity-50"
+                                        className="btn-secondary px-2.5 py-1 text-xs font-bold rounded-lg"
                                       >
                                         {st === "待签到" ? "签到" : st}
                                       </button>
                                     ) : (
-                                      <span className="text-slate-400">{st}</span>
+                                      <span className="text-muted">{st}</span>
                                     )}
                                   </td>
                                 );
                               })}
                               <td className="py-2.5 text-center">
                                 {e.hasPassCard ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                                    已持有
-                                  </span>
+                                  <StatusBadge tone="warm" label="已持有" icon={<Ticket className="w-3 h-3" aria-hidden="true" />} />
                                 ) : (
-                                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-semibold">
-                                    未兑换
-                                  </span>
+                                  <StatusBadge tone="neutral" label="未兑换" />
                                 )}
                               </td>
                             </tr>
@@ -765,16 +863,16 @@ export default function OnboardingCampPage() {
                     </table>
                   </div>
                 )}
-              </div>
+              </BentoCard>
             </div>
           )}
 
           {/* P2 周末入班听课 */}
           {tab === "observation" && (
-            <div className="card-surface p-5 space-y-3">
+            <BentoCard className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <BookOpenCheck className="w-4 h-4 text-indigo-600" /> 周末入班听课任务（心得 → 导师确认 → +5 分）
+                <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <BookOpenCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 周末入班听课任务（心得 → 导师确认 → +5 分）
                 </h2>
                 {(canManage || isMentorRole) && enrollments.length > 0 && (
                   <button
@@ -787,7 +885,11 @@ export default function OnboardingCampPage() {
                 )}
               </div>
               {(data?.observations || []).length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">暂无听课任务</div>
+                <EmptyState
+                  illustration="garden"
+                  title="暂无听课任务"
+                  description="运营或带教导师创建周末入班听课任务后，将在这里流转心得与确认。"
+                />
               ) : (
                 <div className="space-y-2.5">
                   {data!.observations.map((o) => {
@@ -795,35 +897,36 @@ export default function OnboardingCampPage() {
                     const canConfirm =
                       canManage || (isMentorRole && can("record_mentorship"));
                     return (
-                      <div
-                        key={o.id}
-                        className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/75 text-xs space-y-1.5"
-                      >
+                      <BentoCard key={o.id} tone="subtle" padding="sm" className="text-xs space-y-1.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="font-bold text-slate-800">
+                          <div className="font-bold">
                             {o.teacherName} → 听 {o.observedTeacher}（{o.courseType}）
-                            <span className="ml-2 text-slate-400 font-semibold">
+                            <span className="ml-2 text-muted font-semibold">
                               {o.observeDate}
                               {o.campus ? ` · ${o.campus}` : ""}
                             </span>
                           </div>
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-bold ${
-                              o.status === "已确认"
-                                ? "bg-emerald-100 text-emerald-800"
-                                : o.status === "待导师确认"
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-slate-200 text-slate-600"
-                            }`}
-                          >
-                            {o.status}
-                          </span>
+                          <StatusBadge
+                            label={o.status}
+                            tone={
+                              o.status === "已确认" ? "success" : o.status === "待导师确认" ? "warm" : "neutral"
+                            }
+                            icon={
+                              o.status === "已确认" ? (
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                              ) : o.status === "待导师确认" ? (
+                                <Hourglass className="w-3 h-3" aria-hidden="true" />
+                              ) : (
+                                <BookOpenCheck className="w-3 h-3" aria-hidden="true" />
+                              )
+                            }
+                          />
                         </div>
                         {o.reflection && (
-                          <div className="text-slate-600 leading-relaxed">心得：{o.reflection}</div>
+                          <div className="text-secondary leading-relaxed">心得：{o.reflection}</div>
                         )}
                         {o.mentorComment && (
-                          <div className="p-2 rounded-lg bg-indigo-50 text-indigo-900">
+                          <div className="surface-brand-soft p-2 rounded-lg">
                             导师确认（{o.confirmedBy} · {o.confirmedAt}）：{o.mentorComment}
                           </div>
                         )}
@@ -835,7 +938,7 @@ export default function OnboardingCampPage() {
                                 setReflectionTask(o);
                                 setReflectionText(o.reflection || "");
                               }}
-                              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold cursor-pointer hover:bg-indigo-700"
+                              className="btn-primary-glow px-3 py-1.5 rounded-lg font-bold cursor-pointer"
                             >
                               提交听课心得
                             </button>
@@ -847,18 +950,18 @@ export default function OnboardingCampPage() {
                                 setConfirmTask(o);
                                 setConfirmForm({ mentorComment: "", awardPoints: true });
                               }}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer hover:bg-emerald-700"
+                              className="btn-primary-glow px-3 py-1.5 rounded-lg font-bold cursor-pointer"
                             >
                               导师确认
                             </button>
                           )}
                         </div>
-                      </div>
+                      </BentoCard>
                     );
                   })}
                 </div>
               )}
-            </div>
+            </BentoCard>
           )}
 
           {/* P3 积分榜 */}
@@ -866,43 +969,48 @@ export default function OnboardingCampPage() {
             <div className="space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {(data?.teamLeaderboard || []).length === 0 ? (
-                  <div className="card-surface p-6 text-xs text-slate-400 col-span-full text-center">
-                    暂无战队积分数据
-                  </div>
+                  <BentoCard padding="none" className="col-span-full">
+                    <EmptyState
+                      illustration="caught-up"
+                      title="暂无战队积分数据"
+                      description="营员入营并获得积分后，战队榜将在这里点亮。"
+                    />
+                  </BentoCard>
                 ) : (
                   data!.teamLeaderboard.map((t, idx) => (
-                    <div
+                    <BentoCard
                       key={t.teamName}
-                      className={`card-surface p-5 space-y-1.5 ${
-                        idx === 0 ? "ring-2 ring-amber-300" : ""
-                      }`}
+                      tone={idx === 0 ? "warm" : "default"}
+                      className={`space-y-1.5 ${idx === 0 ? "ring-2 ring-(--warm-color)" : ""}`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
-                          <Users className="w-4 h-4 text-indigo-500" /> {t.teamName}
+                        <span className="font-extrabold text-sm flex items-center gap-1.5">
+                          <Users className="w-4 h-4 text-brand" aria-hidden="true" /> {t.teamName}
                         </span>
                         {idx === 0 && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                            领跑战队
-                          </span>
+                          <StatusBadge
+                            tone="warm"
+                            label="领跑战队"
+                            icon={<Trophy className="w-3 h-3" aria-hidden="true" />}
+                          />
                         )}
                       </div>
-                      <div className="text-2xl font-extrabold text-indigo-700">
+                      <div className="text-2xl font-extrabold text-brand tabular-nums">
                         {t.totalEarned}
-                        <span className="text-xs text-slate-400 font-semibold ml-1">总分</span>
+                        <span className="text-xs text-muted font-semibold ml-1">总分</span>
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-secondary">
                         {t.memberCount} 名队员 · 人均 {t.avgEarned} 分
                       </div>
-                    </div>
+                    </BentoCard>
                   ))
                 )}
               </div>
 
-              <div className="card-surface p-5 space-y-3">
+              <BentoCard className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                    <Trophy className="w-4 h-4 text-amber-500" /> 个人积分榜
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <Trophy className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> 个人积分榜
                   </h2>
                   {(canManage || (isMentorRole && can("record_mentorship"))) &&
                     enrollments.length > 0 && (
@@ -916,12 +1024,17 @@ export default function OnboardingCampPage() {
                     )}
                 </div>
                 {(data?.personalLeaderboard || []).length === 0 ? (
-                  <div className="py-8 text-center text-xs text-slate-400">暂无个人积分数据</div>
+                  <EmptyState
+                    compact
+                    illustration="caught-up"
+                    title="暂无个人积分数据"
+                    description="签到与作业加分后将在此汇总。"
+                  />
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs min-w-[560px]">
                       <thead>
-                        <tr className="text-left text-slate-500 border-b border-slate-100">
+                        <tr className="text-left text-secondary border-b border-(--border-subtle)">
                           <th className="py-2 pr-3 font-bold">排名</th>
                           <th className="py-2 pr-3 font-bold">营员</th>
                           <th className="py-2 pr-3 font-bold">战队</th>
@@ -935,27 +1048,31 @@ export default function OnboardingCampPage() {
                         {data!.personalLeaderboard.map((p, idx) => (
                           <tr
                             key={p.teacherId}
-                            className={`border-b border-slate-50 ${
-                              p.teacherId === myTeacherId ? "bg-indigo-50/50" : ""
+                            className={`border-b border-(--border-subtle) ${
+                              p.teacherId === myTeacherId ? "bg-(--brand-soft)" : ""
                             }`}
                           >
-                            <td className="py-2.5 pr-3 font-extrabold text-slate-700">
+                            <td className="py-2.5 pr-3 font-extrabold">
                               {idx + 1}
                             </td>
                             <td className="py-2.5 pr-3">
-                              <span className="font-bold text-slate-800">{p.teacherName}</span>
-                              <span className="ml-1.5 text-[10px] text-slate-400">{p.project}</span>
+                              <span className="font-bold">{p.teacherName}</span>
+                              <span className="ml-1.5 text-[10px] text-muted">{p.project}</span>
                             </td>
-                            <td className="py-2.5 pr-3 text-slate-600 font-semibold">{p.teamName}</td>
-                            <td className="py-2.5 pr-3 text-right font-extrabold text-indigo-700">
+                            <td className="py-2.5 pr-3 text-secondary font-semibold">{p.teamName}</td>
+                            <td className="py-2.5 pr-3 text-right font-extrabold text-brand tabular-nums">
                               {p.totalEarned}
                             </td>
-                            <td className="py-2.5 pr-3 text-right text-slate-500">{p.totalSpent}</td>
-                            <td className="py-2.5 pr-3 text-right font-bold text-emerald-700">
+                            <td className="py-2.5 pr-3 text-right text-secondary tabular-nums">{p.totalSpent}</td>
+                            <td className="py-2.5 pr-3 text-right font-bold text-(--growth-text) tabular-nums">
                               {p.availablePoints}
                             </td>
                             <td className="py-2.5 text-center">
-                              {p.hasPassCard ? "✅" : "—"}
+                              {p.hasPassCard ? (
+                                <StatusBadge tone="warm" label="已持有" icon={<Ticket className="w-3 h-3" aria-hidden="true" />} />
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -963,30 +1080,33 @@ export default function OnboardingCampPage() {
                     </table>
                   </div>
                 )}
-              </div>
+              </BentoCard>
 
-              <div className="card-surface p-5 space-y-3">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <Coins className="w-4 h-4 text-indigo-600" /> 积分流水明细
+              <BentoCard className="space-y-3">
+                <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <Coins className="w-4 h-4 text-brand" aria-hidden="true" /> 积分流水明细
                 </h2>
                 {(data?.pointLogs || []).length === 0 ? (
-                  <div className="py-8 text-center text-xs text-slate-400">暂无积分流水</div>
+                  <EmptyState
+                    compact
+                    illustration="caught-up"
+                    title="暂无积分流水"
+                    description="出勤、作业与听课确认的积分都会记录在此。"
+                  />
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                     {data!.pointLogs.map((l) => (
                       <div
                         key={l.id}
-                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg surface-subtle border border-(--border-subtle) text-xs"
                       >
                         <div className="min-w-0">
-                          <span className="font-bold text-slate-800">{l.teacherName}</span>
-                          <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
-                            {l.category}
-                          </span>
-                          <span className="ml-2 font-extrabold text-emerald-700">+{l.points}</span>
-                          {l.reason && <span className="ml-2 text-slate-500">{l.reason}</span>}
+                          <span className="font-bold">{l.teacherName}</span>
+                          <StatusBadge tone="brand" label={l.category} className="ml-2" />
+                          <span className="ml-2 font-extrabold text-(--growth-text)">+{l.points}</span>
+                          {l.reason && <span className="ml-2 text-secondary">{l.reason}</span>}
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
+                        <div className="flex items-center gap-2 text-[11px] text-muted shrink-0">
                           <span>
                             {l.logDate} · {l.operatorName}
                           </span>
@@ -995,7 +1115,7 @@ export default function OnboardingCampPage() {
                               type="button"
                               disabled={busy}
                               onClick={() => del("point_log", l.id, "积分流水")}
-                              className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                              className="p-1 rounded text-(--danger-text) hover:bg-(--danger-soft) cursor-pointer disabled:opacity-50"
                               aria-label="删除积分流水"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1006,7 +1126,7 @@ export default function OnboardingCampPage() {
                     ))}
                   </div>
                 )}
-              </div>
+              </BentoCard>
             </div>
           )}
 
@@ -1014,74 +1134,90 @@ export default function OnboardingCampPage() {
           {tab === "shop" && (
             <div className="space-y-5">
               {myEnrollment && (
-                <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex flex-wrap items-center gap-3">
+                <div className="surface-brand-soft p-3.5 rounded-xl border text-xs flex flex-wrap items-center gap-3">
                   <span className="font-bold">我的积分钱包：</span>
                   <span>
                     累计 <strong>{myEnrollment.totalEarned}</strong> 分 · 可用{" "}
                     <strong>{myEnrollment.availablePoints}</strong> 分
                   </span>
                   {myEnrollment.hasPassCard && (
-                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
-                      PASS 卡已持有 ✓
-                    </span>
+                    <StatusBadge tone="warm" label="PASS 卡已持有" icon={<Ticket className="w-3 h-3" aria-hidden="true" />} />
                   )}
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
-                {catalog.map((item) => (
-                  <div key={item.key} className="card-surface p-5 space-y-2 flex flex-col">
-                    <div className="flex items-center justify-between">
-                      <Gift
-                        className={`w-5 h-5 ${
-                          item.key === "pass_card"
-                            ? "text-amber-500"
-                            : item.key === "yue_1v1"
-                              ? "text-rose-500"
-                              : "text-indigo-500"
-                        }`}
-                      />
-                      <span className="text-lg font-extrabold text-indigo-700">
-                        {item.unitCost}
-                        <span className="text-[10px] text-slate-400 font-semibold ml-0.5">分</span>
-                      </span>
-                    </div>
-                    <div className="font-bold text-slate-900 text-sm leading-snug">{item.name}</div>
-                    <div className="text-[11px] text-slate-500 leading-relaxed flex-1">{item.note}</div>
-                    {item.minEarned > 0 && (
-                      <div className="text-[10px] px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-bold self-start">
-                        需累计 ≥ {item.minEarned} 分
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRedeemTarget(item);
-                        setRedeemForm({
-                          teacherId: myEnrollment ? myTeacherId : "",
-                          quantity: 1,
-                          windowLabel: windows[0] || "",
-                          note: "",
-                        });
-                      }}
-                      disabled={
-                        enrollments.length === 0 ||
-                        (!canManage && !myEnrollment) ||
-                        (!canManage && redeemBlocked(item.key, myTeacherId))
-                      }
-                      className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40"
+                {catalog.map((item) => {
+                  const ItemIcon = CATALOG_ICONS[item.key] || Gift;
+                  const blocked = !canManage && redeemBlocked(item.key, myTeacherId);
+                  const affordable =
+                    myEnrollment != null && myEnrollment.availablePoints >= item.unitCost;
+                  const eligible =
+                    myEnrollment != null && myEnrollment.totalEarned >= item.minEarned;
+                  return (
+                    <BentoCard
+                      key={item.key}
+                      interactive={!blocked}
+                      tone={item.key === "pass_card" ? "warm" : "default"}
+                      className="space-y-2 flex flex-col"
                     >
-                      {!canManage && redeemBlocked(item.key, myTeacherId) ? "已持有" : "兑换"}
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between">
+                        <span className="grid size-9 place-items-center rounded-xl surface-brand-soft border">
+                          <ItemIcon className="w-4.5 h-4.5" aria-hidden="true" />
+                        </span>
+                        <span className="inline-flex items-baseline rounded-full surface-subtle border px-2 py-0.5 text-sm font-extrabold text-brand tabular-nums">
+                          {item.unitCost}
+                          <span className="text-[10px] text-muted font-semibold ml-0.5">分</span>
+                        </span>
+                      </div>
+                      <div className="font-bold text-sm leading-snug">{item.name}</div>
+                      <div className="text-[11px] text-secondary leading-relaxed flex-1">{item.note}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {blocked ? (
+                          <StatusBadge tone="warm" label="已持有" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
+                        ) : myEnrollment != null && !eligible ? (
+                          <StatusBadge tone="warm" label={`需累计 ≥ ${item.minEarned} 分`} />
+                        ) : myEnrollment != null && !affordable ? (
+                          <StatusBadge tone="neutral" label={`可用 ${myEnrollment.availablePoints} 分`} />
+                        ) : (
+                          <StatusBadge tone="success" label="可兑换" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRedeemTarget(item);
+                          setRedeemForm({
+                            teacherId: myEnrollment ? myTeacherId : "",
+                            quantity: 1,
+                            windowLabel: windows[0] || "",
+                            note: "",
+                          });
+                        }}
+                        disabled={
+                          enrollments.length === 0 ||
+                          (!canManage && !myEnrollment) ||
+                          (!canManage && redeemBlocked(item.key, myTeacherId))
+                        }
+                        className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40"
+                      >
+                        {blocked ? "已持有" : "兑换"}
+                      </button>
+                    </BentoCard>
+                  );
+                })}
               </div>
 
-              <div className="card-surface p-5 space-y-3">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <ShoppingBag className="w-4 h-4 text-indigo-600" /> 兑换流水
+              <BentoCard className="space-y-3">
+                <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <ShoppingBag className="w-4 h-4 text-brand" aria-hidden="true" /> 兑换流水
                 </h2>
                 {(data?.redemptions || []).length === 0 ? (
-                  <div className="py-8 text-center text-xs text-slate-400">暂无兑换记录</div>
+                  <EmptyState
+                    compact
+                    illustration="caught-up"
+                    title="暂无兑换记录"
+                    description="三次兑换窗口开启后，兑换记录会显示在这里。"
+                  />
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
                     {data!.redemptions.map((r) => (
@@ -1089,32 +1225,31 @@ export default function OnboardingCampPage() {
                         key={r.id}
                         className={`flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border text-xs ${
                           r.status === "已撤销"
-                            ? "bg-slate-50 border-slate-200/60 opacity-60"
-                            : "bg-slate-50 border-slate-200/70"
+                            ? "surface-subtle border-(--border-subtle) opacity-60"
+                            : "surface-subtle border-(--border-subtle)"
                         }`}
                       >
                         <div className="min-w-0">
-                          <span className="font-bold text-slate-800">{r.teacherName}</span>
-                          <span className="ml-2 font-semibold text-slate-700">
+                          <span className="font-bold">{r.teacherName}</span>
+                          <span className="ml-2 font-semibold text-secondary">
                             {r.itemName} × {r.quantity}
                           </span>
-                          <span className="ml-2 font-extrabold text-rose-600">-{r.totalCost} 分</span>
-                          <span className="ml-2 text-slate-400">{r.windowLabel}</span>
-                          {r.note && <span className="ml-2 text-slate-500">备注：{r.note}</span>}
+                          <span className="ml-2 font-extrabold text-(--danger-text)">-{r.totalCost} 分</span>
+                          <span className="ml-2 text-muted">{r.windowLabel}</span>
+                          {r.note && <span className="ml-2 text-secondary">备注：{r.note}</span>}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          <span
-                            className={`px-2 py-0.5 rounded-full font-bold ${
+                          <StatusBadge
+                            label={r.status}
+                            tone={
                               r.status === "已撤销"
-                                ? "bg-slate-200 text-slate-500"
+                                ? "neutral"
                                 : r.status === "已核销"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-indigo-100 text-indigo-800"
-                            }`}
-                          >
-                            {r.status}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
+                                  ? "success"
+                                  : "brand"
+                            }
+                          />
+                          <span className="text-[11px] text-muted">
                             {String(r.createdAt).slice(0, 10)} · {r.operatorName}
                           </span>
                           {canManage && r.status !== "已撤销" && (
@@ -1127,7 +1262,7 @@ export default function OnboardingCampPage() {
                                   "兑换已撤销，积分已返还"
                                 )
                               }
-                              className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-bold hover:bg-rose-100 cursor-pointer disabled:opacity-50"
+                              className="btn-secondary px-2 py-1 text-xs font-bold rounded-lg"
                             >
                               撤销
                             </button>
@@ -1137,7 +1272,7 @@ export default function OnboardingCampPage() {
                     ))}
                   </div>
                 )}
-              </div>
+              </BentoCard>
             </div>
           )}
 
@@ -1145,17 +1280,22 @@ export default function OnboardingCampPage() {
           {tab === "contest" && (
             <div className="space-y-5">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="card-surface p-5 space-y-3">
-                  <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                    <Award className="w-4 h-4 text-amber-500" /> 结营赛课排行榜（评委均分）
+                <BentoCard className="space-y-3">
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <Award className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> 结营赛课排行榜（评委均分）
                   </h2>
                   {contestRanking.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-400">暂无赛课成绩</div>
+                    <EmptyState
+                      compact
+                      illustration="garden"
+                      title="暂无赛课成绩"
+                      description="评委在 Day4 提交展课与磨服评分后，排行榜将在此生成。"
+                    />
                   ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
-                          <tr className="text-left text-slate-500 border-b border-slate-100">
+                          <tr className="text-left text-secondary border-b border-(--border-subtle)">
                             <th className="py-2 pr-3 font-bold">名次</th>
                             <th className="py-2 pr-3 font-bold">营员</th>
                             <th className="py-2 pr-3 font-bold text-right">均分</th>
@@ -1164,31 +1304,26 @@ export default function OnboardingCampPage() {
                         </thead>
                         <tbody>
                           {contestRanking.map((e, idx) => (
-                            <tr key={e.id} className="border-b border-slate-50">
-                              <td className="py-2.5 pr-3 font-extrabold text-slate-700">
+                            <tr key={e.id} className="border-b border-(--border-subtle)">
+                              <td className="py-2.5 pr-3 font-extrabold">
                                 {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : idx + 1}
                               </td>
                               <td className="py-2.5 pr-3">
-                                <span className="font-bold text-slate-800">{e.teacherName}</span>
-                                <span className="ml-1.5 text-[10px] text-slate-400">{e.teamName}</span>
+                                <span className="font-bold">{e.teacherName}</span>
+                                <span className="ml-1.5 text-[10px] text-muted">{e.teamName}</span>
                               </td>
-                              <td className="py-2.5 pr-3 text-right font-extrabold text-indigo-700">
+                              <td className="py-2.5 pr-3 text-right font-extrabold text-brand tabular-nums">
                                 {e.avgContestScore}
                               </td>
                               <td className="py-2.5">
                                 {e.contestAwards.length > 0 ? (
                                   <div className="flex flex-wrap gap-1">
                                     {e.contestAwards.map((a) => (
-                                      <span
-                                        key={a}
-                                        className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px]"
-                                      >
-                                        {a}
-                                      </span>
+                                      <StatusBadge key={a} tone="warm" label={a} />
                                     ))}
                                   </div>
                                 ) : (
-                                  <span className="text-slate-300">—</span>
+                                  <span className="text-muted">—</span>
                                 )}
                               </td>
                             </tr>
@@ -1199,25 +1334,25 @@ export default function OnboardingCampPage() {
                   )}
 
                   {(data?.contestScores || []).length > 0 && (
-                    <div className="pt-2 border-t border-slate-100 space-y-2 max-h-72 overflow-y-auto pr-1">
-                      <div className="text-xs font-bold text-slate-500">评委打分明细</div>
+                    <div className="pt-2 border-t border-(--border-subtle) space-y-2 max-h-72 overflow-y-auto pr-1">
+                      <div className="text-xs font-bold text-secondary">评委打分明细</div>
                       {data!.contestScores.map((s) => (
                         <div
                           key={s.id}
-                          className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 text-xs space-y-1"
+                          className="p-2.5 rounded-lg surface-subtle border border-(--border-subtle) text-xs space-y-1"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-slate-800">
+                            <span className="font-bold">
                               {s.teacherName} · {s.lessonTopic}
                             </span>
                             <div className="flex items-center gap-2">
-                              <span className="font-extrabold text-indigo-700">{s.totalScore}</span>
+                              <span className="font-extrabold text-brand tabular-nums">{s.totalScore}</span>
                               {(s.judgeName === user?.name || canManage) && (
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => del("contest_score", s.id, "赛课评分")}
-                                  className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                                  className="p-1 rounded text-(--danger-text) hover:bg-(--danger-soft) cursor-pointer disabled:opacity-50"
                                   aria-label="删除评分"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1225,49 +1360,44 @@ export default function OnboardingCampPage() {
                               )}
                             </div>
                           </div>
-                          <div className="text-slate-500">
+                          <div className="text-secondary">
                             评委 {s.judgeName} · 8分钟展课 {s.demoScore} × 60% + 7分钟磨服{" "}
                             {s.serviceScore} × 40%
                             {s.awardTag && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold">
-                                {s.awardTag}
-                              </span>
+                              <StatusBadge tone="warm" label={s.awardTag} className="ml-2" />
                             )}
                           </div>
-                          {s.strengths && <div className="text-slate-600">亮点：{s.strengths}</div>}
+                          {s.strengths && <div className="text-secondary">亮点：{s.strengths}</div>}
                           {s.improvements && (
-                            <div className="text-amber-800">建议：{s.improvements}</div>
+                            <div className="text-(--warm-text)">建议：{s.improvements}</div>
                           )}
                         </div>
                       ))}
                     </div>
                   )}
-                </div>
+                </BentoCard>
 
                 {canJudgeContest && enrollments.length > 0 && (
-                  <form onSubmit={handleContestSubmit} className="card-surface p-5 space-y-3 text-xs">
-                    <h2 className="font-bold text-slate-900 text-sm">
+                  <form onSubmit={handleContestSubmit} className="card-surface p-4 sm:p-5 space-y-3 text-xs">
+                    <h2 className="font-bold text-sm">
                       评委打分（{user?.name}）· 总分 = 展课 × 60% + 磨服 × 40%
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <SelectField
+                        label="营员"
+                        required
+                        value={contestForm.teacherId}
+                        onChange={(e) => setContestForm({ ...contestForm, teacherId: e.target.value })}
+                      >
+                        <option value="">请选择营员</option>
+                        {enrollments.map((e) => (
+                          <option key={e.teacherId} value={e.teacherId}>
+                            {e.teacherName}（{e.teamName}）
+                          </option>
+                        ))}
+                      </SelectField>
                       <div>
-                        <label className="block font-semibold text-slate-600 mb-1">营员</label>
-                        <select
-                          required
-                          value={contestForm.teacherId}
-                          onChange={(e) => setContestForm({ ...contestForm, teacherId: e.target.value })}
-                          className="input-refined w-full px-3 py-2"
-                        >
-                          <option value="">请选择营员</option>
-                          {enrollments.map((e) => (
-                            <option key={e.teacherId} value={e.teacherId}>
-                              {e.teacherName}（{e.teamName}）
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold text-slate-600 mb-1">赛课主题</label>
+                        <label className="text-secondary mb-1 block text-sm font-medium">赛课主题</label>
                         <input
                           value={contestForm.lessonTopic}
                           onChange={(e) => setContestForm({ ...contestForm, lessonTopic: e.target.value })}
@@ -1275,7 +1405,7 @@ export default function OnboardingCampPage() {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-slate-600 mb-1">
+                        <label className="text-secondary mb-1 block text-sm font-medium">
                           8 分钟展课分 (0-100)
                         </label>
                         <input
@@ -1292,7 +1422,7 @@ export default function OnboardingCampPage() {
                         />
                       </div>
                       <div>
-                        <label className="block font-semibold text-slate-600 mb-1">
+                        <label className="text-secondary mb-1 block text-sm font-medium">
                           7 分钟磨服分 (0-100)
                         </label>
                         <input
@@ -1309,25 +1439,22 @@ export default function OnboardingCampPage() {
                         />
                       </div>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-indigo-50 text-indigo-900 font-bold">
+                    <div className="surface-brand-soft p-2.5 rounded-lg font-bold">
                       预计总分：
                       {Number((contestForm.demoScore * 0.6 + contestForm.serviceScore * 0.4).toFixed(1))}
                     </div>
-                    <div>
-                      <label className="block font-semibold text-slate-600 mb-1">奖项评定（选填）</label>
-                      <select
-                        value={contestForm.awardTag}
-                        onChange={(e) => setContestForm({ ...contestForm, awardTag: e.target.value })}
-                        className="input-refined w-full px-3 py-2"
-                      >
-                        <option value="">不评奖</option>
-                        {ONBOARDING_AWARD_TAGS.map((a) => (
-                          <option key={a} value={a}>
-                            {a}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <SelectField
+                      label="奖项评定（选填）"
+                      value={contestForm.awardTag}
+                      onChange={(e) => setContestForm({ ...contestForm, awardTag: e.target.value })}
+                    >
+                      <option value="">不评奖</option>
+                      {ONBOARDING_AWARD_TAGS.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </SelectField>
                     <textarea
                       rows={2}
                       value={contestForm.strengths}
@@ -1362,11 +1489,11 @@ export default function OnboardingCampPage() {
       {/* 新建 / 编辑营期 */}
       <ModalPortal open={showCampModal} onClose={() => setShowCampModal(false)} maxWidth="max-w-md">
         <form onSubmit={handleSaveCamp} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">
+          <h2 className="text-base font-extrabold">
             {campEditMode === "create" ? "新建岗前训练营营期" : "编辑营期信息"}
           </h2>
           <div>
-            <label className="block font-semibold text-slate-600 mb-1">营期名称</label>
+            <label className="text-secondary mb-1 block text-sm font-medium">营期名称</label>
             <input
               required
               value={campForm.name}
@@ -1377,7 +1504,7 @@ export default function OnboardingCampPage() {
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">开营日期</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">开营日期</label>
               <input
                 type="date"
                 required
@@ -1387,7 +1514,7 @@ export default function OnboardingCampPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">结营日期</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">结营日期</label>
               <input
                 type="date"
                 required
@@ -1399,21 +1526,20 @@ export default function OnboardingCampPage() {
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">状态</label>
-              <select
+              <SelectField
+                label="状态"
                 value={campForm.status}
                 onChange={(e) => setCampForm({ ...campForm, status: e.target.value })}
-                className="input-refined w-full px-3 py-2"
               >
                 <option value="进行中">进行中</option>
                 <option value="已结营">已结营</option>
-              </select>
+              </SelectField>
               {campForm.status === "已结营" && (
-                <p className="mt-1 text-xs text-amber-800">结营会将已入职、无其他在训营期的岗前新师转入项目试用期。重开营期不会回退人员阶段。</p>
+                <p className="text-(--warm-text) mt-1 text-xs">结营会将已入职、无其他在训营期的岗前新师转入项目试用期。重开营期不会回退人员阶段。</p>
               )}
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">运营负责人</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">运营负责人</label>
               <input
                 value={campForm.opsOwnerName}
                 onChange={(e) => setCampForm({ ...campForm, opsOwnerName: e.target.value })}
@@ -1422,7 +1548,7 @@ export default function OnboardingCampPage() {
             </div>
           </div>
           {campEditMode === "create" && (
-            <p className="text-[11px] text-slate-400 leading-relaxed">
+            <p className="text-muted text-[11px] leading-relaxed">
               将自动载入 FY27 四天课表（播种→破土→含苞→绽放）与三次积分兑换窗口。
             </p>
           )}
@@ -1430,7 +1556,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setShowCampModal(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1448,36 +1574,36 @@ export default function OnboardingCampPage() {
       {/* 拉新师入营 */}
       <ModalPortal open={showEnroll} onClose={() => setShowEnroll(false)} maxWidth="max-w-lg">
         <form onSubmit={handleEnroll} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">批量拉新师入营</h2>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">分配战队</label>
-              <select
-                value={enrollTeam}
-                onChange={(e) => setEnrollTeam(e.target.value)}
-                className="input-refined w-full px-3 py-2"
-              >
-                {TEAM_OPTIONS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p className="self-end text-xs leading-5 text-slate-600">
+          <h2 className="text-base font-extrabold">批量拉新师入营</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <SelectField
+              label="分配战队"
+              value={enrollTeam}
+              onChange={(e) => setEnrollTeam(e.target.value)}
+            >
+              {TEAM_OPTIONS.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </SelectField>
+            <p className="self-end text-xs leading-5 text-secondary">
               提前排营会保留「待入职」。办理入职时，仍在营的新师将进入「岗前培训中」。
             </p>
           </div>
           <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
             {(data?.eligibleTeachers || []).length === 0 ? (
-              <div className="py-6 text-center text-slate-400">
-                暂无可入营新师（待入职 / 岗前培训中 / 项目试用期 / 独立阶段 且未入本营）
-              </div>
+              <EmptyState
+                compact
+                illustration="caught-up"
+                title="暂无可入营新师"
+                description="待入职 / 岗前培训中 / 项目试用期 / 独立阶段 且未入本营"
+              />
             ) : (
               data!.eligibleTeachers.map((t) => (
                 <label
                   key={t.id}
-                  className="flex items-center gap-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 cursor-pointer hover:border-indigo-300"
+                  className="flex items-center gap-2.5 p-2.5 rounded-lg surface-subtle border border-(--border-subtle) cursor-pointer hover:border-(--brand-soft-border)"
                 >
                   <input
                     type="checkbox"
@@ -1488,8 +1614,8 @@ export default function OnboardingCampPage() {
                       )
                     }
                   />
-                  <span className="font-bold text-slate-800">{t.name}</span>
-                  <span className="text-slate-400">
+                  <span className="font-bold">{t.name}</span>
+                  <span className="text-muted">
                     {t.project} · {t.stage}
                     {t.mentorName ? ` · 导师 ${t.mentorName}` : ""}
                   </span>
@@ -1501,7 +1627,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setShowEnroll(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1519,40 +1645,34 @@ export default function OnboardingCampPage() {
       {/* 录入积分 */}
       <ModalPortal open={showPointForm} onClose={() => setShowPointForm(false)} maxWidth="max-w-md">
         <form onSubmit={handleAddPoints} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">录入营期积分</h2>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">营员</label>
-            <select
-              required
-              value={pointForm.teacherId}
-              onChange={(e) => setPointForm({ ...pointForm, teacherId: e.target.value })}
-              className="input-refined w-full px-3 py-2"
+          <h2 className="text-base font-extrabold">录入营期积分</h2>
+          <SelectField
+            label="营员"
+            required
+            value={pointForm.teacherId}
+            onChange={(e) => setPointForm({ ...pointForm, teacherId: e.target.value })}
+          >
+            <option value="">请选择营员</option>
+            {enrollments.map((e) => (
+              <option key={e.teacherId} value={e.teacherId}>
+                {e.teacherName}（{e.teamName}）
+              </option>
+            ))}
+          </SelectField>
+          <div className="grid grid-cols-2 gap-2.5">
+            <SelectField
+              label="积分类别"
+              value={pointForm.category}
+              onChange={(e) => setPointForm({ ...pointForm, category: e.target.value })}
             >
-              <option value="">请选择营员</option>
-              {enrollments.map((e) => (
-                <option key={e.teacherId} value={e.teacherId}>
-                  {e.teacherName}（{e.teamName}）
+              {ONBOARDING_POINT_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
                 </option>
               ))}
-            </select>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
+            </SelectField>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">积分类别</label>
-              <select
-                value={pointForm.category}
-                onChange={(e) => setPointForm({ ...pointForm, category: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              >
-                {ONBOARDING_POINT_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">分值（正整数）</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">分值（正整数）</label>
               <input
                 type="number"
                 min={1}
@@ -1565,7 +1685,7 @@ export default function OnboardingCampPage() {
             </div>
           </div>
           <div>
-            <label className="block font-semibold text-slate-600 mb-1">加分事由</label>
+            <label className="text-secondary mb-1 block text-sm font-medium">加分事由</label>
             <input
               value={pointForm.reason}
               onChange={(e) => setPointForm({ ...pointForm, reason: e.target.value })}
@@ -1577,7 +1697,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setShowPointForm(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1595,26 +1715,23 @@ export default function OnboardingCampPage() {
       {/* 创建听课任务 */}
       <ModalPortal open={showObsForm} onClose={() => setShowObsForm(false)} maxWidth="max-w-md">
         <form onSubmit={handleCreateObs} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">创建周末入班听课任务</h2>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">听课新师</label>
-            <select
-              required
-              value={obsForm.teacherId}
-              onChange={(e) => setObsForm({ ...obsForm, teacherId: e.target.value })}
-              className="input-refined w-full px-3 py-2"
-            >
-              <option value="">请选择营员</option>
-              {enrollments.map((e) => (
-                <option key={e.teacherId} value={e.teacherId}>
-                  {e.teacherName}（{e.teacherProject}）
-                </option>
-              ))}
-            </select>
-          </div>
+          <h2 className="text-base font-extrabold">创建周末入班听课任务</h2>
+          <SelectField
+            label="听课新师"
+            required
+            value={obsForm.teacherId}
+            onChange={(e) => setObsForm({ ...obsForm, teacherId: e.target.value })}
+          >
+            <option value="">请选择营员</option>
+            {enrollments.map((e) => (
+              <option key={e.teacherId} value={e.teacherId}>
+                {e.teacherName}（{e.teacherProject}）
+              </option>
+            ))}
+          </SelectField>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">听课日期</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">听课日期</label>
               <input
                 type="date"
                 required
@@ -1623,22 +1740,19 @@ export default function OnboardingCampPage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">课程类型</label>
-              <select
-                value={obsForm.courseType}
-                onChange={(e) => setObsForm({ ...obsForm, courseType: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              >
-                <option value="常规课">常规课</option>
-                <option value="体验课">体验课</option>
-                <option value="家长会">家长会</option>
-              </select>
-            </div>
+            <SelectField
+              label="课程类型"
+              value={obsForm.courseType}
+              onChange={(e) => setObsForm({ ...obsForm, courseType: e.target.value })}
+            >
+              <option value="常规课">常规课</option>
+              <option value="体验课">体验课</option>
+              <option value="家长会">家长会</option>
+            </SelectField>
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">校区</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">校区</label>
               <input
                 value={obsForm.campus}
                 onChange={(e) => setObsForm({ ...obsForm, campus: e.target.value })}
@@ -1647,7 +1761,7 @@ export default function OnboardingCampPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">被听课教师</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">被听课教师</label>
               <input
                 required
                 value={obsForm.observedTeacher}
@@ -1661,7 +1775,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setShowObsForm(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1683,9 +1797,9 @@ export default function OnboardingCampPage() {
         maxWidth="max-w-md"
       >
         <form onSubmit={handleSubmitReflection} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">提交听课心得</h2>
+          <h2 className="text-base font-extrabold">提交听课心得</h2>
           {reflectionTask && (
-            <p className="text-slate-500">
+            <p className="text-secondary">
               {reflectionTask.observeDate} · 听 {reflectionTask.observedTeacher}（
               {reflectionTask.courseType}）
             </p>
@@ -1702,7 +1816,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setReflectionTask(null)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1724,14 +1838,14 @@ export default function OnboardingCampPage() {
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmObs} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">导师确认听课任务</h2>
+          <h2 className="text-base font-extrabold">导师确认听课任务</h2>
           {confirmTask && (
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 space-y-1">
-              <div className="font-bold text-slate-800">
+            <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) space-y-1">
+              <div className="font-bold">
                 {confirmTask.teacherName} · {confirmTask.observeDate} · 听{" "}
                 {confirmTask.observedTeacher}
               </div>
-              <div className="text-slate-600 leading-relaxed">{confirmTask.reflection}</div>
+              <div className="text-secondary leading-relaxed">{confirmTask.reflection}</div>
             </div>
           )}
           <textarea
@@ -1741,26 +1855,23 @@ export default function OnboardingCampPage() {
             placeholder="导师确认意见（选填）..."
             className="input-refined w-full px-3 py-2"
           />
-          <label className="flex items-center gap-2 cursor-pointer text-slate-700 font-semibold">
-            <input
-              type="checkbox"
-              checked={confirmForm.awardPoints}
-              onChange={(e) => setConfirmForm({ ...confirmForm, awardPoints: e.target.checked })}
-            />
-            <span>确认后奖励 +5 分（课堂表现与游戏）</span>
-          </label>
+          <TactileCheckbox
+            checked={confirmForm.awardPoints}
+            onChange={(checked) => setConfirmForm({ ...confirmForm, awardPoints: checked })}
+            label="确认后奖励 +5 分（课堂表现与游戏）"
+          />
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={() => setConfirmTask(null)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer hover:bg-emerald-700 disabled:opacity-50"
+              className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
             >
               {busy ? "确认中..." : "确认完成"}
             </button>
@@ -1775,37 +1886,34 @@ export default function OnboardingCampPage() {
         maxWidth="max-w-md"
       >
         <form onSubmit={handleRedeem} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold text-slate-900">
+          <h2 className="text-base font-extrabold">
             兑换「{redeemTarget?.name}」
           </h2>
           {redeemTarget && (
-            <p className="text-slate-500">
+            <p className="text-secondary">
               单价 {redeemTarget.unitCost} 分
               {redeemTarget.minEarned > 0 ? ` · 需累计获得 ≥ ${redeemTarget.minEarned} 分` : ""} ·{" "}
               {redeemTarget.note}
             </p>
           )}
           {canManage && (
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">兑换营员</label>
-              <select
-                required
-                value={redeemForm.teacherId}
-                onChange={(e) => setRedeemForm({ ...redeemForm, teacherId: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              >
-                <option value="">请选择营员</option>
-                {enrollments.map((e) => (
-                  <option key={e.teacherId} value={e.teacherId}>
-                    {e.teacherName}（可用 {e.availablePoints} 分 / 累计 {e.totalEarned} 分）
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SelectField
+              label="兑换营员"
+              required
+              value={redeemForm.teacherId}
+              onChange={(e) => setRedeemForm({ ...redeemForm, teacherId: e.target.value })}
+            >
+              <option value="">请选择营员</option>
+              {enrollments.map((e) => (
+                <option key={e.teacherId} value={e.teacherId}>
+                  {e.teacherName}（可用 {e.availablePoints} 分 / 累计 {e.totalEarned} 分）
+                </option>
+              ))}
+            </SelectField>
           )}
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">数量</label>
+              <label className="text-secondary mb-1 block text-sm font-medium">数量</label>
               <input
                 type="number"
                 min={1}
@@ -1820,23 +1928,20 @@ export default function OnboardingCampPage() {
                 onChange={(e) =>
                   setRedeemForm({ ...redeemForm, quantity: Math.max(1, Number(e.target.value) || 1) })
                 }
-                className="input-refined w-full px-3 py-2 font-bold disabled:bg-slate-100"
+                className="input-refined w-full px-3 py-2 font-bold disabled:bg-(--surface-subtle)"
               />
             </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">兑换窗口</label>
-              <select
-                value={redeemForm.windowLabel}
-                onChange={(e) => setRedeemForm({ ...redeemForm, windowLabel: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              >
-                {windows.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SelectField
+              label="兑换窗口"
+              value={redeemForm.windowLabel}
+              onChange={(e) => setRedeemForm({ ...redeemForm, windowLabel: e.target.value })}
+            >
+              {windows.map((w) => (
+                <option key={w} value={w}>
+                  {w}
+                </option>
+              ))}
+            </SelectField>
           </div>
           <input
             value={redeemForm.note}
@@ -1844,7 +1949,7 @@ export default function OnboardingCampPage() {
             placeholder="备注（选填）"
             className="input-refined w-full px-3 py-2"
           />
-          <div className="p-2.5 rounded-lg bg-indigo-50 text-indigo-900 font-bold">
+          <div className="surface-brand-soft p-2.5 rounded-lg font-bold">
             本次消耗：
             {redeemTarget
               ? redeemTarget.unitCost *
@@ -1858,7 +1963,7 @@ export default function OnboardingCampPage() {
             <button
               type="button"
               onClick={() => setRedeemTarget(null)}
-              className="px-4 py-2 rounded-xl border border-slate-200 font-semibold cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消
             </button>
@@ -1882,9 +1987,9 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {isTrainee && myEnrollment && (
-        <div className="text-center text-[11px] text-slate-400">
+        <div className="text-center text-[11px] text-muted">
           想查看个人成长全景？
-          <Link href="/my-growth" className="text-indigo-600 hover:underline font-semibold ml-1">
+          <Link href="/my-growth" className="text-brand hover:underline font-semibold ml-1">
             前往「我的成长」
           </Link>
         </div>

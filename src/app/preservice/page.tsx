@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Edit3,
   Eraser,
+  Hourglass,
   Layers,
   Plus,
   RotateCcw,
@@ -24,6 +25,15 @@ import {
 } from "lucide-react";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import {
+  BentoCard,
+  EmptyState,
+  InfoTip,
+  SegmentedTabs,
+  SelectField,
+  StatusBadge,
+  TactileCheckbox,
+} from "@/components/ui/Primitives";
 import {
   DEFAULT_STANDARD_TEMPLATE_ITEMS,
   PRESERVICE_FOCUS_TAGS,
@@ -703,17 +713,27 @@ export default function PreServicePage() {
   const pendingWait = pendingPool.filter((p) => p.stage === "待入营");
   const pendingRetrain = pendingPool.filter((p) => p.stage === "二培待分班");
 
+  const passedCount = rows.filter((r) => {
+    const rowCohort = cohorts.find((c) => c.id === r.cohortId);
+    return rowCohort?.template?.passMode === "none" || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
+  }).length;
+  const pendingReviews =
+    submissions.filter((s) => !s.reviewedBy).length +
+    leaveRequests.filter((l) => l.status === "待审批").length;
+
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          <h1 className="text-2xl font-extrabold tracking-tight">
             职前训练营工作台
           </h1>
-          <select
+          <SelectField
             value={cohortId}
             onChange={(e) => setCohortId(e.target.value)}
-            className="input-refined px-3 py-1.5 text-xs font-semibold"
+            aria-label="切换培训期次"
+            wrapperClassName="min-w-0"
+            className="!w-auto min-w-56 text-xs font-semibold"
           >
             <option value="全部">全部培训期次</option>
             {cohorts.map((c) => (
@@ -721,12 +741,25 @@ export default function PreServicePage() {
                 {c.name} · {c.template?.name || c.businessLine}（{c.status}）
               </option>
             ))}
-          </select>
+          </SelectField>
           {activeCohort && (
-            <span className="text-xs px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
-              {isNoThresholdMode
-                ? "精简直通版 · 免积分门槛"
-                : `门槛：${activeCohort.pointsThreshold} 分`}
+            <span className="inline-flex items-center gap-1">
+              <StatusBadge
+                tone={isNoThresholdMode ? "success" : "brand"}
+                label={
+                  isNoThresholdMode
+                    ? "精简直通版 · 免积分门槛"
+                    : `门槛：${activeCohort.pointsThreshold} 分`
+                }
+              />
+              <InfoTip
+                label="达标口径说明"
+                content={
+                  isNoThresholdMode
+                    ? "该期次绑定「直通免门槛」方案：无需积分达标，可直接参试抽签。"
+                    : `学员动态考核积分 ≥ ${activeCohort.pointsThreshold} 分即达标；未达标者可由有特批权限的管理者特批参试。`
+                }
+              />
             </span>
           )}
         </div>
@@ -745,66 +778,86 @@ export default function PreServicePage() {
         </div>
       </div>
 
-      {/* 4 Main Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { key: "scoring", label: "动态评分与达标看板", count: rows.length, icon: ShieldCheck },
-          { key: "enrollment", label: "分班与二培待入营池", count: pendingPool.length, icon: Users },
-          {
-            key: "inbox",
-            label: "心得与请假审阅",
-            count:
-              submissions.filter((s) => !s.reviewedBy).length +
-              leaveRequests.filter((l) => l.status === "待审批").length,
-            icon: BookOpen,
-          },
-          { key: "manage", label: "期次与方案模板 CRUD", count: cohorts.length, icon: Layers },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.key;
-          return (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setActiveTab(t.key as MainTab)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold border inline-flex items-center gap-2 cursor-pointer transition-colors ${
-                active
-                  ? "bg-slate-900 text-white border-slate-900"
-                  : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{t.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
-                }`}
-              >
-                {t.count}
-              </span>
-            </button>
-          );
-        })}
+      {/* KPI tiles */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <BentoCard padding="sm">
+          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
+            <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" /> 在营学员
+          </div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{rows.length}</div>
+        </BentoCard>
+        <BentoCard padding="sm" tone="growth">
+          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> 积分达标
+          </div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{passedCount}</div>
+        </BentoCard>
+        <BentoCard padding="sm" tone="warm">
+          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
+            <Hourglass className="w-3.5 h-3.5" aria-hidden="true" /> 待审心得/请假
+          </div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{pendingReviews}</div>
+        </BentoCard>
+        <BentoCard padding="sm" tone="subtle">
+          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" /> 培训期次
+          </div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{cohorts.length}</div>
+        </BentoCard>
       </div>
 
+      {/* 4 Main Tabs */}
+      <SegmentedTabs
+        id="preservice-tabs"
+        ariaLabel="职前训练营模块"
+        value={activeTab}
+        onChange={setActiveTab}
+        options={[
+          {
+            value: "scoring",
+            label: "成绩录入",
+            badge: rows.length,
+            icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "enrollment",
+            label: "学员分班",
+            badge: pendingPool.length,
+            icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "inbox",
+            label: "心得与请假",
+            badge: pendingReviews,
+            icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "manage",
+            label: "班期与模板管理",
+            badge: cohorts.length,
+            icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+          },
+        ]}
+      />
+
       {msg && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+        <div role="status" className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {msg}
         </div>
       )}
       {err && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {err}
         </div>
       )}
       {createdAccounts.length > 0 && (
-        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs space-y-1">
+        <div className="surface-brand-soft p-3.5 rounded-xl border text-xs space-y-1">
           <div className="font-bold">已创建以下账号。可使用企业登录，本地设密请联系账号管理员单独领取激活码。</div>
           <div className="flex flex-wrap gap-2">
             {createdAccounts.map((a) => (
               <span
                 key={a.username}
-                className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 font-mono"
+                className="px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) font-mono"
               >
                 {a.name}：{a.username}
               </span>
@@ -817,18 +870,18 @@ export default function PreServicePage() {
       {activeTab === "scoring" && (
         <div className="card-surface overflow-x-auto">
           {cohortId === "全部" && (
-            <div className="px-4 py-2.5 bg-indigo-50/70 border-b border-indigo-100 text-xs text-indigo-900">
+            <div className="surface-brand-soft px-4 py-2.5 border-b border-(--brand-soft-border) text-xs">
               提示：当前处于「全部期次」汇总视图，按默认标准列展示；选择具体期次（如「精简直通班」）可切换为该期次专属模板维度。
             </div>
           )}
           <table className="w-full text-left text-xs border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-bold">
-                <th className="py-3 px-3 sticky left-0 bg-slate-50 z-10 min-w-[140px]">学员</th>
+              <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
+                <th className="py-3 px-3 sticky left-0 surface-subtle z-10 min-w-[140px]">学员</th>
                 {activeTemplateItems.map((item) => (
                   <th key={item.code} className="py-3 px-2.5 whitespace-nowrap">
                     <div>{item.label}</div>
-                    <div className="text-[10px] font-normal text-slate-400">
+                    <div className="text-[10px] font-normal text-muted">
                       {item.day} · 满分 {item.maxScore}
                     </div>
                   </th>
@@ -840,11 +893,15 @@ export default function PreServicePage() {
                 <th className="py-3 px-3">操作</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-(--border-subtle)">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={activeTemplateItems.length + 5} className="py-10 text-center text-slate-400">
-                    当前期次下暂无在营培训学员，请到「分班与二培待入营池」拉人入班
+                  <td colSpan={activeTemplateItems.length + 5}>
+                    <EmptyState
+                      illustration="garden"
+                      title="当前期次下暂无在营培训学员"
+                      description="请到「学员分班」标签拉人入班"
+                    />
                   </td>
                 </tr>
               ) : (
@@ -853,21 +910,19 @@ export default function PreServicePage() {
                   const direct = rowCohort?.template?.passMode === "none";
                   const passed = direct || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
                   return (
-                    <tr key={r.teacherId} className="hover:bg-slate-50/60 align-top">
-                      <td className="py-3 px-3 sticky left-0 bg-white z-10 border-r border-slate-100">
+                    <tr key={r.teacherId} className="hover:bg-(--surface-hover)/60 align-top">
+                      <td className="py-3 px-3 sticky left-0 bg-(--surface-card) z-10 border-r border-(--border-subtle)">
                         <Link
                           href={`/teachers/${r.teacherId}?tab=preservice`}
-                          className="font-bold text-slate-900 hover:text-indigo-600"
+                          className="font-bold hover:text-brand hover:underline"
                         >
                           {r.name}
                         </Link>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
+                        <div className="text-[11px] text-muted mt-0.5">
                           {r.project} · 第{r.trainingRound}轮
                         </div>
                         {r.stage === "职前淘汰" && (
-                          <span className="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
-                            已淘汰
-                          </span>
+                          <StatusBadge tone="danger" label="已淘汰" className="mt-1" />
                         )}
                       </td>
 
@@ -889,18 +944,18 @@ export default function PreServicePage() {
 
                       <td className="py-3 px-2.5 whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-extrabold ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-full font-extrabold border ${
                             passed
-                              ? "bg-emerald-50 text-emerald-700"
+                              ? "surface-growth-soft"
                               : r.specialExamOverride
-                                ? "bg-indigo-50 text-indigo-700"
-                                : "bg-rose-50 text-rose-700"
+                                ? "surface-brand-soft"
+                                : "surface-danger-soft"
                           }`}
                         >
                           {passed ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                           ) : (
-                            <AlertCircle className="w-3.5 h-3.5" />
+                            <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
                           )}
                           {r.totalPoints}{direct ? "（直通）" : !rowCohort ? "（待核期次）" :
                             !passed && r.specialExamOverride ? "（特批）" : !activeCohort ? " / " + rowCohort.pointsThreshold : ""}
@@ -936,10 +991,10 @@ export default function PreServicePage() {
                                 type="button"
                                 disabled={!canScore}
                                 onClick={() => toggleRowTag(idx, tag)}
-                                className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
+                                className={`px-1.5 py-0.5 rounded text-[10px] border cursor-pointer transition-colors ${
                                   selected
-                                    ? "bg-amber-100 border-amber-300 text-amber-950 font-bold"
-                                    : "bg-white border-slate-200 text-slate-500"
+                                    ? "surface-warm-soft font-bold"
+                                    : "bg-(--surface-card) border-(--border-subtle) text-secondary hover:border-(--warm-border)"
                                 }`}
                               >
                                 {tag}
@@ -988,7 +1043,7 @@ export default function PreServicePage() {
                           <button
                             type="button"
                             onClick={() => handleClearScores(r)}
-                            className="block w-full px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-600 cursor-pointer"
+                            className="btn-secondary block w-full px-2 py-1 text-[11px] font-semibold rounded"
                           >
                             <Eraser className="w-3 h-3 inline mr-1" /> 清空误录
                           </button>
@@ -1004,7 +1059,7 @@ export default function PreServicePage() {
                                 name: r.name,
                               });
                             }}
-                            className="block w-full px-2 py-1 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-semibold cursor-pointer"
+                            className="block w-full px-2 py-1 rounded text-[11px] font-semibold cursor-pointer surface-brand-soft border border-(--brand-soft-border)"
                           >
                             特批参试
                           </button>
@@ -1023,17 +1078,19 @@ export default function PreServicePage() {
       {activeTab === "enrollment" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Left: 待入营 + 二培待分班 */}
-          <div className="card-surface p-5 space-y-4">
+          <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-slate-900 text-sm">
+              <h2 className="font-bold text-sm">
                 待入营 & 二培回流池（{pendingPool.length} 人）
               </h2>
               {canManageCohort && (
                 <div className="flex items-center gap-2">
-                  <select
+                  <SelectField
                     value={enrollCohortId}
                     onChange={(e) => setEnrollCohortId(e.target.value)}
-                    className="input-refined px-2.5 py-1.5 text-xs font-semibold"
+                    aria-label="入营目标期次"
+                    wrapperClassName="min-w-0"
+                    className="!w-auto text-xs font-semibold"
                   >
                     {cohorts
                       .filter((c) => c.status === "进行中")
@@ -1042,7 +1099,7 @@ export default function PreServicePage() {
                           {c.name}
                         </option>
                       ))}
-                  </select>
+                  </SelectField>
                   <button
                     type="button"
                     disabled={selectedPendingIds.length === 0 || !enrollCohortId}
@@ -1057,86 +1114,91 @@ export default function PreServicePage() {
 
             {pendingRetrain.length > 0 && (
               <div className="space-y-2">
-                <div className="text-xs font-bold text-amber-800 flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5" /> 二培待分班池（{pendingRetrain.length} 人，将保留前轮记录进入下一轮）
+                <div className="surface-warm-soft text-xs font-bold flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> 二培待分班池（{pendingRetrain.length} 人，将保留前轮记录进入下一轮）
                 </div>
                 {pendingRetrain.map((p) => (
-                  <label
+                  <TactileCheckbox
                     key={p.id}
-                    className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={selectedPendingIds.includes(p.id)}
-                      onChange={() =>
-                        setSelectedPendingIds((prev) =>
-                          prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
-                        )
-                      }
-                    />
-                    <div className="flex-1">
-                      <div className="font-bold text-slate-900">
-                        {p.name}（{p.project} · 即将第 {p.trainingRound} 轮）
-                      </div>
-                      <div className="text-amber-900 mt-0.5">{p.finalDecisionNote || "二培打磨"}</div>
-                    </div>
-                  </label>
+                    checked={selectedPendingIds.includes(p.id)}
+                    onChange={() =>
+                      setSelectedPendingIds((prev) =>
+                        prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                      )
+                    }
+                    className="surface-warm-soft rounded-xl border border-(--warm-border) p-3"
+                    label={
+                      <span>
+                        <span className="font-bold">
+                          {p.name}（{p.project} · 即将第 {p.trainingRound} 轮）
+                        </span>
+                        <span className="block text-(--warm-text) mt-0.5 font-normal">
+                          {p.finalDecisionNote || "二培打磨"}
+                        </span>
+                      </span>
+                    }
+                  />
                 ))}
               </div>
             )}
 
             <div className="space-y-2">
-              <div className="text-xs font-bold text-slate-600">初试待入营池（{pendingWait.length} 人）</div>
+              <div className="text-xs font-bold text-secondary">初试待入营池（{pendingWait.length} 人）</div>
               {pendingWait.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">暂无待入营候选人</div>
+                <EmptyState
+                  compact
+                  illustration="caught-up"
+                  title="暂无待入营候选人"
+                  description="招聘流程转入待入营阶段后会出现在这里。"
+                />
               ) : (
                 pendingWait.map((p) => (
-                  <label
+                  <TactileCheckbox
                     key={p.id}
-                    className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-1"
-                      checked={selectedPendingIds.includes(p.id)}
-                      onChange={() =>
-                        setSelectedPendingIds((prev) =>
-                          prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
-                        )
-                      }
-                    />
-                    <div>
-                      <div className="font-bold text-slate-900">
-                        {p.name} · {p.project} · {p.schoolTag}
-                      </div>
-                      <div className="text-slate-500 mt-0.5">
-                        {p.university} · 意向：{p.targetCampus || "-"}
-                      </div>
-                    </div>
-                  </label>
+                    checked={selectedPendingIds.includes(p.id)}
+                    onChange={() =>
+                      setSelectedPendingIds((prev) =>
+                        prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                      )
+                    }
+                    className="surface-subtle rounded-xl border border-(--border-subtle) p-3"
+                    label={
+                      <span>
+                        <span className="font-bold">
+                          {p.name} · {p.project} · {p.schoolTag}
+                        </span>
+                        <span className="text-secondary mt-0.5 block font-normal">
+                          {p.university} · 意向：{p.targetCampus || "-"}
+                        </span>
+                      </span>
+                    }
+                  />
                 ))
               )}
             </div>
-          </div>
+          </BentoCard>
 
           {/* Right: 当前在营异动与撤回/恢复 */}
-          <div className="card-surface p-5 space-y-3">
-            <h2 className="font-bold text-slate-900 text-sm">
+          <BentoCard className="space-y-3">
+            <h2 className="font-bold text-sm">
               在营学员调度、误拉撤回与淘汰恢复（{rows.length} 人）
             </h2>
             {rows.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">当前期次暂无学员</div>
+              <EmptyState
+                illustration="garden"
+                title="当前期次暂无学员"
+                description="从左侧待入营池选择学员批量入营后，将在这里调度。"
+              />
             ) : (
               <div className="space-y-2.5">
                 {rows.map((r) => (
                   <div
                     key={r.teacherId}
-                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl border border-(--border-subtle) surface-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <strong className="text-slate-900">{r.name}</strong>
-                      <span className="text-slate-500 ml-2">
+                      <strong>{r.name}</strong>
+                      <span className="text-secondary ml-2">
                         {r.project} · 第{r.trainingRound}轮 · {r.stage} · {r.totalPoints}分
                       </span>
                     </div>
@@ -1146,7 +1208,7 @@ export default function PreServicePage() {
                           <button
                             type="button"
                             onClick={() => handleRestoreDropout(r)}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold cursor-pointer"
+                            className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
                           >
                             <RotateCcw className="w-3 h-3 inline mr-1" /> 恢复误标
                           </button>
@@ -1158,7 +1220,7 @@ export default function PreServicePage() {
                             <button
                               type="button"
                               onClick={() => handleRevertEnroll(r)}
-                              className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                              className="btn-secondary px-2 py-1 rounded-lg font-semibold"
                             >
                               撤回入营
                             </button>
@@ -1175,7 +1237,7 @@ export default function PreServicePage() {
                                   name: r.name,
                                 });
                               }}
-                              className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-800 font-semibold cursor-pointer"
+                              className="surface-brand-soft border border-(--brand-soft-border) px-2 py-1 rounded-lg font-semibold cursor-pointer"
                             >
                               <ArrowRightLeft className="w-3 h-3 inline mr-1" /> 调期
                             </button>
@@ -1192,7 +1254,7 @@ export default function PreServicePage() {
                                     name: r.name,
                                   });
                                 }}
-                                className="px-2 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 font-semibold cursor-pointer"
+                                className="surface-warm-soft border border-(--warm-border) px-2 py-1 rounded-lg font-semibold cursor-pointer"
                               >
                                 <UserX className="w-3 h-3 inline mr-1" /> 爽约
                               </button>
@@ -1206,7 +1268,7 @@ export default function PreServicePage() {
                                     name: r.name,
                                   });
                                 }}
-                                className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold cursor-pointer"
+                                className="surface-danger-soft border border-(--danger-border) px-2 py-1 rounded-lg font-semibold cursor-pointer"
                               >
                                 <Ban className="w-3 h-3 inline mr-1" /> 退营淘汰
                               </button>
@@ -1219,44 +1281,50 @@ export default function PreServicePage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
         </div>
       )}
 
       {/* TAB 3: 心得与请假在线审阅 */}
       {activeTab === "inbox" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="card-surface p-5 space-y-3">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-indigo-600" />
+          <BentoCard className="space-y-3">
+            <h2 className="font-bold text-sm flex items-center gap-1.5">
+              <BookOpen className="w-4 h-4 text-brand" aria-hidden="true" />
               学员培训心得提交列表（{submissions.length} 份）
             </h2>
             {submissions.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">暂无培训心得记录</div>
+              <EmptyState
+                illustration="caught-up"
+                title="暂无培训心得记录"
+                description="学员在职前训练营提交心得后，将在这里等待审阅。"
+              />
             ) : (
               <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
                 {submissions.map((s) => (
-                  <div key={s.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                  <BentoCard key={s.id} tone="subtle" padding="sm" className="text-xs space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <strong className="text-slate-900">{s.teacher.name}</strong>
-                        <span className="text-slate-500 ml-2">
+                        <strong>{s.teacher.name}</strong>
+                        <span className="text-secondary ml-2">
                           {s.teacher.project} · {s.dayLabel} · {s.courseTitle}
                         </span>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-bold ${
-                          s.reviewedBy
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-amber-50 text-amber-800"
-                        }`}
-                      >
-                        {s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
-                      </span>
+                      <StatusBadge
+                        tone={s.reviewedBy ? "success" : "warm"}
+                        label={s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
+                        icon={
+                          s.reviewedBy ? (
+                            <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                          ) : (
+                            <Hourglass className="w-3 h-3" aria-hidden="true" />
+                          )
+                        }
+                      />
                     </div>
-                    <p className="text-slate-700 leading-relaxed">{s.content}</p>
+                    <p className="leading-relaxed">{s.content}</p>
                     {s.reviewerComment && (
-                      <div className="p-2 rounded bg-indigo-50 text-indigo-900">
+                      <div className="surface-brand-soft p-2 rounded">
                         现有批注：{s.reviewerComment}
                       </div>
                     )}
@@ -1273,50 +1341,62 @@ export default function PreServicePage() {
                         <button
                           type="button"
                           onClick={() => handleReviewSubmission(s.id)}
-                          className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold cursor-pointer whitespace-nowrap"
+                          className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold cursor-pointer whitespace-nowrap"
                         >
                           保存批注
                         </button>
                       </div>
                     )}
-                  </div>
+                  </BentoCard>
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
 
-          <div className="card-surface p-5 space-y-3">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-              <Calendar className="w-4 h-4 text-amber-600" />
+          <BentoCard className="space-y-3">
+            <h2 className="font-bold text-sm flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-(--warm-color)" aria-hidden="true" />
               职前在线请假审批（{leaveRequests.length} 条）
             </h2>
             {leaveRequests.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">暂无请假申请</div>
+              <EmptyState
+                illustration="caught-up"
+                title="暂无请假申请"
+                description="学员提交请假申请后，将在这里等待审批。"
+              />
             ) : (
               <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
                 {leaveRequests.map((lv) => (
-                  <div key={lv.id} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
+                  <BentoCard key={lv.id} tone="subtle" padding="sm" className="text-xs space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <strong className="text-slate-900">{lv.teacher.name}</strong>
-                        <span className="text-slate-500 ml-2">
+                        <strong>{lv.teacher.name}</strong>
+                        <span className="text-secondary ml-2">
                           {lv.teacher.project} · 请假日期：{lv.leaveDate}
                         </span>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-bold ${
+                      <StatusBadge
+                        tone={
                           lv.status === "已批准"
-                            ? "bg-emerald-50 text-emerald-700"
+                            ? "success"
                             : lv.status === "已驳回"
-                              ? "bg-rose-50 text-rose-700"
-                              : "bg-amber-50 text-amber-800"
-                        }`}
-                      >
-                        {lv.status}
-                      </span>
+                              ? "danger"
+                              : "warm"
+                        }
+                        label={lv.status}
+                        icon={
+                          lv.status === "已批准" ? (
+                            <UserCheck className="w-3 h-3" aria-hidden="true" />
+                          ) : lv.status === "已驳回" ? (
+                            <UserX className="w-3 h-3" aria-hidden="true" />
+                          ) : (
+                            <Hourglass className="w-3 h-3" aria-hidden="true" />
+                          )
+                        }
+                      />
                     </div>
-                    <div className="text-slate-700">事由：{lv.reason}</div>
-                    {lv.proofNote && <div className="text-slate-500">说明：{lv.proofNote}</div>}
+                    <div className="leading-relaxed">事由：{lv.reason}</div>
+                    {lv.proofNote && <div className="text-secondary">说明：{lv.proofNote}</div>}
                     {(canScore || canException) && (
                       <div className="flex flex-wrap gap-2">
                         <input
@@ -1330,24 +1410,24 @@ export default function PreServicePage() {
                         <button
                           type="button"
                           onClick={() => handleReviewLeave(lv.id, "已批准")}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                          className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         >
                           <UserCheck className="w-3 h-3 inline mr-1" /> 批准
                         </button>
                         <button
                           type="button"
                           onClick={() => handleReviewLeave(lv.id, "已驳回")}
-                          className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold cursor-pointer"
+                          className="surface-danger-soft border border-(--danger-border) px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         >
                           驳回
                         </button>
                       </div>
                     )}
-                  </div>
+                  </BentoCard>
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
         </div>
       )}
 
@@ -1355,9 +1435,9 @@ export default function PreServicePage() {
       {activeTab === "manage" && (
         <div className="space-y-6">
           {/* Cohort CRUD */}
-          <div className="card-surface p-5 space-y-4">
+          <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-slate-900 text-sm">培训期次管理（CRUD）</h2>
+              <h2 className="font-bold text-sm">培训期次管理（CRUD）</h2>
               {canManageCohort && (
                 <button
                   type="button"
@@ -1373,29 +1453,24 @@ export default function PreServicePage() {
                 const count = c._count?.teachers ?? 0;
                 const enrCount = c._count?.enrollments ?? 0;
                 return (
-                  <div key={c.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <BentoCard key={c.id} tone="subtle" padding="sm" className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-extrabold text-slate-900 text-sm">{c.name}</div>
-                        <div className="text-slate-500 mt-0.5">
+                        <div className="font-extrabold text-sm">{c.name}</div>
+                        <div className="text-secondary mt-0.5">
                           {c.startDate} ~ {c.endDate} · {c.mode === "single" ? "单项目直通" : "多项目合营"}
                         </div>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-bold ${
-                          c.status === "进行中"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {c.status}
-                      </span>
+                      <StatusBadge
+                        tone={c.status === "进行中" ? "success" : "neutral"}
+                        label={c.status}
+                      />
                     </div>
-                    <div className="text-slate-600">
+                    <div className="text-secondary">
                       方案：{c.template?.name || "默认标准版"} · 门槛：
                       {c.template?.passMode === "none" ? "免门槛" : `${c.pointsThreshold}分`}
                     </div>
-                    <div className="text-slate-500">
+                    <div className="text-muted">
                       项目：{c.projects.join(" / ") || c.businessLine} · 运营：{c.opsOwnerName || "-"} · 在籍 {count} 人
                     </div>
                     <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1403,7 +1478,7 @@ export default function PreServicePage() {
                         <button
                           type="button"
                           onClick={() => openEditCohort(c)}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 font-semibold cursor-pointer"
+                          className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
                         >
                           <Edit3 className="w-3 h-3 inline mr-1" /> 编辑
                         </button>
@@ -1412,7 +1487,7 @@ export default function PreServicePage() {
                         <button
                           type="button"
                           onClick={() => handleToggleCohortStatus(c)}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-amber-300 font-semibold cursor-pointer"
+                          className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
                         >
                           <Archive className="w-3 h-3 inline mr-1" />
                           {c.status === "进行中" ? "结营归档" : "重开期次"}
@@ -1422,24 +1497,24 @@ export default function PreServicePage() {
                         <button
                           type="button"
                           onClick={() => handleDeleteCohort(c)}
-                          className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold cursor-pointer"
+                          className="surface-danger-soft border border-(--danger-border) px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3 inline mr-1" /> 删除空期次
                         </button>
                       )}
                     </div>
-                  </div>
+                  </BentoCard>
                 );
               })}
             </div>
-          </div>
+          </BentoCard>
 
           {/* Template CRUD */}
-          <div className="card-surface p-5 space-y-4">
+          <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="font-bold text-slate-900 text-sm">职前培训方案模板（CRUD）</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+                <h2 className="font-bold text-sm">职前培训方案模板（CRUD）</h2>
+                <p className="text-[11px] text-secondary mt-0.5">
                   支持「标准开营版」与「单项目直通免开营版」自由新建、编辑打分项，新建期次时按需绑定。
                 </p>
               </div>
@@ -1455,31 +1530,33 @@ export default function PreServicePage() {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               {templates.map((t) => (
-                <div key={t.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <BentoCard key={t.id} tone="subtle" padding="sm" className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="font-extrabold text-slate-900 text-sm">{t.name}</div>
-                      <div className="text-slate-500 mt-0.5">{t.description || "无描述"}</div>
+                      <div className="font-extrabold text-sm">{t.name}</div>
+                      <div className="text-secondary mt-0.5">{t.description || "无描述"}</div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 font-bold whitespace-nowrap">
-                      {t.passMode === "none" ? "直通免卡" : `门槛 ${t.pointsThreshold}分`}
-                    </span>
+                    <StatusBadge
+                      tone={t.passMode === "none" ? "success" : "brand"}
+                      label={t.passMode === "none" ? "直通免卡" : `门槛 ${t.pointsThreshold}分`}
+                      className="whitespace-nowrap"
+                    />
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {t.items.map((it) => (
-                      <span key={it.code} className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                      <span key={it.code} className="px-2 py-0.5 rounded bg-(--surface-card) border border-(--border-subtle) text-secondary">
                         {it.day}·{it.label}({it.maxScore})
                       </span>
                     ))}
                   </div>
-                  <div className="flex items-center justify-between pt-1 text-slate-500">
+                  <div className="flex items-center justify-between pt-1 text-muted">
                     <span>已被 {t._count?.cohorts ?? 0} 个期次使用</span>
                     {canManageTemplates && (
                       <div className="flex gap-1.5">
                         <button
                           type="button"
                           onClick={() => openEditTemplate(t)}
-                          className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold cursor-pointer"
+                          className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
                         >
                           编辑
                         </button>
@@ -1487,7 +1564,7 @@ export default function PreServicePage() {
                           <button
                             type="button"
                             onClick={() => handleDeleteTemplate(t)}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold cursor-pointer"
+                            className="surface-danger-soft border border-(--danger-border) px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                           >
                             删除
                           </button>
@@ -1495,10 +1572,10 @@ export default function PreServicePage() {
                       </div>
                     )}
                   </div>
-                </div>
+                </BentoCard>
               ))}
             </div>
-          </div>
+          </BentoCard>
         </div>
       )}
 
@@ -1506,33 +1583,30 @@ export default function PreServicePage() {
       <ModalPortal open={Boolean(actionModal)} onClose={() => setActionModal(null)}>
         {actionModal && (
           <form onSubmit={handleSubmitRowAction} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">
+            <h2 className="text-lg font-extrabold">
               {actionModal.type === "transfer_cohort" && `请假调期：${actionModal.name}`}
               {actionModal.type === "drop_out" && `中途退营 / 劝退：${actionModal.name}`}
               {actionModal.type === "mark_noshow" && `标记爽约未到：${actionModal.name}`}
               {actionModal.type === "override_exam_entry" && `低分特批参试：${actionModal.name}`}
             </h2>
             {actionModal.type === "transfer_cohort" && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">调入目标期次 *</label>
-                <select
-                  required
-                  value={transferTargetCohortId}
-                  onChange={(e) => setTransferTargetCohortId(e.target.value)}
-                  className="input-refined w-full px-3 py-2 text-sm"
-                >
-                  {cohorts
-                    .filter((c) => c.status === "进行中")
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
-              </div>
+              <SelectField
+                label="调入目标期次 *"
+                required
+                value={transferTargetCohortId}
+                onChange={(e) => setTransferTargetCohortId(e.target.value)}
+              >
+                {cohorts
+                  .filter((c) => c.status === "进行中")
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </SelectField>
             )}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">操作理由 *</label>
+              <label className="text-secondary mb-1 block text-xs font-semibold">操作理由 *</label>
               <textarea
                 rows={3}
                 required
@@ -1546,7 +1620,7 @@ export default function PreServicePage() {
               <button
                 type="button"
                 onClick={() => setActionModal(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="btn-secondary px-4 py-2 rounded-xl text-sm"
               >
                 取消
               </button>
@@ -1564,12 +1638,12 @@ export default function PreServicePage() {
       {/* Cohort Create / Edit Modal */}
       <ModalPortal open={cohortModalOpen} onClose={() => setCohortModalOpen(false)}>
         <form onSubmit={handleSaveCohort} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">
+          <h2 className="text-lg font-extrabold">
             {editingCohortId ? "编辑培训期次" : "新建培训期次"}
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">期次名称 *</label>
+              <label className="text-secondary mb-1 block font-semibold">期次名称 *</label>
               <input
                 required
                 value={cohortForm.name}
@@ -1578,42 +1652,36 @@ export default function PreServicePage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
+            <SelectField
+              label="培养方案模板 *"
+              value={cohortForm.templateId}
+              onChange={(e) => {
+                const tpl = templates.find((x) => x.id === e.target.value);
+                setCohortForm({
+                  ...cohortForm,
+                  templateId: e.target.value,
+                  pointsThreshold: tpl ? tpl.pointsThreshold : cohortForm.pointsThreshold,
+                });
+              }}
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </SelectField>
+            <SelectField
+              label="开班模式"
+              value={cohortForm.mode}
+              onChange={(e) =>
+                setCohortForm({ ...cohortForm, mode: e.target.value as "multi" | "single" })
+              }
+            >
+              <option value="multi">多项目合营（通识+分科）</option>
+              <option value="single">单项目直通 / 专班</option>
+            </SelectField>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">培养方案模板 *</label>
-              <select
-                value={cohortForm.templateId}
-                onChange={(e) => {
-                  const tpl = templates.find((x) => x.id === e.target.value);
-                  setCohortForm({
-                    ...cohortForm,
-                    templateId: e.target.value,
-                    pointsThreshold: tpl ? tpl.pointsThreshold : cohortForm.pointsThreshold,
-                  });
-                }}
-                className="input-refined w-full px-3 py-2"
-              >
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">开班模式</label>
-              <select
-                value={cohortForm.mode}
-                onChange={(e) =>
-                  setCohortForm({ ...cohortForm, mode: e.target.value as "multi" | "single" })
-                }
-                className="input-refined w-full px-3 py-2"
-              >
-                <option value="multi">多项目合营（通识+分科）</option>
-                <option value="single">单项目直通 / 专班</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">本期门槛积分（免卡填 0）</label>
+              <label className="text-secondary mb-1 block font-semibold">本期门槛积分（免卡填 0）</label>
               <input
                 type="number"
                 min={0}
@@ -1626,7 +1694,7 @@ export default function PreServicePage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">开始日期</label>
+              <label className="text-secondary mb-1 block font-semibold">开始日期</label>
               <input
                 type="date"
                 value={cohortForm.startDate}
@@ -1635,7 +1703,7 @@ export default function PreServicePage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">结营日期</label>
+              <label className="text-secondary mb-1 block font-semibold">结营日期</label>
               <input
                 type="date"
                 value={cohortForm.endDate}
@@ -1644,7 +1712,7 @@ export default function PreServicePage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">师训运营负责人</label>
+              <label className="text-secondary mb-1 block font-semibold">师训运营负责人</label>
               <input
                 value={cohortForm.opsOwnerName}
                 onChange={(e) => setCohortForm({ ...cohortForm, opsOwnerName: e.target.value })}
@@ -1652,7 +1720,7 @@ export default function PreServicePage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">主责培训师（逗号分隔）</label>
+              <label className="text-secondary mb-1 block font-semibold">主责培训师（逗号分隔）</label>
               <input
                 value={cohortForm.leadTrainersText}
                 onChange={(e) => setCohortForm({ ...cohortForm, leadTrainersText: e.target.value })}
@@ -1661,26 +1729,25 @@ export default function PreServicePage() {
             </div>
           </div>
           <div className="text-xs space-y-1.5">
-            <label className="block font-semibold text-slate-600">覆盖项目</label>
+            <label className="text-secondary block font-semibold">覆盖项目</label>
             <div className="flex flex-wrap gap-2">
               {projects.map((p) => {
                 const checked = cohortForm.projects.includes(p);
                 return (
-                  <label key={p} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() =>
-                        setCohortForm({
-                          ...cohortForm,
-                          projects: checked
-                            ? cohortForm.projects.filter((x) => x !== p)
-                            : [...cohortForm.projects, p],
-                        })
-                      }
-                    />
-                    <span>{p}</span>
-                  </label>
+                  <TactileCheckbox
+                    key={p}
+                    checked={checked}
+                    onChange={() =>
+                      setCohortForm({
+                        ...cohortForm,
+                        projects: checked
+                          ? cohortForm.projects.filter((x) => x !== p)
+                          : [...cohortForm.projects, p],
+                      })
+                    }
+                    label={p}
+                    className="surface-subtle rounded-lg border border-(--border-subtle) px-2.5 py-1"
+                  />
                 );
               })}
             </div>
@@ -1689,7 +1756,7 @@ export default function PreServicePage() {
             <button
               type="button"
               onClick={() => setCohortModalOpen(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl text-xs"
             >
               取消
             </button>
@@ -1703,12 +1770,12 @@ export default function PreServicePage() {
       {/* Template Create / Edit Modal */}
       <ModalPortal open={tplModalOpen} onClose={() => setTplModalOpen(false)}>
         <form onSubmit={handleSaveTemplate} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">
+          <h2 className="text-lg font-extrabold">
             {editingTplId ? "编辑职前方案模板" : "新建职前方案模板"}
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">模板名称 *</label>
+              <label className="text-secondary mb-1 block font-semibold">模板名称 *</label>
               <input
                 required
                 value={tplForm.name}
@@ -1717,21 +1784,18 @@ export default function PreServicePage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
+            <SelectField
+              label="达标校验方式"
+              value={tplForm.passMode}
+              onChange={(e) =>
+                setTplForm({ ...tplForm, passMode: e.target.value as "points" | "none" })
+              }
+            >
+              <option value="points">积分达标制（须满门槛分抽签）</option>
+              <option value="none">直通免门槛（直接参试抽签）</option>
+            </SelectField>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">达标校验方式</label>
-              <select
-                value={tplForm.passMode}
-                onChange={(e) =>
-                  setTplForm({ ...tplForm, passMode: e.target.value as "points" | "none" })
-                }
-                className="input-refined w-full px-3 py-2"
-              >
-                <option value="points">积分达标制（须满门槛分抽签）</option>
-                <option value="none">直通免门槛（直接参试抽签）</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">积分门槛（分）</label>
+              <label className="text-secondary mb-1 block font-semibold">积分门槛（分）</label>
               <input
                 type="number"
                 min={0}
@@ -1741,20 +1805,19 @@ export default function PreServicePage() {
                 onChange={(e) =>
                   setTplForm({ ...tplForm, pointsThreshold: Number(e.target.value) })
                 }
-                className="input-refined w-full px-3 py-2 disabled:bg-slate-100"
+                className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
               />
             </div>
-            <label className="flex items-center gap-2 pt-5 cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="pt-3">
+              <TactileCheckbox
                 checked={tplForm.hasOpening}
-                onChange={(e) => setTplForm({ ...tplForm, hasOpening: e.target.checked })}
+                onChange={(checked) => setTplForm({ ...tplForm, hasOpening: checked })}
+                label="包含统一开营培训仪式"
               />
-              <span>包含统一开营培训仪式</span>
-            </label>
+            </div>
           </div>
           <div className="text-xs">
-            <label className="block font-semibold text-slate-600 mb-1">方案说明</label>
+            <label className="text-secondary mb-1 block font-semibold">方案说明</label>
             <input
               value={tplForm.description}
               onChange={(e) => setTplForm({ ...tplForm, description: e.target.value })}
@@ -1764,7 +1827,7 @@ export default function PreServicePage() {
 
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-700">考核评分项列表</span>
+              <span className="font-bold text-secondary">考核评分项列表</span>
               <button
                 type="button"
                 onClick={() =>
@@ -1783,7 +1846,7 @@ export default function PreServicePage() {
                     ],
                   })
                 }
-                className="text-indigo-600 font-semibold hover:underline cursor-pointer"
+                className="text-brand font-semibold hover:underline cursor-pointer"
               >
                 + 新增维度
               </button>
@@ -1856,7 +1919,7 @@ export default function PreServicePage() {
                         items: tplForm.items.filter((_, idx) => idx !== i),
                       })
                     }
-                    className="col-span-2 text-rose-600 hover:underline disabled:opacity-30 cursor-pointer"
+                    className="col-span-2 text-(--danger-text) hover:underline disabled:opacity-30 cursor-pointer"
                   >
                     移除
                   </button>
@@ -1869,7 +1932,7 @@ export default function PreServicePage() {
             <button
               type="button"
               onClick={() => setTplModalOpen(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-xs cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl text-xs"
             >
               取消
             </button>
