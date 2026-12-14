@@ -5,22 +5,37 @@ import Link from "next/link";
 import { CheckCircle2, Lock, RotateCcw, Shield } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
-import { PageWrapper } from "@/components/ui/MotionPrimitives";
+import { BentoCard, StatusBadge } from "@/components/ui/Primitives";
+import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
 import { PermissionKey, PermissionMeta, isPermissionLocked } from "@/lib/rbac";
+
+type RolePermissions = Partial<Record<RoleKey, PermissionKey[]>>;
+
+const permissionText: Partial<Record<PermissionKey, [string, string]>> = {
+  manage_rbac: ["角色可见与操作权限", "设置各岗位能查看的资料和能使用的功能。"],
+  manage_config: ["业务规则与提醒配置", "设置转正评分、再次培训次数、校区、业务项目选项、抽签分组和群提醒。"],
+  manage_users: ["员工与新师账号", "开通或停用账号，分配岗位角色、负责项目和重置密码。"],
+  view_audit_logs: ["隐私资料查看与操作记录", "查询测评资料的访问、下载和报表导出情况。"],
+  manage_preservice_templates: ["管理职前培养方案", "新增、修改或停用职前考核方案模板。"],
+  approve_preservice_exception: ["职前特批、退营与删班", "审批特殊情况，办理退营、恢复未通过的档案、删除空班或结营归档。"],
+  decide_final_exam: ["培训师确认终试结果", "结合培训和终试表现，决定通过、再次培训或不通过。"],
+  approve_admission_director: ["总监录用审批", "培训师确认通过后，由学部总监审核录用结果。"],
+  submit_admission_hr: ["人力核验入职资料", "核对资料后提交校长终审，也可以退回补充资料。"],
+  approve_admission_principal: ["校长录用终审", "入职前决定通过、再次培训或不通过。"],
+};
 
 export default function SettingsRbacPage() {
   const { user, can, hasRole, refresh } = useAuth();
   const [permissionsCatalog, setPermissionsCatalog] = useState<PermissionMeta[]>([]);
-  const [rolePermissions, setRolePermissions] = useState<
-    Partial<Record<RoleKey, PermissionKey[]>>
-  >({});
+  const [rolePermissions, setRolePermissions] = useState<RolePermissions>({});
+  const [savedPermissions, setSavedPermissions] = useState<RolePermissions>({});
+  const [showReset, setShowReset] = useState(false);
   const [loadingRbac, setLoadingRbac] = useState(true);
   const [savingRbac, setSavingRbac] = useState(false);
   const [rbacMsg, setRbacMsg] = useState("");
   const [rbacErr, setRbacErr] = useState("");
 
-  // 系统管理员治理概览统计
   const [userCount, setUserCount] = useState<number>(0);
   const [projectCount, setProjectCount] = useState<number>(PROJECTS.length);
   const [auditCount, setAuditCount] = useState<number>(0);
@@ -33,9 +48,12 @@ export default function SettingsRbacPage() {
     fetch("/api/rbac")
       .then((r) => r.json())
       .then((d) => {
-        if (d.permissionsCatalog) setPermissionsCatalog(d.permissionsCatalog);
-        if (d.rolePermissions) setRolePermissions(d.rolePermissions);
+        if (!d.permissionsCatalog || !d.rolePermissions) throw new Error();
+        setPermissionsCatalog(d.permissionsCatalog);
+        setRolePermissions(d.rolePermissions);
+        setSavedPermissions(d.rolePermissions);
       })
+      .catch(() => setRbacErr("暂时无法加载权限，请刷新页面重试。"))
       .finally(() => setLoadingRbac(false));
   }, [canManageRbac]);
 
@@ -68,13 +86,15 @@ export default function SettingsRbacPage() {
 
   if (user && !canManageRbac) {
     return (
-      <SettingsNoAccess title="当前角色无权访问角色与权限管理（请联系系统管理员处理或授权）" />
+      <SettingsNoAccess />
     );
   }
 
   const handleTogglePerm = (role: RoleKey, perm: PermissionKey) => {
     if (!canManageRbac) return;
     if (isPermissionLocked(role, perm) !== null) return;
+    setRbacMsg("");
+    setRbacErr("");
     setRolePermissions((prev) => {
       const current = prev[role] || [];
       const exists = current.includes(perm);
@@ -83,177 +103,145 @@ export default function SettingsRbacPage() {
     });
   };
 
-  const handleSaveRbac = async () => {
+  const savePermissions = async (reset: boolean) => {
+    if (savingRbac || !canManageRbac) return;
     setSavingRbac(true);
+    setShowReset(false);
     setRbacMsg("");
     setRbacErr("");
-    const res = await fetch("/api/rbac", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rolePermissions }),
-    });
-    const data = await res.json();
-    setSavingRbac(false);
-    if (!res.ok) {
-      setRbacErr(data.error || "保存权限矩阵失败");
-      return;
+    try {
+      const res = await fetch("/api/rbac", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reset ? { reset: true } : { rolePermissions }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.rolePermissions) {
+        setRbacErr(reset ? "恢复默认权限失败，请重试。" : "保存权限失败，请重试。");
+        return;
+      }
+      setRolePermissions(data.rolePermissions);
+      setSavedPermissions(data.rolePermissions);
+      setRbacMsg(reset ? "已恢复所有角色的默认权限。" : "已保存权限，新的设置已生效。");
+      await refresh();
+      loadGovernanceSummary();
+    } catch {
+      setRbacErr("暂时无法确认最新权限，请刷新页面核对。");
+    } finally {
+      setSavingRbac(false);
     }
-    if (data.rolePermissions) setRolePermissions(data.rolePermissions);
-    setRbacMsg("角色与权限矩阵已保存，全站菜单与接口权限即时生效");
-    await refresh();
-    loadGovernanceSummary();
-  };
-
-  const handleResetRbac = async () => {
-    setSavingRbac(true);
-    setRbacMsg("");
-    setRbacErr("");
-    const res = await fetch("/api/rbac", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reset: true }),
-    });
-    const data = await res.json();
-    setSavingRbac(false);
-    if (!res.ok) {
-      setRbacErr(data.error || "恢复默认权限失败");
-      return;
-    }
-    if (data.rolePermissions) setRolePermissions(data.rolePermissions);
-    setRbacMsg("已恢复为系统默认权限矩阵");
-    await refresh();
-    loadGovernanceSummary();
   };
 
   const roleList = Object.values(ROLES);
+  const pendingCount = roleList.reduce((count, { key }) => count + permissionsCatalog.filter(perm =>
+    Boolean(rolePermissions[key]?.includes(perm.key)) !== Boolean(savedPermissions[key]?.includes(perm.key))
+  ).length, 0);
+  const permissions = permissionsCatalog.map(perm => {
+    const copy = permissionText[perm.key];
+    return copy ? { ...perm, label: copy[0], description: copy[1] } : perm;
+  });
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="space-y-6 text-(--page-text)">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            角色与权限管理
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+            角色可见与操作权限
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            集中配置 {roleList.length} 类角色的功能菜单、敏感数据可见范围与操作权限；带锁标识受隐私或防锁定红线保护。
+          <p className="text-sm text-secondary mt-1">
+            勾选各岗位可以查看的资料和使用的功能，保存后生效。
           </p>
         </div>
         {user && (
-          <span className="text-xs px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold border border-slate-200">
+          <span className="text-xs px-3 py-1 rounded-full surface-subtle text-secondary font-semibold border border-(--border-subtle)">
             当前身份：{user.name}（{ROLES[user.role]?.label || user.role}）
           </span>
         )}
       </div>
 
-      {/* 系统管理员治理概览 KPI */}
       {hasRole("sys_admin") && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Link
-            href="/settings/users"
-            className="card-surface p-4 hover:border-indigo-300 transition-colors"
-          >
-            <div className="text-xs font-semibold text-slate-500">员工账号总数</div>
-            <div className="text-2xl font-extrabold text-slate-900 mt-1">
-              {userCount} 个
-            </div>
-          </Link>
-          <div className="card-surface p-4">
-            <div className="text-xs font-semibold text-slate-500">系统角色数</div>
-            <div className="text-2xl font-extrabold text-indigo-700 mt-1">
-              {roleList.length} 类
-            </div>
-          </div>
-          <Link
-            href="/settings/rules"
-            className="card-surface p-4 hover:border-teal-300 transition-colors"
-          >
-            <div className="text-xs font-semibold text-slate-500">业务项目字典</div>
-            <div className="text-2xl font-extrabold text-teal-700 mt-1">
-              {projectCount} 项
-            </div>
-          </Link>
-          <Link
-            href="/settings/rules"
-            className="card-surface p-4 hover:border-amber-300 transition-colors"
-          >
-            <div className="text-xs font-semibold text-slate-500">近期配置变更</div>
-            <div className="text-2xl font-extrabold text-amber-600 mt-1">
-              {auditCount} 条
-            </div>
-          </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/settings/users"><StatusBadge label={`员工账号 ${userCount} 个`} /></Link>
+          <StatusBadge tone="neutral" label={`岗位角色 ${roleList.length} 类`} />
+          <Link href="/settings/rules"><StatusBadge label={`业务项目 ${projectCount} 项`} /></Link>
+          <Link href="/settings/rules"><StatusBadge tone="neutral" label={`近期修改 ${auditCount} 条`} /></Link>
         </div>
       )}
 
-      <div className="card-surface p-6 space-y-4">
+      <BentoCard className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
-            <Shield className="w-5 h-5 text-indigo-600" />
-            角色与权限矩阵（RBAC）
+          <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
+            <Shield className="w-5 h-5 text-brand" />
+            可查看与操作的范围
           </h2>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={savingRbac || loadingRbac}
-              onClick={handleResetRbac}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              onClick={() => setShowReset(true)}
+              className="btn-secondary text-xs font-semibold whitespace-nowrap disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" /> 恢复默认权限
             </button>
             <button
               type="button"
-              disabled={savingRbac || loadingRbac}
-              onClick={handleSaveRbac}
+              disabled={savingRbac || loadingRbac || !pendingCount}
+              onClick={() => savePermissions(false)}
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {savingRbac ? "保存中..." : "保存权限矩阵"}
+              {savingRbac ? "保存中..." : "保存权限"}
             </button>
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="flex items-center gap-1 text-xs text-secondary">
+            <Lock className="size-3 shrink-0" />系统保护项（防止误关核心管理权限或误开隐私范围）
+          </p>
+          <span role="status">
+            {pendingCount > 0 && <StatusBadge tone="warm" label={`有 ${pendingCount} 项权限修改未保存`} />}
+          </span>
+        </div>
         {rbacErr && (
-          <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
+          <div className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
             {rbacErr}
           </div>
         )}
         {rbacMsg && (
-          <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold">
+          <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">
             {rbacMsg}
           </div>
         )}
 
         {loadingRbac ? (
-          <div className="py-10 text-center text-xs text-slate-500">
-            正在加载权限配置矩阵...
+          <div className="py-10 text-center text-xs text-secondary">
+            正在加载权限…
           </div>
         ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+          <div className="overflow-x-auto border border-(--border-subtle) rounded-2xl">
             <table className="w-full text-left text-xs border-collapse min-w-[820px]">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-bold">
-                  <th className="py-3 px-4 w-64">功能与数据权限</th>
+                <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
+                  <th className="sticky left-0 surface-subtle py-3 px-4 min-w-44 sm:min-w-64">功能与数据权限</th>
                   {roleList.map((r) => (
                     <th key={r.key} className="py-3 px-2.5 text-center whitespace-nowrap">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${r.badgeColor}`}
-                      >
-                        {r.shortLabel}
-                      </span>
+                      <StatusBadge label={r.shortLabel} />
                     </th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {permissionsCatalog.map((perm) => (
-                  <tr key={perm.key} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold shrink-0">
-                          {perm.category}
+              <tbody className="divide-y divide-(--border-subtle)">
+                {permissions.map((perm) => (
+                  <tr key={perm.key} className="hover:bg-(--surface-hover)">
+                    <td className="sticky left-0 bg-(--surface-card) py-2.5 px-4">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded surface-subtle text-secondary font-semibold shrink-0">
+                          {perm.category === "系统治理" ? "系统设置" : perm.category}
                         </span>
-                        <span className="font-bold text-slate-900">{perm.label}</span>
+                        <span className="font-bold text-(--page-text)">{perm.label}</span>
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">{perm.description}</div>
+                      <div className="text-[11px] text-secondary mt-0.5">{perm.description}</div>
                     </td>
                     {roleList.map((r) => {
                       const locked = isPermissionLocked(r.key, perm.key);
@@ -264,9 +252,9 @@ export default function SettingsRbacPage() {
                           <label
                             title={
                               locked === "on"
-                                ? "管理员核心权限锁定（防误锁）"
+                                ? "系统保护项，管理员需保留此权限"
                                 : locked === "off"
-                                  ? "系统安全红线锁定"
+                                  ? "系统保护项，此岗位不能开启该权限"
                                   : `${r.label} - ${perm.label}`
                             }
                             className={`inline-flex items-center justify-center gap-1 ${
@@ -276,12 +264,13 @@ export default function SettingsRbacPage() {
                             <input
                               type="checkbox"
                               checked={checked}
-                              disabled={disabled}
+                              aria-label={`${r.label} · ${perm.label}`}
+                              disabled={disabled || savingRbac}
                               onChange={() => handleTogglePerm(r.key, perm.key)}
-                              className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              className="w-4 h-4 rounded border-(--border-subtle) text-brand focus:ring-(--brand-color)"
                             />
                             {locked !== null && (
-                              <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                              <Lock className="w-3 h-3 text-muted shrink-0" />
                             )}
                           </label>
                         </td>
@@ -293,7 +282,20 @@ export default function SettingsRbacPage() {
             </table>
           </div>
         )}
-      </div>
+      </BentoCard>
+      <ModalPortal open={showReset} onClose={() => setShowReset(false)} maxWidth="max-w-md">
+        <div role="alertdialog" aria-modal="true" aria-labelledby="reset-title" className="space-y-4">
+          <h2 id="reset-title" className="text-lg font-bold">确认恢复默认权限吗？</h2>
+          <p className="text-sm leading-relaxed text-secondary">
+            所有角色都会立即恢复默认权限。已保存的自定义权限和本页尚未保存的修改都会被覆盖。
+          </p>
+          <div className="flex justify-end gap-2 text-sm">
+            <button type="button" autoFocus className="btn-secondary" onClick={() => setShowReset(false)}>取消</button>
+            <button type="button" className="btn-primary-glow rounded-xl px-4 py-2" disabled={savingRbac}
+              onClick={() => savePermissions(true)}>确认恢复</button>
+          </div>
+        </div>
+      </ModalPortal>
     </PageWrapper>
   );
 }

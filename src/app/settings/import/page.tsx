@@ -2,15 +2,16 @@
 
 import React, { useState } from "react";
 import * as XLSX from "xlsx";
-import { CheckCircle2, Download, FileSpreadsheet, Link2, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { ROLES } from "@/lib/domain";
+import { BentoCard, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { displayRoleLabel } from "@/lib/ui-copy";
 import { allowedImportKinds, type ImportKind } from "@/lib/rbac";
 
 const IMPORT_LABELS: Record<ImportKind, string> = {
-  candidates: "候选人 + GPI",
+  candidates: "候选人与测评",
   metrics: "带班转化月报",
   churn: "离职名单",
   draw: "终试抽签表",
@@ -161,6 +162,7 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
   const [previewRows, setPreviewRows] = useState<Array<Record<string, unknown>>>([]);
   const [fileName, setFileName] = useState("");
   const [importMsg, setImportMsg] = useState("");
+  const [importErr, setImportErr] = useState("");
   const [importing, setImporting] = useState(false);
 
   const handleDownloadTemplate = () => {
@@ -178,101 +180,72 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
     setFileName(file.name);
     setPreviewRows([]);
     setImportMsg("");
-    const buf = await file.arrayBuffer();
-    if (!input.isConnected || input.files?.[0] !== file) return;
-    const wb = XLSX.read(buf, { type: "array" });
-    const firstSheet = wb.Sheets[wb.SheetNames[0]];
-    const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
-      defval: "",
-    });
-    setPreviewRows(json);
+    setImportErr("");
+    try {
+      const buf = await file.arrayBuffer();
+      if (!input.isConnected || input.files?.[0] !== file) return;
+      const wb = XLSX.read(buf, { type: "array" });
+      const firstSheet = wb.Sheets[wb.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "" });
+      if (!json.length) setImportErr("表格中没有可导入的资料，请检查第一张工作表。");
+      setPreviewRows(json);
+    } catch {
+      if (input.isConnected && input.files?.[0] === file) {
+        setImportErr("无法读取这份表格，请检查文件格式或重新下载模板。");
+      }
+    }
   };
 
   const handleImport = async () => {
-    if (previewRows.length === 0) return;
+    if (importing || previewRows.length === 0) return;
     setImporting(true);
-    const res = await fetch("/api/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ importType, rows: previewRows }),
-    });
-    const data = await res.json();
-    setImporting(false);
-    setImportMsg(data.message || data.error || "导入完成");
+    setImportMsg("");
+    setImportErr("");
+    try {
+      const res = await fetch("/api/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ importType, rows: previewRows }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error || data.success === false) {
+        setImportErr(data.error || data.message || "导入失败，请核对表格后重试。");
+      } else {
+        setImportMsg(data.message || "导入完成");
+      }
+    } catch {
+      setImportErr("未收到导入结果，请先核对已有资料，再决定是否重试。");
+    } finally {
+      setImporting(false);
+    }
   };
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="space-y-6 text-(--page-text)">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            数据接入与导入
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+            批量导入资料
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            查看外部企业系统自动同步对接状态，或下载标准模板批量导入候选人/GPI/月报与历史离职记录。
+          <p className="text-sm text-secondary mt-1">
+            选择资料类型，下载对应的 Excel 模板。填好后上传，核对预览再确认导入。
           </p>
         </div>
-        {user && (
-          <span className="text-xs px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold border border-slate-200">
-            当前身份：{user.name}（{ROLES[user.role]?.label || user.role}）
-          </span>
-        )}
+        {user && <StatusBadge tone="neutral" label={`${user.name}（${displayRoleLabel(user.role)}）`} />}
       </div>
 
-      {/* 外部系统自动同步对接位 */}
-      <div className="card-surface p-6 space-y-4">
+      <BentoCard className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
-            <Link2 className="w-5 h-5 text-indigo-600" />
-            外部企业系统自动同步（替代手工导表）
-          </h2>
-          <span className="text-xs text-slate-500">已预留数据字段映射，待开放内网 API 后自动流转</span>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-          {[
-            {
-              name: "eHR 人事系统同步",
-              fields: "入职日期 · 合同类型 · 正式离职日期与原因",
-              status: "待对接 API（当前由人力在线登记/导表）",
-            },
-            {
-              name: "北森招聘 & GPI 测评同步",
-              fields: "候选人建档 · 初复试评价 · GPI 39项与 PDF 解析",
-              status: "支持 PDF 自动解析与 Excel 批量导入",
-            },
-            {
-              name: "教务排课与企微质检同步",
-              fields: "按月填写结果和机会数，百分比可留空。空白保留旧值，机会数 0 表示无机会",
-              status: "待对接 API（当前支持标准月报批量导入）",
-            },
-          ].map((conn) => (
-            <div
-              key={conn.name}
-              className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5"
-            >
-              <div className="font-bold text-slate-900 text-sm">{conn.name}</div>
-              <div className="text-slate-600">{conn.fields}</div>
-              <div className="inline-block px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
-                {conn.status}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* 标准模板下载与去重导入 */}
-      <div className="card-surface p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
-            <FileSpreadsheet className="w-5 h-5 text-emerald-600" />
-            标准模板批量导入（按候选人编号/唯一键自动防重）
+          <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
+            <FileSpreadsheet className="w-5 h-5 text-(--growth-text)" />
+            Excel 模板与上传
           </h2>
           <button
             type="button"
             onClick={handleDownloadTemplate}
-            className="px-3.5 py-1.5 rounded-xl bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className="btn-secondary text-xs font-semibold whitespace-nowrap disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5" /> 下载当前类型标准模板 (.xlsx)
+            <Download className="w-3.5 h-3.5" /> 下载{IMPORT_LABELS[importType]}模板 (.xlsx)
           </button>
         </div>
 
@@ -289,11 +262,12 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
                 setFileName("");
                 setPreviewRows([]);
                 setImportMsg("");
+                setImportErr("");
               }}
               className={`p-3 rounded-xl border font-bold cursor-pointer transition-colors ${
                 importType === kind
-                  ? "bg-indigo-50 border-indigo-400 text-indigo-950"
-                  : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                  ? "surface-brand-soft border-(--brand-color) text-brand"
+                  : "bg-(--surface-card) border-(--border-subtle) text-secondary hover:bg-(--surface-hover)"
               }`}
             >
               {IMPORT_LABELS[kind]}
@@ -301,43 +275,50 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
           ))}
         </div>
 
-        <label className="block border-2 border-dashed border-indigo-200 bg-indigo-50/20 rounded-2xl p-8 text-center hover:border-indigo-400 transition-colors cursor-pointer">
-          <Upload className="w-6 h-6 text-indigo-600 mx-auto mb-2" />
-          <div className="text-sm font-bold text-slate-800">
+        <label className="block border-2 border-dashed border-(--brand-color) surface-brand-soft rounded-2xl p-6 text-center focus-within:ring-2 focus-within:ring-(--brand-color) hover:bg-(--surface-hover) transition-colors cursor-pointer">
+          <Upload className="w-6 h-6 text-brand mx-auto mb-2" />
+          <div className="text-sm font-bold text-(--page-text)">
             {fileName ? `已选择：${fileName}（${previewRows.length} 行）` : "点击选择本地 Excel 文件"}
           </div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-sm text-secondary mt-1">
             {importType === "churn"
               ? "仅导入历史统计，不关联在职档案或停号。请使用唯一且固定的历史记录编号，缺编号时按姓名、项目和入离职日去重。入职当天算第 1 天，离职日不得晚于今天。"
-              : "支持 .xlsx / .xls / .csv 格式 · 优先按「候选人编号」精确匹配防重名误覆盖"}
+              : "支持 .xlsx / .xls / .csv 格式，优先按编号自动去重，请核对候选人编号。"}
           </div>
+          {importType === "metrics" && (
+            <span className="mt-2 block text-xs text-secondary">
+              按月填写实际人数和应统计人数，百分比可留空。空白保留旧值，填 0 表示当月没有相应机会。
+            </span>
+          )}
           <input
+            disabled={importing}
             key={importType}
             type="file"
             accept=".xlsx,.xls,.csv"
             onChange={handleFileChange}
-            className="hidden"
+            className="sr-only"
           />
         </label>
 
         {previewRows.length > 0 && (
           <div className="space-y-3">
-            <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-48">
-              <table className="w-full text-[11px] text-left">
-                <thead className="bg-slate-50 border-b border-slate-200">
+            <div className="overflow-x-auto border border-(--border-subtle) rounded-xl max-h-48">
+              <table className="w-full text-xs text-left">
+                <caption className="p-2 text-left text-secondary">仅预览前 3 行、前 6 列数据</caption>
+                <thead className="surface-subtle border-b border-(--border-subtle)">
                   <tr>
                     {Object.keys(previewRows[0]).slice(0, 6).map((col) => (
-                      <th key={col} className="py-1.5 px-2 font-bold text-slate-600">
+                      <th key={col} className="py-1.5 px-2 font-bold text-secondary">
                         {col}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-(--border-subtle)">
                   {previewRows.slice(0, 3).map((r, i) => (
                     <tr key={i}>
                       {Object.keys(previewRows[0]).slice(0, 6).map((col) => (
-                        <td key={col} className="py-1.5 px-2 text-slate-700 truncate max-w-[140px]">
+                        <td key={col} className="py-1.5 px-2 text-secondary truncate max-w-[140px]">
                           {String(r[col] ?? "")}
                         </td>
                       ))}
@@ -359,11 +340,22 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
         )}
 
         {importMsg && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+          <div role="status" className="p-3 rounded-xl surface-growth-soft border text-xs font-bold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" /> {importMsg}
           </div>
         )}
-      </div>
+        {importErr && (
+          <div role="alert" className="surface-danger-soft flex items-center gap-2 rounded-xl border p-3 text-sm">
+            <AlertCircle aria-hidden className="size-4 shrink-0" /> {importErr}
+          </div>
+        )}
+      </BentoCard>
+
+      <SmoothDisclosure defaultOpen={false} summary="外部企业系统同步（规划中）" className="card-surface p-5">
+        <p className="mt-3 text-sm leading-relaxed text-secondary">
+          计划从人事、招聘和教务系统同步候选人与入职信息、测评资料和排课记录。目前请使用上方模板导入。
+        </p>
+      </SmoothDisclosure>
     </PageWrapper>
   );
 }
