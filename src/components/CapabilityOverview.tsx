@@ -10,8 +10,9 @@ export function CapabilityOverview({role,course,records,onboard,today}:{
     .sort((a,b)=>b.date.localeCompare(a.date));
   return <section className="space-y-2" aria-label="六维观察">
     <h3 className="text-sm font-bold">六维观察 <span className="ml-2 text-xs font-normal text-secondary">{role} · {course}</span></h3>
+    <p className="text-xs text-secondary">记录课堂不同维度上的真实成长表现；点击任意一项可展开查看提示。</p>
     <div className="text-xs text-secondary">
-      <InfoTip content="按实际职责选看。每项展示最近一次记录，展开查看依据。没有机会或未记录的项目不计分。" label="六维观察口径说明"/>
+      <InfoTip content="按实际职责选看。每项展示最近一次记录，展开查看依据。还没遇到对应教学场景的项目暂不评定。" label="六维观察说明"/>
     </div>
     <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
       {capabilities.map(g=>{
@@ -24,7 +25,7 @@ export function CapabilityOverview({role,course,records,onboard,today}:{
               <b className="text-sm font-bold">{g.name}</b>
               <span className="font-normal text-muted">{rows.length?rows.length+" 次":"暂无记录"}</span>
             </span>
-            {latest && <span className="block font-normal text-(--growth-text)">{" "}{latest.rehearsal && "演练 · "}{latest.dimension} · {latest.setting} · {latest.level}</span>}
+            {latest && <span className="block font-normal text-(--growth-text)">{[latest.rehearsal ? "演练" : "", latest.dimension, latest.setting, latest.level].filter(Boolean).join(" · ")}</span>}
           </span>}>
           <p className="mt-2 leading-5 text-secondary">{guidance(g.name,role,course)}</p>
           {latest && <div className="mt-2 border-t border-(--border-subtle) pt-2 leading-5">

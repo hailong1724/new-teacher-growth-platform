@@ -39,6 +39,7 @@ import {
   TactileCheckbox,
 } from "@/components/ui/Primitives";
 import { SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
+import { displayStageLabel } from "@/lib/ui-copy";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
 const PREP_CHECKLIST_ITEMS = [
@@ -213,6 +214,8 @@ export default function MyGrowthPage() {
   });
   const [preMsg, setPreMsg] = useState("");
   const [preErr, setPreErr] = useState("");
+  const [leaveMsg, setLeaveMsg] = useState("");
+  const [leaveErr, setLeaveErr] = useState("");
   const [tab, setTab] = useState<"today" | "tools" | "archive">("today");
   const [resources, setResources] = useState<TeachingResourceItem[]>([]);
   const [prepDone, setPrepDone] = useState<boolean[]>([]);
@@ -338,8 +341,8 @@ export default function MyGrowthPage() {
       setTicketForm({ ...ticketForm, content: "", isAnonymous: false });
       setTicketMsg(
         ticketForm.isAnonymous
-          ? "已匿名提交给授权的求助处理人员，请在此页查看回复"
-          : "已提交给授权的求助处理人员，请在此页查看回复"
+          ? "已匿名发给支持团队，他们会在 48 小时内一对一回复你，进展可在下方「我的求助记录」查看。"
+          : "已发给支持团队，他们会在 48 小时内一对一回复你，进展可在下方「我的求助记录」查看。"
       );
       load();
     }
@@ -366,8 +369,8 @@ export default function MyGrowthPage() {
 
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPreMsg("");
-    setPreErr("");
+    setLeaveMsg("");
+    setLeaveErr("");
     const res = await fetch("/api/preservice", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -375,16 +378,16 @@ export default function MyGrowthPage() {
     });
     const d = await res.json();
     if (!res.ok) {
-      setPreErr(d.error || "请假申请提交失败");
+      setLeaveErr(d.error || "请假申请提交失败");
       return;
     }
     setLeaveForm({ leaveDate: new Date().toISOString().slice(0, 10), reason: "", proofNote: "" });
-    setPreMsg("请假申请已提交，审批结果会实时推送到站内通知与本页列表");
+    setLeaveMsg("请假申请已提交，审批结果会实时推送到站内通知与本页列表");
     load();
   };
 
   if (!loaded) {
-    return <div className="text-secondary py-12 text-center text-sm">加载个人成长看板中...</div>;
+    return <div className="text-secondary py-12 text-center text-sm">正在打开你的成长主页...</div>;
   }
 
   if (!me) {
@@ -392,7 +395,7 @@ export default function MyGrowthPage() {
       <div className="card-surface p-10 text-center space-y-2 max-w-lg mx-auto mt-10">
         <div className="text-base font-bold">尚未关联新教师成长档案</div>
         <p className="text-secondary text-xs">
-          当前账号暂未绑定具体新教师档案（teacherProfileId），请联系系统管理员或人力 HRBP 在「员工账号管理」中完成关联。
+          你的账号还没有关联到个人成长档案，请联系师训老师或 HR 帮你完成绑定，绑定后刷新页面就能看到成长记录啦。
         </p>
       </div>
     );
@@ -450,6 +453,10 @@ export default function MyGrowthPage() {
   ].filter((x): x is { dim: string; value: number } => x !== null);
 
   const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
+  const isOnboardedStage = ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(me.stage);
+  // 已入职且职前积分未录入或已不再相关时，Hero 右上角改展示当前成长里程碑
+  const heroShowMilestone =
+    isOnboardedStage && (!me.preService || !me.preService.totalPoints || me.stage === "独立阶段");
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
   const preTotalMax = me.preService ? Math.max(55, me.preService.totalPoints) : 55;
   const prepDoneCount = prepDone.filter(Boolean).length;
@@ -488,27 +495,46 @@ export default function MyGrowthPage() {
               {me.name} · {me.project}（{me.classRole}）
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/85">
-              <StatusBadge label={me.stage} tone="brand" />
+              <StatusBadge label={displayStageLabel(me.stage, "teacher")} tone="brand" />
               <span>带教导师：{me.mentorName || "待分配"}</span>
               {me.onboardWeeks > 0 && <span>第 {me.onboardWeeks} 周</span>}
             </div>
             <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
           </div>
           <div className="bg-white/95 text-(--page-text) border border-white/40 rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xs">
-            <ScoreRing
-              value={me.preService?.totalPoints ?? 0}
-              max={preTotalMax}
-              size={48}
-              strokeWidth={5}
-              color="var(--brand-color)"
-              trackColor="var(--border-subtle)"
-            />
-            <div>
-              <div className="text-xs text-secondary font-medium">职前积分</div>
-              <div className="text-base font-extrabold tabular-nums">
-                {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
-              </div>
-            </div>
+            {heroShowMilestone ? (
+              <>
+                <div className="surface-brand-soft flex size-12 shrink-0 items-center justify-center rounded-full border">
+                  <MessageCircleHeart className="size-5 text-(--brand-color)" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs text-secondary font-medium">当前带教</div>
+                  <div className="text-base font-extrabold truncate">
+                    {me.mentorName || "即将为你匹配"}
+                  </div>
+                  <div className="text-xs text-secondary mt-0.5">
+                    {me.onboardWeeks > 0 ? `入职第 ${me.onboardWeeks} 周 · 成长里程碑` : "成长里程碑"}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <ScoreRing
+                  value={me.preService?.totalPoints ?? 0}
+                  max={preTotalMax}
+                  size={48}
+                  strokeWidth={5}
+                  color="var(--brand-color)"
+                  trackColor="var(--border-subtle)"
+                />
+                <div>
+                  <div className="text-xs text-secondary font-medium">职前成长积分</div>
+                  <div className="text-base font-extrabold tabular-nums">
+                    {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
@@ -569,19 +595,32 @@ export default function MyGrowthPage() {
         />
       )}
 
-      {/* 工作适应回访：今日 Tab（职前阶段隐藏，底部仍有私密求助通道） */}
+      {/* 近况小关怀：今日 Tab（职前阶段隐藏，底部仍有成长小树洞求助通道） */}
       {!isPreServiceStage && tab === "today" && (
-        <AdaptationCheck key={"adaptation"+me.id} changed={load}/>
+        <AdaptationCheck
+          key={"adaptation"+me.id}
+          changed={load}
+          onOpenTickets={() => {
+            setTab("tools");
+            setTimeout(
+              () =>
+                document
+                  .getElementById("my-support-tickets")
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+              60
+            );
+          }}
+        />
       )}
 
       {/* Pre-service 4-Gate Progress & Online Self-Service（待入职归入成长档案 Tab） */}
       {((isPreServiceStage && me.stage !== "待入营") ||
         (!isPreServiceStage && me.stage === "待入职" && tab === "archive")) && (
         <div className="space-y-4">
-          <BentoCard as="section" ariaLabel="职前录用四级审批进度" className="space-y-3">
+          <BentoCard as="section" ariaLabel="入职审核进度" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-extrabold">
-                职前录用四级审批进度（第 {me.trainingRound || 1} 轮 · 当前：{me.stage}）
+                入职审核进度（第 {me.trainingRound || 1} 轮 · 当前：{displayStageLabel(me.stage, "teacher")}）
               </div>
               {me.stage === "二培待分班" && me.finalDecisionNote && (
                 <span className="surface-warm-soft rounded-lg border px-2.5 py-1 text-xs font-semibold">
@@ -591,10 +630,10 @@ export default function MyGrowthPage() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
               {[
-                { key: "trainer", label: "1. 培训师终试拍板" },
-                { key: "director", label: "2. 总监审批" },
-                { key: "hr", label: "3. 人力核验提交" },
-                { key: "principal", label: "4. 校长终审确认" },
+                { key: "trainer", label: "1. 培训评估" },
+                { key: "director", label: "2. 部门复核" },
+                { key: "hr", label: "3. 入职材料核对" },
+                { key: "principal", label: "4. 最终确认" },
                 { key: "approved", label: "5. 录用待入职" },
               ].map((g) => {
                 const gates = ["trainer", "director", "hr", "principal", "approved"];
@@ -626,7 +665,7 @@ export default function MyGrowthPage() {
               <form onSubmit={handleSubmitReflection} className="card-surface p-5 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得（免发邮件）
+                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得（直接在线提交）
                   </h2>
                 </div>
                 {preErr && <div className="surface-danger-soft rounded-lg border p-2 font-semibold">{preErr}</div>}
@@ -673,7 +712,7 @@ export default function MyGrowthPage() {
                         <div className="flex justify-between font-bold">
                           <span>{s.dayLabel} · {s.courseTitle}</span>
                           <span className={s.reviewedBy ? "text-(--growth-text)" : "text-muted"}>
-                            {s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
+                            {s.reviewedBy ? `老师已查看 (${s.reviewedBy})` : "待审阅"}
                           </span>
                         </div>
                         <div className="text-secondary mt-0.5">{s.content}</div>
@@ -730,6 +769,8 @@ export default function MyGrowthPage() {
                   placeholder="请填写请假具体事由及预计返营/补课安排..."
                   className="input-refined w-full px-3 py-2"
                 />
+                {leaveErr && <div className="surface-danger-soft rounded-lg border p-2 font-semibold">{leaveErr}</div>}
+                {leaveMsg && <div className="surface-growth-soft rounded-lg border p-2 font-semibold">{leaveMsg}</div>}
                 <div className="flex justify-end">
                   <button
                     type="submit"
@@ -746,20 +787,16 @@ export default function MyGrowthPage() {
                           <span>日期：{lv.leaveDate}</span>
                           <span
                             className={
-                              lv.status === "已批准"
-                                ? "text-(--growth-text)"
-                                : lv.status === "已驳回"
-                                  ? "text-(--danger-text)"
-                                  : "text-(--warm-text)"
+                              lv.status === "已批准" ? "text-(--growth-text)" : "text-(--warm-text)"
                             }
                           >
-                            {lv.status}
+                            {lv.status === "已驳回" ? "暂未批准" : lv.status}
                           </span>
                         </div>
                         <div className="text-secondary mt-0.5">{lv.reason}</div>
                         {lv.reviewerNote && (
                           <div className="text-secondary mt-1">
-                            审批意见（{lv.reviewerName}）：{lv.reviewerNote}
+                            老师回复（{lv.reviewerName}）：{lv.reviewerNote}
                           </div>
                         )}
                       </div>
@@ -786,7 +823,7 @@ export default function MyGrowthPage() {
                 今日出勤与磨课打卡（{today}）
               </div>
               <div className="text-muted text-xs">
-                {checkedToday ? "今天已打卡" : "点击右侧按钮即可完成今日打卡"}
+                {checkedToday ? "今天已打卡" : "写好后点「今日打卡」就能记录成长，导师也会在下面回复你。"}
               </div>
             </div>
           </div>
@@ -796,8 +833,15 @@ export default function MyGrowthPage() {
               onClick={() => setShowNote(!showNote)}
               className="text-secondary hover:text-(--brand-text) inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs cursor-pointer"
             >
-              附言/状态标签
+              今日小记 / 状态标签
               {showNote ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("archive")}
+              className="text-secondary hover:text-(--brand-text) inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs cursor-pointer"
+            >
+              查看导师回复 →
             </button>
             <button
               type="button"
@@ -816,7 +860,7 @@ export default function MyGrowthPage() {
             onClick={() => setTab("tools")}
             className="text-(--brand-text) cursor-pointer font-semibold underline"
           >
-            私密求助通道
+            成长小树洞
           </button>。
         </p>
         {/* 手机端 H5 一键状态快捷点选 */}
@@ -972,21 +1016,21 @@ export default function MyGrowthPage() {
             </BentoCard>
           </div>
 
-          {/* 右列：私密求助通道 + 求助记录 */}
+          {/* 右列：成长小树洞（适应与求助） + 求助记录 */}
           <div className="space-y-5">
-            <BentoCard as="section" ariaLabel="私密工作适应求助通道" className="space-y-4">
+            <BentoCard as="section" ariaLabel="成长小树洞 · 适应与求助" tone="warm" className="space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h2 className="font-bold text-sm flex items-center gap-2">
-                  <MessageCircleHeart className="size-4 text-(--danger-color)" />
-                  <span id="private-support" className="scroll-mt-24">私密工作适应求助通道</span>
+                  <MessageCircleHeart className="size-4 text-(--warm-color)" />
+                  <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
                 </h2>
-                <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-                  <Shield className="size-3" /> 授权的求助处理人员可见
+                <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+                  <Shield className="size-3" /> 支持团队 48 小时内回应
                 </span>
               </div>
 
-              <div className="surface-brand-soft rounded-xl border p-3 text-xs leading-5">
-                默认由招聘主管、导师主管、教管经理和总监等获授权人员处理，承诺在 48 小时内回复。取消保密后，非匿名求助也会显示在个人档案中。
+              <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
+                遇到备课卡壳、排班太满或心情压力大时都可以放心写下来。支持团队会在 48 小时内一对一回应你；若勾选对导师保密或匿名，系统会严格隐藏信息。
               </div>
 
               <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
@@ -998,7 +1042,7 @@ export default function MyGrowthPage() {
                   >
                     {SUPPORT_TICKET_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
-                        {c}
+                        {c === "通勤压力" ? "作息与通勤压力" : c}
                       </option>
                     ))}
                   </SelectField>
@@ -1016,7 +1060,7 @@ export default function MyGrowthPage() {
                         setTicketForm({ ...ticketForm, isAnonymous: checked })
                       }
                       label={<span className="font-semibold">匿名提交</span>}
-                      description="处理页隐藏身份，请勿在正文中写入身份信息"
+                      description="勾选后支持团队也看不到你的姓名，正文里请别写自己的名字等身份信息"
                     />
                   </div>
                 </div>
@@ -1025,7 +1069,7 @@ export default function MyGrowthPage() {
                   required
                   value={ticketForm.content}
                   onChange={(e) => setTicketForm({ ...ticketForm, content: e.target.value })}
-                  placeholder="通勤负荷、首班紧张、排课压力或带教磨合问题都可以坦诚告诉我们..."
+                  placeholder="作息与通勤压力、首班紧张、排课压力或带教磨合问题都可以坦诚写下来..."
                   className="input-refined w-full px-3 py-2"
                 />
                 {ticketMsg && (
@@ -1039,20 +1083,29 @@ export default function MyGrowthPage() {
                     disabled={ticketSubmitting}
                     className="btn-primary-glow px-4 py-2 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    {ticketSubmitting ? "发送中..." : "发起保密求助"}
+                    {ticketSubmitting
+                      ? "发送中..."
+                      : ticketForm.hideFromMentor || ticketForm.isAnonymous
+                        ? "发给支持团队（对导师保密）"
+                        : "发送给支持团队"}
                   </button>
                 </div>
               </form>
             </BentoCard>
 
-            <BentoCard as="section" ariaLabel="我的求助记录与支持回复" className="space-y-3">
+            <BentoCard
+              as="section"
+              ariaLabel="我的求助记录"
+              id="my-support-tickets"
+              className="space-y-3 scroll-mt-24"
+            >
               <div className="text-secondary text-xs font-bold">我的求助记录</div>
               {tickets.length === 0 ? (
                 <EmptyState
                   illustration="caught-up"
                   compact
                   title="暂无求助记录"
-                  description="希望一切都顺利；需要时随时在上方发起保密求助。"
+                  description="希望一切都顺利；需要时随时在上方写给支持团队。"
                 />
               ) : (
                 <div className="divide-y divide-(--border-subtle) max-h-72 overflow-y-auto">
@@ -1067,7 +1120,7 @@ export default function MyGrowthPage() {
                             </span>
                           )}
                           {tk.hideFromMentor && !tk.isAnonymous && (
-                            <span className="text-(--danger-text) ml-1.5 text-[10px]">(对导师保密)</span>
+                            <span className="text-(--warm-text) ml-1.5 text-[10px]">(对导师保密)</span>
                           )}
                         </span>
                         <span
@@ -1076,7 +1129,7 @@ export default function MyGrowthPage() {
                               ? "surface-growth-soft"
                               : tk.status === "跟进中"
                                 ? "surface-warm-soft"
-                                : "surface-danger-soft"
+                                : "surface-brand-soft"
                           }`}
                         >
                           {tk.status}
@@ -1110,7 +1163,7 @@ export default function MyGrowthPage() {
                   <PolarAngleAxis dataKey="dim" tick={{ fontSize: 12, fill: "var(--text-secondary)", fontWeight: 600 }} />
                   <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "var(--text-muted)" }} />
                   <Radar
-                    name="真实评估得分"
+                    name="当前评分"
                     dataKey="value"
                     stroke="var(--chart-primary)"
                     strokeWidth={2}
@@ -1206,7 +1259,7 @@ export default function MyGrowthPage() {
                   <div className="flex justify-between font-bold">
                     <span>{s.dayLabel} · {s.courseTitle}</span>
                     <span className={s.reviewedBy ? "text-(--growth-text)" : "text-muted"}>
-                      {s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
+                      {s.reviewedBy ? `老师已查看 (${s.reviewedBy})` : "待审阅"}
                     </span>
                   </div>
                   <div className="text-secondary">{s.content}</div>
@@ -1228,20 +1281,16 @@ export default function MyGrowthPage() {
                     <span>日期：{lv.leaveDate}</span>
                     <span
                       className={
-                        lv.status === "已批准"
-                          ? "text-(--growth-text)"
-                          : lv.status === "已驳回"
-                            ? "text-(--danger-text)"
-                            : "text-(--warm-text)"
+                        lv.status === "已批准" ? "text-(--growth-text)" : "text-(--warm-text)"
                       }
                     >
-                      {lv.status}
+                      {lv.status === "已驳回" ? "暂未批准" : lv.status}
                     </span>
                   </div>
                   <div className="text-secondary">{lv.reason}</div>
                   {lv.reviewerNote && (
                     <div className="text-secondary">
-                      审批意见（{lv.reviewerName}）：{lv.reviewerNote}
+                      老师回复（{lv.reviewerName}）：{lv.reviewerNote}
                     </div>
                   )}
                 </div>
@@ -1273,15 +1322,15 @@ export default function MyGrowthPage() {
           {me.preService ? (
             <div className="grid grid-cols-4 gap-2 text-center text-xs">
               <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">D1 (20)</div>
+                <div className="text-muted">第1天（满分20）</div>
                 <div className="font-extrabold mt-0.5">{preD1}</div>
               </div>
               <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">D2 (30)</div>
+                <div className="text-muted">第2天（满分30）</div>
                 <div className="font-extrabold mt-0.5">{preD2}</div>
               </div>
               <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">D3 (5)</div>
+                <div className="text-muted">第3天（满分5）</div>
                 <div className="font-extrabold mt-0.5">{preD3}</div>
               </div>
               <div className="surface-brand-soft rounded-xl border p-2.5">
@@ -1297,7 +1346,7 @@ export default function MyGrowthPage() {
 
           {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
             <div className="surface-warm-soft rounded-xl p-4 space-y-2 text-xs">
-              <div className="font-bold">入项前 4 周成长重点清单</div>
+              <div className="font-bold">前 4 周成长小目标</div>
               {focusTags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {focusTags.map((tag) => (
@@ -1318,7 +1367,7 @@ export default function MyGrowthPage() {
 
           {me.finalExams && me.finalExams.some((ex) => ex.strengths || ex.improvements) && (
             <div className="surface-subtle rounded-xl p-3.5 space-y-1.5 text-xs">
-              <div className="font-bold">终试考核建设性反馈</div>
+              <div className="font-bold">终试老师的暖心建议</div>
               {me.finalExams.map((ex, idx) => (
                 <div key={idx} className="text-secondary space-y-0.5">
                   {ex.strengths && <div>优点：{ex.strengths}</div>}
@@ -1337,18 +1386,16 @@ export default function MyGrowthPage() {
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-bold flex items-center gap-2">
-              <MessageCircleHeart className="size-4 text-(--danger-color)" />
-              <span id="private-support" className="scroll-mt-24">私密适应求助通道</span>
+              <MessageCircleHeart className="size-4 text-(--warm-color)" />
+              <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
             </h2>
-            <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-              <Shield className="size-3" /> 授权的求助处理人员可见
+            <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+              <Shield className="size-3" /> 支持团队 48 小时内回应
             </span>
           </div>
 
-          <div className="surface-brand-soft rounded-xl border p-3 text-xs flex flex-wrap items-center justify-between gap-2">
-            <span>
-              默认由招聘主管、导师主管、教管经理和总监等获授权人员处理，承诺在 48 小时内回复。取消保密后，非匿名求助也会显示在个人档案中。
-            </span>
+          <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
+            遇到备课卡壳、排班太满或心情压力大时都可以放心写下来。支持团队会在 48 小时内一对一回应你；若勾选对导师保密或匿名，系统会严格隐藏信息。
           </div>
 
           <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
@@ -1360,7 +1407,7 @@ export default function MyGrowthPage() {
               >
                 {SUPPORT_TICKET_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
-                    {c}
+                    {c === "通勤压力" ? "作息与通勤压力" : c}
                   </option>
                 ))}
               </SelectField>
@@ -1378,7 +1425,7 @@ export default function MyGrowthPage() {
                     setTicketForm({ ...ticketForm, isAnonymous: checked })
                   }
                   label={<span className="font-semibold">匿名提交</span>}
-                  description="处理页隐藏身份，请勿在正文中写入身份信息"
+                  description="勾选后支持团队也看不到你的姓名，正文里请别写自己的名字等身份信息"
                 />
               </div>
             </div>
@@ -1387,7 +1434,7 @@ export default function MyGrowthPage() {
               required
               value={ticketForm.content}
               onChange={(e) => setTicketForm({ ...ticketForm, content: e.target.value })}
-              placeholder="通勤负荷、首班紧张、排课压力或带教磨合问题都可以坦诚告诉我们..."
+              placeholder="作息与通勤压力、首班紧张、排课压力或带教磨合问题都可以坦诚写下来..."
               className="input-refined w-full px-3 py-2"
             />
             {ticketMsg && (
@@ -1401,19 +1448,23 @@ export default function MyGrowthPage() {
                 disabled={ticketSubmitting}
                 className="btn-primary-glow px-4 py-2 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
               >
-                {ticketSubmitting ? "发送中..." : "发起保密求助"}
+                {ticketSubmitting
+                  ? "发送中..."
+                  : ticketForm.hideFromMentor || ticketForm.isAnonymous
+                    ? "发给支持团队（对导师保密）"
+                    : "发送给支持团队"}
               </button>
             </div>
           </form>
 
           <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
-            <div className="text-secondary text-xs font-bold">我的求助记录与支持回复</div>
+            <div className="text-secondary text-xs font-bold">我的求助记录</div>
             {tickets.length === 0 ? (
               <EmptyState
                 illustration="caught-up"
                 compact
                 title="暂无求助记录"
-                description="希望一切都顺利；需要时随时在上方发起保密求助。"
+                description="希望一切都顺利；需要时随时在上方写给支持团队。"
               />
             ) : (
               <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -1428,7 +1479,7 @@ export default function MyGrowthPage() {
                         </span>
                       )}
                       {tk.hideFromMentor && !tk.isAnonymous && (
-                        <span className="text-(--danger-text) ml-1.5 text-[10px]">(对导师保密)</span>
+                        <span className="text-(--warm-text) ml-1.5 text-[10px]">(对导师保密)</span>
                       )}
                     </span>
                     <span
@@ -1437,7 +1488,7 @@ export default function MyGrowthPage() {
                           ? "surface-growth-soft"
                           : tk.status === "跟进中"
                             ? "surface-warm-soft"
-                            : "surface-danger-soft"
+                            : "surface-brand-soft"
                       }`}
                     >
                       {tk.status}
