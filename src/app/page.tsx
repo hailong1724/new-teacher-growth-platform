@@ -1,4 +1,5 @@
 "use client";
+import { BentoCard, EmptyState, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
 import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
@@ -316,12 +317,12 @@ export default function DashboardPage() {
   if (loadFailed) {
     return <div role="alert" className="card-surface p-8 text-center text-sm">
       未能加载完整工作台，请检查连接或访问权限。
-      <button className="ml-3 font-bold text-indigo-700" onClick={() => retry(n => n + 1)}>重新加载</button>
+      <button className="ml-3 font-bold text-brand" onClick={() => retry(n => n + 1)}>重新加载</button>
     </div>;
   }
 
   if (!user || !roleInfo || loading) {
-    return <div className="py-12 text-center text-sm text-slate-500">加载工作台中...</div>;
+    return <div className="py-12 text-center text-sm text-muted">加载工作台中...</div>;
   }
 
   const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
@@ -390,28 +391,28 @@ export default function DashboardPage() {
   const renderAdmissionBanner = () => {
     const items: Array<{ label: string; count: number; href: string; tone: string }> = [];
     if (effectiveRole === "director" && admissionStats.directorCount > 0) {
-      items.push({ label: "待总监审批（Gate 2）", count: admissionStats.directorCount, href: "/admissions", tone: "bg-violet-50 border-violet-200 text-violet-900" });
+      items.push({ label: "待总监审批（Gate 2）", count: admissionStats.directorCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (effectiveRole === "principal" && admissionStats.principalCount > 0) {
-      items.push({ label: "待校长终审确认（Gate 4）", count: admissionStats.principalCount, href: "/admissions", tone: "bg-fuchsia-50 border-fuchsia-200 text-fuchsia-900" });
+      items.push({ label: "待校长终审确认（Gate 4）", count: admissionStats.principalCount, href: "/admissions", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
     }
     if ((effectiveRole === "hr_lead" || effectiveRole === "hr_specialist") && admissionStats.hrCount > 0) {
-      items.push({ label: "待人力核验提交校长（Gate 3）", count: admissionStats.hrCount, href: "/admissions", tone: "bg-teal-50 border-teal-200 text-teal-900" });
+      items.push({ label: "待人力核验提交校长（Gate 3）", count: admissionStats.hrCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (effectiveRole === "trainer" && admissionStats.trainerCount > 0) {
-      items.push({ label: "待培训师终试拍板（Gate 1）", count: admissionStats.trainerCount, href: "/admissions", tone: "bg-indigo-50 border-indigo-200 text-indigo-900" });
+      items.push({ label: "待培训师终试拍板（Gate 1）", count: admissionStats.trainerCount, href: "/admissions", tone: "bg-(--brand-soft) border-(--brand-soft-border) text-brand" });
     }
     if (
       (effectiveRole === "project_supervisor" || effectiveRole === "project_manager" || effectiveRole === "teaching_center_mgr") &&
       admissionStats.transferCount > 0
     ) {
-      items.push({ label: "跨项目转岗待确认接收", count: admissionStats.transferCount, href: "/admissions", tone: "bg-amber-50 border-amber-200 text-amber-900" });
+      items.push({ label: "跨项目转岗待确认接收", count: admissionStats.transferCount, href: "/admissions", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
     }
     if (
       (effectiveRole === "training_lead" || effectiveRole === "training_specialist") &&
       admissionStats.retrainCount > 0
     ) {
-      items.push({ label: "二培待分班池", count: admissionStats.retrainCount, href: "/preservice", tone: "bg-amber-50 border-amber-200 text-amber-900" });
+      items.push({ label: "二培待分班池", count: admissionStats.retrainCount, href: "/preservice", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
     }
     if (items.length === 0) return null;
     return (
@@ -426,7 +427,7 @@ export default function DashboardPage() {
               <div className="text-xs font-bold">{it.label}</div>
               <div className="text-lg font-extrabold mt-0.5">{it.count} 名候选人待处理</div>
             </div>
-            <span className="px-3 py-1.5 rounded-xl bg-white/90 text-xs font-bold shadow-xs whitespace-nowrap">
+            <span className="px-3 py-1.5 rounded-xl bg-(--surface-card)/90 text-xs font-bold shadow-xs whitespace-nowrap">
               立即前往 →
             </span>
           </Link>
@@ -437,38 +438,22 @@ export default function DashboardPage() {
 
   const renderRoleViewSwitcher = () =>
     dashboardRoles.length > 1 || mentorViewEntry ? (
-      <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70 w-fit">
-        {dashboardRoles.length === 1 && (
-          <span className="text-[11px] font-semibold text-slate-500 px-2">
-            当前工作台视角：{ROLES[dashboardRoles[0]]?.label || dashboardRoles[0]}
-          </span>
-        )}
-        {dashboardRoles.length > 1 && (
-          <span className="text-[11px] font-semibold text-slate-500 px-2">切换工作台视角：</span>
-        )}
-        {dashboardRoles.map((r) => (
-          <button
-            key={r}
-            type="button"
-            aria-pressed={effectiveRole === r}
-            onClick={() => {
-              setActiveViewRole(r);
-              const { history } = window;
-              history.replaceState({ ...history.state, dashboard: { ...history.state?.dashboard, role: r } }, "");
-            }}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
-              effectiveRole === r
-                ? "bg-white text-indigo-950 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            {ROLES[r]?.label || r}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <SegmentedTabs<RoleKey>
+          size="sm"
+          ariaLabel="切换工作台视角"
+          value={effectiveRole}
+          options={dashboardRoles.map(value => ({ value, label: ROLES[value]?.label || value }))}
+          onChange={role => {
+            setActiveViewRole(role);
+            const { history } = window;
+            history.replaceState({ ...history.state, dashboard: { ...history.state?.dashboard, role } }, "");
+          }}
+        />
         {mentorViewEntry && (
           <Link
             href="/mentor"
-            className="px-3 py-1 rounded-lg text-xs font-semibold bg-white text-teal-800 shadow-xs hover:text-teal-900"
+            className="btn-secondary text-xs font-semibold"
           >
             切换到导师带教台 →
           </Link>
@@ -477,18 +462,18 @@ export default function DashboardPage() {
     ) : null;
 
   const renderRiskCard = (title = "重点关注新师", items = riskTeachers) => (
-    <div className="card-surface p-5 space-y-3">
+    <BentoCard className="min-w-0 space-y-3">
       <div className="flex items-center justify-between">
-        <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-          <AlertTriangle className="w-4 h-4 text-rose-500" />
+        <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+          <AlertTriangle className="w-4 h-4 text-(--danger-text)" />
           {title}
         </h2>
-        <Link href="/teachers" className="text-xs text-indigo-600 font-semibold hover:underline">
+        <Link href="/teachers" className="text-xs text-brand font-semibold hover:underline">
           查看全部
         </Link>
       </div>
       {items.length === 0 ? (
-        <div className="py-4 text-center text-xs text-slate-400">当前无重点关注新师</div>
+        <EmptyState compact illustration="caught-up" title="当前无重点关注新师" />
       ) : (
         <div className="space-y-2.5">
           {items.slice(0, 5).map((t) => {
@@ -496,38 +481,28 @@ export default function DashboardPage() {
             return (
               <div
                 key={t.id}
-                className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-2"
+                className="p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) flex items-center justify-between gap-2"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap text-xs">
                     <Link
                       href={`/teachers/${t.id}`}
-                      className="font-bold text-slate-900 hover:text-indigo-600"
+                      className="font-bold text-(--page-text) hover:text-(--brand-text)"
                     >
                       {t.name}
                     </Link>
-                    <span className="text-slate-500">{t.project}</span>
+                    <span className="text-muted">{t.project}</span>
                   </div>
                   <div className="flex flex-wrap gap-1 mt-1.5">
                     {badges.slice(0, 3).map((b, idx) => (
-                      <span
-                        key={idx}
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                          b.severity === "high"
-                            ? "bg-rose-50 text-rose-700 border border-rose-200"
-                            : b.severity === "positive"
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                              : "bg-amber-50 text-amber-800 border border-amber-200"
-                        }`}
-                      >
-                        {b.label}
-                      </span>
+                      <StatusBadge key={idx} label={b.label}
+                        tone={b.severity === "high" ? "danger" : b.severity === "positive" ? "success" : "warm"} />
                     ))}
                   </div>
                 </div>
                 <Link
                   href={`/teachers/${t.id}`}
-                  className="text-xs px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold shrink-0"
+                  className="text-xs btn-secondary shrink-0 text-xs font-semibold"
                 >
                   查看
                 </Link>
@@ -536,7 +511,7 @@ export default function DashboardPage() {
           })}
         </div>
       )}
-    </div>
+    </BentoCard>
   );
 
   const pendingTransfers = teachers.filter(t => Boolean(t.pendingTransferProject));
@@ -563,35 +538,31 @@ export default function DashboardPage() {
     <ModalPortal open={Boolean(activeTicket)} onClose={() => setActiveTicket(null)}>
       {activeTicket && (
         <form onSubmit={handleSaveTicketReply} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+          <h2 className="text-lg font-extrabold text-(--page-text) flex items-center gap-2">
             <span>
               处理适应期求助：{activeTicket.isAnonymous ? "匿名新教师" : activeTicket.teacher.name}（
               {activeTicket.category}）
             </span>
             {activeTicket.isAnonymous && (
-              <span className="px-2 py-0.5 rounded-full bg-slate-800 text-white text-[10px]">
-                匿名保护
-              </span>
+              <StatusBadge tone="neutral" label="匿名保护" className="shrink-0" />
             )}
           </h2>
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+          <div className="p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) text-xs text-secondary">
             <strong>新师原话：</strong>
             {activeTicket.content}
           </div>
           <div className="text-xs">
-            <label className="block font-semibold text-slate-600 mb-1">跟进状态</label>
-            <select
+            <SelectField label="跟进状态"
               value={ticketReplyForm.status}
               onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
-              className="input-refined w-full px-3 py-2"
             >
               <option value="待跟进">待跟进</option>
               <option value="跟进中">跟进中</option>
               <option value="已解决">已解决</option>
-            </select>
+            </SelectField>
           </div>
           <div className="text-xs">
-            <label className="block font-semibold text-slate-600 mb-1">回复新师（新师本人可见）</label>
+            <label className="block font-semibold text-secondary mb-1">回复新师（新师本人可见）</label>
             <textarea
               rows={2}
               value={ticketReplyForm.replyToTeacher}
@@ -603,7 +574,7 @@ export default function DashboardPage() {
             />
           </div>
           <div className="text-xs">
-            <label className="block font-semibold text-slate-600 mb-1">内部跟进记录（新师不可见）</label>
+            <label className="block font-semibold text-secondary mb-1">内部跟进记录（新师不可见）</label>
             <textarea
               rows={2}
               value={ticketReplyForm.handlerNote}
@@ -618,7 +589,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => setActiveTicket(null)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="btn-secondary text-sm"
             >
               取消
             </button>
@@ -636,49 +607,36 @@ export default function DashboardPage() {
 
   const renderSupportTicketsCard = () =>
     supportTickets.length > 0 && (
-      <div id="support-queue" className="card-surface scroll-mt-24 p-5 space-y-3 border-rose-200/80">
+      <BentoCard id="support-queue" className="min-w-0 scroll-mt-24 space-y-3 border-(--danger-border)">
         <div className="flex items-center justify-between">
-          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-            <MessageCircleHeart className="w-4 h-4 text-rose-500" />
+          <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+            <MessageCircleHeart className="w-4 h-4 text-(--danger-text)" />
             新师私密适应求助（待跟进）
           </h2>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold">
-            {openTickets.length} / {supportTickets.length}
-          </span>
+          <StatusBadge tone="danger" label={`${openTickets.length} / ${supportTickets.length}`} />
         </div>
         <div className="space-y-2 max-h-60 overflow-y-auto">
           {supportTickets.map((tk) => (
             <div
               key={tk.id}
-              className="p-3 rounded-xl bg-rose-50/40 border border-rose-200/80 text-xs space-y-1.5"
+              className="p-3 rounded-xl bg-(--danger-soft) border border-(--danger-border) text-xs space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <strong className="text-slate-900">
+                  <strong className="text-(--page-text)">
                     {tk.isAnonymous ? "匿名新教师" : tk.teacher.name}
                   </strong>
                   {tk.isAnonymous && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold">
-                      匿名保护
-                    </span>
+                    <StatusBadge tone="neutral" label="匿名保护" className="shrink-0" />
                   )}
-                  <span className="text-slate-500">
+                  <span className="text-muted">
                     {tk.teacher.project} · {tk.category}
                   </span>
                 </div>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                    tk.status === "已解决"
-                      ? "bg-emerald-100 text-emerald-800"
-                      : tk.status === "跟进中"
-                        ? "bg-amber-100 text-amber-800"
-                        : "bg-rose-100 text-rose-700"
-                  }`}
-                >
-                  {tk.status}
-                </span>
+                <StatusBadge className="shrink-0" label={tk.status}
+                  tone={tk.status === "已解决" ? "success" : tk.status === "跟进中" ? "warm" : "danger"} />
               </div>
-              <div className="text-slate-700 line-clamp-2">{tk.content}</div>
+              <div className="text-secondary line-clamp-2">{tk.content}</div>
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -690,7 +648,7 @@ export default function DashboardPage() {
                       replyToTeacher: tk.replyToTeacher || "",
                     });
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:border-rose-400 text-rose-700 font-semibold cursor-pointer"
+                  className="btn-secondary font-semibold"
                 >
                   {tk.replyToTeacher ? "更新跟进" : "回复与跟进"}
                 </button>
@@ -698,18 +656,18 @@ export default function DashboardPage() {
             </div>
           ))}
         </div>
-      </div>
+      </BentoCard>
     );
 
   const renderDynamicAlertsCard = () =>
     pendingAlerts.length > 0 && (
-      <div id="alert-queue" className="card-surface scroll-mt-24 p-5 space-y-3 border-amber-200/80">
+      <BentoCard id="alert-queue" className="min-w-0 scroll-mt-24 space-y-3 border-(--warm-border)">
         <div className="flex items-center justify-between">
-          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-            <BellRing className="w-4 h-4 text-amber-600" />
+          <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+            <BellRing className="w-4 h-4 text-(--warm-text)" />
             需协助与自动亮灯提醒
           </h2>
-          <Link href="/mentors" className="text-xs text-amber-800 font-bold hover:underline">
+          <Link href="/mentors" className="text-xs text-(--warm-text) font-bold hover:underline">
             {pendingAlerts.length} 条待协同 →
           </Link>
         </div>
@@ -718,46 +676,42 @@ export default function DashboardPage() {
             <Link
               key={al.id}
               href={`/teachers/${al.teacher.id}?tab=mentor`}
-              className="block p-2.5 rounded-xl bg-amber-50/50 border border-amber-200 text-xs hover:bg-amber-100/50 transition-colors"
+              className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
             >
-              <div className="flex justify-between font-bold text-slate-900">
+              <div className="flex justify-between font-bold text-(--page-text)">
                 <span>
                   {al.teacher.name} · {al.teacher.project}
                 </span>
-                <span className="text-slate-400 font-normal">{al.logDate}</span>
+                <span className="text-muted font-normal">{al.logDate}</span>
               </div>
               {(al.assistType || al.autoAlertReason) && (
                 <div className="flex flex-wrap gap-1 mt-1">
                   {al.assistType && (
-                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-semibold">
-                      需协助：{al.assistType}
-                    </span>
+                    <StatusBadge label={`需协助：${al.assistType}`} />
                   )}
                   {al.autoAlertReason && (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
-                      自动亮灯：{al.autoAlertReason}
-                    </span>
+                    <StatusBadge tone="warm" label={`自动亮灯：${al.autoAlertReason}`} />
                   )}
                 </div>
               )}
-              <div className="text-amber-950 mt-0.5 line-clamp-2">
+              <div className="text-(--warm-text) mt-0.5 line-clamp-2">
                 {al.logType}（{al.authorName}）：{al.improvements || "需跨角色协助跟进"}
               </div>
             </Link>
           ))}
         </div>
-      </div>
+      </BentoCard>
     );
 
   const renderTransferConfirmCard = () =>
     pendingTransfers.length > 0 && (
-      <div className="card-surface p-5 space-y-3 border-amber-200/80">
+      <BentoCard className="min-w-0 space-y-3 border-(--warm-border)">
         <div className="flex items-center justify-between">
-          <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-            <ArrowRightLeft className="w-4 h-4 text-amber-600" />
+          <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+            <ArrowRightLeft className="w-4 h-4 text-(--warm-text)" />
             待确认跨项目转岗接收
           </h2>
-          <Link href="/admissions?queue=transfer" className="text-xs text-indigo-600 font-bold hover:underline">
+          <Link href="/admissions?queue=transfer" className="text-xs text-brand font-bold hover:underline">
             前往确认 →
           </Link>
         </div>
@@ -766,47 +720,45 @@ export default function DashboardPage() {
             <Link
               key={t.id}
               href={`/admissions?queue=transfer&candidate=${t.id}`}
-              className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs hover:bg-amber-100/60"
+              className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft)"
             >
-              <div className="font-bold text-slate-900">
+              <div className="font-bold text-(--page-text)">
                 {t.name}：{t.project} → {t.pendingTransferProject}
               </div>
-              <div className="text-slate-600 mt-0.5">
+              <div className="text-secondary mt-0.5">
                 发起人：{t.transferRequestedBy || "原项目主管"}
               </div>
             </Link>
           ))}
         </div>
-      </div>
+      </BentoCard>
     );
 
   const renderIncompleteCard = (items: IncompleteTeacher[], defaultTab: string) =>
     items.length > 0 && (
-      <div className="card-surface p-5 space-y-2.5">
-        <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+      <BentoCard className="min-w-0 space-y-2.5">
+        <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
           <span className="flex items-center gap-1.5">
-            <FileWarning className="w-4 h-4 text-amber-600" />
+            <FileWarning className="w-4 h-4 text-(--warm-text)" />
             档案待补全提醒
           </span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold">
-            {items.length}
-          </span>
+          <StatusBadge tone="warm" label={`${items.length}`} />
         </h2>
         <div className="space-y-2 max-h-52 overflow-y-auto">
           {items.map((item) => (
             <Link
               key={item.id}
               href={`/teachers/${item.id}?tab=${defaultTab}`}
-              className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs hover:bg-amber-100/70 transition-colors"
+              className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
             >
-              <div className="font-bold text-slate-900">
+              <div className="font-bold text-(--page-text)">
                 {item.name} · {item.project}
               </div>
-              <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+              <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
             </Link>
           ))}
         </div>
-      </div>
+      </BentoCard>
     );
 
   // ------------------------------------------------------------------
@@ -852,34 +804,32 @@ export default function DashboardPage() {
 
           <div className="space-y-4">
             {(effectiveRole !== "principal" || savedMetrics.length > 0) && (
-            <div className="card-surface p-5 space-y-3">
+            <BentoCard className="min-w-0 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <Bookmark className="w-4 h-4 text-indigo-600" />
+                <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+                  <Bookmark className="w-4 h-4 text-brand" />
                   我关注的重点追踪指标
                 </h2>
-                <Link href="/analytics" className="text-xs text-indigo-600 font-semibold hover:underline">
+                <Link href="/analytics" className="text-xs text-brand font-semibold hover:underline">
                   管理指标
                 </Link>
               </div>
               {savedMetrics.length === 0 ? (
-                <div className="text-xs text-slate-400 py-3">
-                  暂未固定追踪指标，可在「人才分析」中一键固定关注的流失/留存规律。
-                </div>
+                <EmptyState compact illustration="compass" title="暂未固定追踪指标，可在「人才分析」中一键固定关注的流失/留存规律。" />
               ) : (
                 <div className="space-y-2">
                   {savedMetrics.map((m) => (
                     <Link
                       key={m.id}
                       href="/analytics"
-                      className="block p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs hover:border-indigo-300 transition-colors"
+                      className="block p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) text-xs hover:border-(--brand-color) transition-colors"
                     >
-                      <div className="font-bold text-slate-900">{m.name}</div>
-                      <div className="text-slate-600 mt-1 flex items-center justify-between">
+                      <div className="font-bold text-(--page-text)">{m.name}</div>
+                      <div className="text-secondary mt-1 flex items-center justify-between">
                         <span>符合 {m.total} 人</span>
                         <span
                           className={`font-bold ${
-                            m.focusTarget === "retention" ? "text-emerald-700" : "text-rose-600"
+                            m.focusTarget === "retention" ? "text-(--growth-text)" : "text-(--danger-text)"
                           }`}
                         >
                           {m.focusTarget === "retention"
@@ -891,25 +841,23 @@ export default function DashboardPage() {
                   ))}
                 </div>
               )}
-            </div>
+            </BentoCard>
             )}
 
             {canReview && pendingApproval.length > 0 && (
-              <div id="review-queue" className="card-surface scroll-mt-24 p-5 space-y-3">
-                <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+              <BentoCard id="review-queue" className="min-w-0 scroll-mt-24 space-y-3">
+                <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
                   <span>转正审批与复核</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
-                    {pendingApproval.length}
-                  </span>
+                  <StatusBadge tone="brand" label={`${pendingApproval.length}`} />
                 </h2>
                 {pendingApproval.map((t) => (
                   <div
                     key={t.id}
-                    className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/70 flex items-center justify-between gap-2"
+                    className="p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between gap-2"
                   >
                     <div>
-                      <div className="text-sm font-bold text-slate-900">{t.name}</div>
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-sm font-bold text-(--page-text)">{t.name}</div>
+                      <div className="text-[11px] text-secondary">
                         {t.project} · {t.probationReview?.status} · {t.probationReview?.mentorRecommend}
                       </div>
                     </div>
@@ -921,7 +869,7 @@ export default function DashboardPage() {
                     </Link>
                   </div>
                 ))}
-              </div>
+              </BentoCard>
             )}
 
             {renderSupportTicketsCard()}
@@ -948,29 +896,27 @@ export default function DashboardPage() {
           today={businessDate()} early={mentorOverdueDays} late={lateDays}
           examCount={pendingFinalDecision.filter(t => scope.includes(t.project)).length} />
         {scopedIncomplete.length > 0 && (
-          <details className="card-surface p-4">
-            <summary className="cursor-pointer text-sm font-bold text-slate-700 flex items-center gap-1.5">
-              <FileWarning className="w-4 h-4 text-amber-600" />
+          <SmoothDisclosure className="card-surface p-4" summary={
+            <span className="inline-flex items-center gap-1.5">
+              <FileWarning className="w-4 h-4 text-(--warm-text)" />
               档案待补全提醒
-              <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold">
-                {scopedIncomplete.length}
-              </span>
-            </summary>
+              <StatusBadge tone="warm" label={`${scopedIncomplete.length}`} />
+            </span>}>
             <div className="mt-3 space-y-2 max-h-52 overflow-y-auto">
               {scopedIncomplete.map((item) => (
                 <Link
                   key={item.id}
                   href={`/teachers/${item.id}?tab=mentor`}
-                  className="block p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs hover:bg-amber-100/70 transition-colors"
+                  className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
                 >
-                  <div className="font-bold text-slate-900">
+                  <div className="font-bold text-(--page-text)">
                     {item.name} · {item.project}
                   </div>
-                  <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+                  <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
                 </Link>
               ))}
             </div>
-          </details>
+          </SmoothDisclosure>
         )}
       </PageWrapper>
     );
@@ -991,7 +937,7 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             {user.name} · 导师调度工作台
           </h1>
           <Link
@@ -1003,71 +949,79 @@ export default function DashboardPage() {
         </div>
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">待分配导师新师</div>
-            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-              <AnimatedNumber value={unassignedTeachers.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard tone="brand" className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">待分配导师新师</div>
+              <div className="text-3xl font-extrabold text-brand mt-1.5">
+                <AnimatedNumber value={unassignedTeachers.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">
-              超 {mentorOverdueDays} 天未交记录导师
-            </div>
-            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-              <AnimatedNumber value={overdueMentors.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">
+                超 {mentorOverdueDays} 天未交记录导师
+              </div>
+              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+                <AnimatedNumber value={overdueMentors.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">导师池剩余空位</div>
-            <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
-              <AnimatedNumber value={availableMentorSlots} suffix=" 席" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">导师池剩余空位</div>
+              <div className="text-3xl font-extrabold text-brand mt-1.5">
+                <AnimatedNumber value={availableMentorSlots} suffix=" 席" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">导师团队累计转正</div>
-            <div className="text-3xl font-extrabold text-emerald-700 mt-1.5">
-              <AnimatedNumber value={mentorTotalReg} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">导师团队累计转正</div>
+              <div className="text-3xl font-extrabold text-(--growth-text) mt-1.5">
+                <AnimatedNumber value={mentorTotalReg} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
         </StaggerGrid>
 
         <Link
           href="/mentors"
-          className="block card-surface p-4 hover:border-indigo-300 transition-colors"
+          className="block card-surface p-4 hover:border-(--brand-color) transition-colors"
         >
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-700">
-            <strong className="text-slate-900">导师培养执行概览</strong>
-            <span>待确认交接 <b className="text-indigo-700">{pendingHandoff.length}</b> 人</span>
-            <span>待验证练习目标 <b className="text-indigo-700">{pendingVerifyGoals.length}</b> 人</span>
-            <span>待导师复查支持 <b className="text-indigo-700">{pendingRecheck.length}</b> 人</span>
-            <span className="ml-auto text-xs font-semibold text-indigo-600">进入导师管理台 →</span>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-secondary">
+            <strong className="text-(--page-text)">导师培养执行概览</strong>
+            <span>待确认交接 <b className="text-brand">{pendingHandoff.length}</b> 人</span>
+            <span>待验证练习目标 <b className="text-brand">{pendingVerifyGoals.length}</b> 人</span>
+            <span>待导师复查支持 <b className="text-brand">{pendingRecheck.length}</b> 人</span>
+            <span className="ml-auto text-xs font-semibold text-brand">进入导师管理台 →</span>
           </div>
         </Link>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            <div className="card-surface p-6 space-y-3">
+            <BentoCard className="min-w-0 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <UserCog className="w-4 h-4 text-indigo-600" />
+                <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                  <UserCog className="w-4 h-4 text-brand" />
                   待分配导师新师池
                 </h2>
-                <Link href="/mentors" className="text-xs font-semibold text-indigo-600 hover:underline">
+                <Link href="/mentors" className="text-xs font-semibold text-brand hover:underline">
                   去一键分配 →
                 </Link>
               </div>
               {unassignedTeachers.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">当前无待分配导师新师</div>
+                <EmptyState compact illustration="caught-up" title="当前无待分配导师新师" />
               ) : (
                 <div className="space-y-2.5">
                   {unassignedTeachers.map((t) => (
                     <div
                       key={t.id}
-                      className="p-3.5 rounded-xl bg-indigo-50/50 border border-indigo-200/80 flex items-center justify-between text-xs"
+                      className="p-3.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between text-xs"
                     >
                       <div>
-                        <strong className="text-slate-900 text-sm">{t.name}</strong>
-                        <span className="text-slate-600 ml-2">
+                        <strong className="text-(--page-text) text-sm">{t.name}</strong>
+                        <span className="text-secondary ml-2">
                           {t.project} · {t.classRole} · {t.stage}
                         </span>
                       </div>
@@ -1081,27 +1035,25 @@ export default function DashboardPage() {
                   ))}
                 </div>
               )}
-            </div>
+            </BentoCard>
 
-            <div className="card-surface p-6 space-y-3">
-              <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
+            <BentoCard className="min-w-0 space-y-3">
+              <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
                 超 {mentorOverdueDays} 天未提交磨课/督课催办名单
               </h2>
               {overdueMentors.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">
-                  所有带教导师近 {mentorOverdueDays} 天均有磨课或督课记录
-                </div>
+                <EmptyState compact illustration="caught-up" title={`所有带教导师近 ${mentorOverdueDays} 天均有磨课或督课记录`} />
               ) : (
                 <div className="space-y-2.5">
                   {overdueMentors.map((m) => (
                     <div
                       key={m.id}
-                      className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3 text-xs"
+                      className="p-3.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) flex items-center justify-between gap-3 text-xs"
                     >
                       <div>
-                        <div className="font-bold text-slate-900 text-sm">导师：{m.name}</div>
-                        <div className="text-amber-900 mt-0.5">
+                        <div className="font-bold text-(--page-text) text-sm">导师：{m.name}</div>
+                        <div className="text-(--warm-text) mt-0.5">
                           超期未记录新师：
                           {m.overdueMentees
                             .map((t) => `${t.name}（上次：${t.lastLogDate}）`)
@@ -1110,7 +1062,7 @@ export default function DashboardPage() {
                       </div>
                       <Link
                         href="/mentors"
-                        className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold whitespace-nowrap"
+                        className="btn-secondary whitespace-nowrap font-semibold"
                       >
                         去跟盯处理
                       </Link>
@@ -1118,30 +1070,31 @@ export default function DashboardPage() {
                   ))}
                 </div>
               )}
-            </div>
+            </BentoCard>
           </div>
 
           <div className="space-y-4">
             {renderSupportTicketsCard()}
             {renderDynamicAlertsCard()}
             {renderTransferConfirmCard()}
-            <div className="card-surface p-6 space-y-3">
-              <h2 className="font-bold text-slate-900 text-sm">导师团队带教负载</h2>
+            <BentoCard className="min-w-0 space-y-3">
+              <h2 className="font-bold text-(--page-text) text-sm">导师团队带教负载</h2>
+              {!mentorsList.length && <EmptyState compact illustration="garden" title="暂无导师负载数据" />}
               <div className="space-y-3 text-xs">
                 {mentorsList.map((m) => (
                   <div key={m.id} className="space-y-1">
                     <div className="flex justify-between">
-                      <span className="font-semibold text-slate-800">
+                      <span className="font-semibold text-(--page-text)">
                         {m.name}（{m.project}）
                       </span>
-                      <span className="text-slate-500">
+                      <span className="text-muted">
                         在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
                       </span>
                     </div>
-                    <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
                       <div
                         className={`h-full rounded-full ${
-                          m.activeCount >= m.maxCapacity ? "bg-rose-500" : "bg-indigo-500"
+                          m.activeCount >= m.maxCapacity ? "bg-(--danger-color)" : "bg-(--brand-color)"
                         }`}
                         style={{
                           width: `${Math.min(100, Math.round((m.activeCount / m.maxCapacity) * 100))}%`,
@@ -1151,7 +1104,7 @@ export default function DashboardPage() {
                   </div>
                 ))}
               </div>
-            </div>
+            </BentoCard>
           </div>
         </div>
         {renderTicketModal()}
@@ -1186,21 +1139,21 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
           </h1>
           <div className="flex flex-wrap gap-2">
             <Link
               href="/preservice"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+              className="btn-secondary text-xs font-semibold"
             >
-              <MessageCircleHeart className="w-4 h-4 text-teal-600" /> 心得与请假审阅
+              <MessageCircleHeart className="w-4 h-4 text-brand" /> 心得与请假审阅
             </Link>
             <Link
               href="/onboarding-camp"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+              className="btn-secondary text-xs font-semibold"
             >
-              <BookOpenText className="w-4 h-4 text-indigo-600" /> 岗前训练营
+              <BookOpenText className="w-4 h-4 text-brand" /> 岗前训练营
             </Link>
             <Link
               href="/preservice"
@@ -1210,62 +1163,70 @@ export default function DashboardPage() {
             </Link>
             <Link
               href="/final-exam"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+              className="btn-secondary text-xs font-semibold"
             >
-              <Award className="w-4 h-4 text-indigo-600" /> 终试抽签与排班
+              <Award className="w-4 h-4 text-brand" /> 终试抽签与排班
             </Link>
           </div>
         </div>
         {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">进行中培训期次</div>
-            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
-              <AnimatedNumber value={activeCohorts.length} suffix=" 期" />
-            </div>
+          <StaggerItem>
+            <BentoCard tone="brand" className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">进行中培训期次</div>
+              <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
+                <AnimatedNumber value={activeCohorts.length} suffix=" 期" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">在营培训学员</div>
-            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-              <AnimatedNumber value={inPreService.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">在营培训学员</div>
+              <div className="text-3xl font-extrabold text-brand mt-1.5">
+                <AnimatedNumber value={inPreService.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">
-              低于本期积分线预警
-            </div>
-            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-              <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">
+                低于本期积分线预警
+              </div>
+              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+                <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">终试通过待移交</div>
-            <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
-              <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">终试通过待移交</div>
+              <div className="text-3xl font-extrabold text-brand mt-1.5">
+                <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
         </StaggerGrid>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            <div className="card-surface p-6 space-y-3">
+            <BentoCard className="min-w-0 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <Award className="w-4 h-4 text-indigo-600" />
+                <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                  <Award className="w-4 h-4 text-brand" />
                   各期次训练营概况
                 </h2>
-                <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+                <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
                   管理期次 →
                 </Link>
               </div>
               {cohortRows.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">暂无培训期次</div>
+                <EmptyState compact illustration="garden" title="暂无培训期次" />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[560px] text-left text-xs">
-                    <thead className="text-slate-500">
-                      <tr className="border-b border-slate-200">
+                    <thead className="text-muted">
+                      <tr className="border-b border-(--border-subtle)">
                         <th className="py-2.5 pr-3 font-medium">期次</th>
                         <th className="py-2.5 pr-3 font-medium">关联档案</th>
                         <th className="py-2.5 pr-3 font-medium">在营人数</th>
@@ -1274,30 +1235,30 @@ export default function DashboardPage() {
                         <th className="py-2.5 font-medium">淘汰人数</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
+                    <tbody className="divide-y divide-(--border-subtle)">
                       {cohortRows.map((row) => (
-                        <tr key={row.cohort.id} className="hover:bg-slate-50/60">
-                          <td className="py-2.5 pr-3 font-bold text-slate-900">{row.cohort.name}</td>
+                        <tr key={row.cohort.id} className="hover:bg-(--surface-hover)">
+                          <td className="py-2.5 pr-3 font-bold text-(--page-text)">{row.cohort.name}</td>
                           <td className="py-2.5 pr-3">{row.members}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-indigo-700">{row.inCamp}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-emerald-700">{row.reached}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-amber-700">{row.waitingAdmission}</td>
-                          <td className="py-2.5 font-semibold text-rose-600">{row.eliminated}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-brand">{row.inCamp}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-(--growth-text)">{row.reached}</td>
+                          <td className="py-2.5 pr-3 font-semibold text-(--warm-text)">{row.waitingAdmission}</td>
+                          <td className="py-2.5 font-semibold text-(--danger-text)">{row.eliminated}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               )}
-            </div>
+            </BentoCard>
 
-            <div className="card-surface p-6 space-y-3">
+            <BentoCard className="min-w-0 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                  <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+                <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-brand" />
                   在营期次进度与未达标预警
                 </h2>
-                <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+                <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
                   管理期次与打分 →
                 </Link>
               </div>
@@ -1306,20 +1267,18 @@ export default function DashboardPage() {
                   {activeCohorts.map((c) => (
                     <div
                       key={c.id}
-                      className="px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs flex items-center gap-2"
+                      className="px-3 py-2 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs flex items-center gap-2"
                     >
-                      <strong className="text-indigo-950">{c.name}</strong>
-                      <span className="text-indigo-700">{c.businessLine}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-white text-[10px] font-semibold">
-                        {c.drawLocked ? "已抽签锁定" : "待抽签"}
-                      </span>
+                      <strong className="text-brand">{c.name}</strong>
+                      <span className="text-brand">{c.businessLine}</span>
+                      <StatusBadge tone={c.drawLocked ? "success" : "warm"} label={c.drawLocked ? "已抽签锁定" : "待抽签"} />
                     </div>
                   ))}
                 </div>
               )}
 
               {inPreService.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">当前无在营培训学员</div>
+                <EmptyState compact illustration="caught-up" title="当前无在营培训学员" />
               ) : (
                 <div className="space-y-2.5">
                   {inPreService.map((t) => {
@@ -1331,34 +1290,32 @@ export default function DashboardPage() {
                         key={t.id}
                         className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
                           below
-                            ? "bg-rose-50/60 border-rose-200"
-                            : "bg-slate-50 border-slate-200/80"
+                            ? "bg-(--danger-soft) border-(--danger-border)"
+                            : "bg-(--surface-subtle) border-(--border-subtle)"
                         }`}
                       >
                         <div className="flex items-center gap-3">
                           {noThreshold ? (
-                            <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800">
-                              免门槛直通
-                            </span>
+                            <StatusBadge tone="success" label="免门槛直通" className="whitespace-nowrap" />
                           ) : (
                           <ScoreRing
                             value={pts}
                             max={Math.max(55, t.cohort?.pointsThreshold ?? pointsThreshold, pts)}
                             size={42}
                             strokeWidth={4}
-                            color={below ? "#f43f5e" : "#10b981"}
+                            color={below ? "var(--danger-color)" : "var(--growth-color)"}
                           />
                           )}
                           <div>
-                            <div className="font-bold text-slate-900 text-sm">{t.name}</div>
-                            <div className="text-slate-600 mt-0.5">
+                            <div className="font-bold text-(--page-text) text-sm">{t.name}</div>
+                            <div className="text-secondary mt-0.5">
                               {t.project} · 功底测 {t.preService?.subjectTestScore ?? "未录入"} 分
                             </div>
                           </div>
                         </div>
                         <Link
                           href={`/teachers/${t.id}?tab=preservice`}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold"
+                          className="btn-secondary whitespace-nowrap font-semibold"
                         >
                           查看明细
                         </Link>
@@ -1367,34 +1324,32 @@ export default function DashboardPage() {
                   })}
                 </div>
               )}
-            </div>
+            </BentoCard>
           </div>
 
           <div className="space-y-4">
-            <div className="card-surface p-5 space-y-2.5">
-              <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+            <BentoCard className="min-w-0 space-y-2.5">
+              <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
                 <span>终试已通过待移交</span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold">
-                  {pendingOnboard.length}
-                </span>
+                <StatusBadge tone="success" label={`${pendingOnboard.length}`} />
               </h2>
               {pendingOnboard.length === 0 ? (
-                <div className="text-xs text-slate-400 py-3">暂无待移交学员</div>
+                <EmptyState compact illustration="caught-up" title="暂无待移交学员" />
               ) : (
                 pendingOnboard.map((t) => (
                   <Link
                     key={t.id}
                     href={`/teachers/${t.id}?tab=preservice`}
-                    className="block p-3 rounded-xl bg-teal-50/60 border border-teal-200/70 text-xs"
+                    className="block p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs"
                   >
-                    <div className="font-bold text-slate-900">{t.name}</div>
-                    <div className="text-slate-600 mt-0.5">
+                    <div className="font-bold text-(--page-text)">{t.name}</div>
+                    <div className="text-secondary mt-0.5">
                       {t.project} · {t.classRole} · {t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}
                     </div>
                   </Link>
                 ))
               )}
-            </div>
+            </BentoCard>
             {renderIncompleteCard(incompleteTeachers, "preservice")}
           </div>
         </div>
@@ -1410,7 +1365,7 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-6">
         {renderRoleViewSwitcher()}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             {user.name} · 培训师授课与终试拍板台
           </h1>
           <div className="flex flex-wrap gap-2">
@@ -1422,56 +1377,64 @@ export default function DashboardPage() {
             </Link>
             <Link
               href="/final-exam"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+              className="btn-secondary text-xs font-semibold"
             >
-              <Award className="w-4 h-4 text-indigo-600" /> 终试评委打分与拍板
+              <Award className="w-4 h-4 text-brand" /> 终试评委打分与拍板
             </Link>
           </div>
         </div>
         {renderAdmissionBanner()}
 
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">在营培训学员</div>
-            <div className="text-3xl font-extrabold text-slate-900 mt-1.5">
-              <AnimatedNumber value={inPreService.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard tone="brand" className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">在营培训学员</div>
+              <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
+                <AnimatedNumber value={inPreService.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">待录学科功底测</div>
-            <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
-              <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">待录学科功底测</div>
+              <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
+                <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">
-              积分临界预警（不高于本期门槛）
-            </div>
-            <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-              <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">
+                积分临界预警（不高于本期门槛）
+              </div>
+              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+                <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
-          <StaggerItem className="card-surface p-5">
-            <div className="text-xs font-semibold text-slate-500">终试待我打分人数</div>
-            <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-              <AnimatedNumber value={pendingMyExamScore.length} suffix=" 人" />
-            </div>
+          <StaggerItem>
+            <BentoCard className="h-full tabular-nums">
+              <div className="text-xs font-semibold text-muted">终试待我打分人数</div>
+              <div className="text-3xl font-extrabold text-brand mt-1.5">
+                <AnimatedNumber value={pendingMyExamScore.length} suffix=" 人" />
+              </div>
+            </BentoCard>
           </StaggerItem>
         </StaggerGrid>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 card-surface p-6 space-y-3">
+          <BentoCard className="min-w-0 lg:col-span-2 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                <ClipboardCheck className="w-4 h-4 text-indigo-600" />
+              <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-brand" />
                 在营学员积分与功底测速览
               </h2>
-              <Link href="/preservice" className="text-xs font-semibold text-indigo-600 hover:underline">
+              <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
                 进入全班打分表 →
               </Link>
             </div>
             {inPreService.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">当前无在营培训学员</div>
+              <EmptyState compact illustration="caught-up" title="当前无在营培训学员" />
             ) : (
               <div className="space-y-2.5">
                 {inPreService.map((t) => {
@@ -1481,25 +1444,23 @@ export default function DashboardPage() {
                   return (
                     <div
                       key={t.id}
-                      className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-center justify-between gap-3 text-xs"
+                      className="p-3.5 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) flex items-center justify-between gap-3 text-xs"
                     >
                       <div className="flex items-center gap-3">
                         {noThreshold ? (
-                          <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800">
-                            免门槛直通
-                          </span>
+                          <StatusBadge tone="success" label="免门槛直通" className="whitespace-nowrap" />
                         ) : (
                           <ScoreRing
                             value={pts}
                             max={Math.max(55, t.cohort?.pointsThreshold ?? pointsThreshold, pts)}
                             size={44}
                             strokeWidth={4}
-                            color={reached ? "#10b981" : "#f43f5e"}
+                            color={reached ? "var(--growth-color)" : "var(--danger-color)"}
                           />
                         )}
                         <div>
-                          <div className="font-bold text-slate-900 text-sm">{t.name}</div>
-                          <div className="text-slate-500 mt-0.5">
+                          <div className="font-bold text-(--page-text) text-sm">{t.name}</div>
+                          <div className="text-muted mt-0.5">
                             {t.project} · 功底测：
                             <strong>
                               {t.preService?.subjectTestScore != null
@@ -1511,7 +1472,7 @@ export default function DashboardPage() {
                       </div>
                       <Link
                         href={`/teachers/${t.id}?tab=preservice`}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:border-indigo-300 font-semibold"
+                        className="btn-secondary whitespace-nowrap font-semibold"
                       >
                         职前与终试
                       </Link>
@@ -1520,32 +1481,28 @@ export default function DashboardPage() {
                 })}
               </div>
             )}
-          </div>
+          </BentoCard>
 
-          <div className="card-surface p-6 space-y-3">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center justify-between">
+          <BentoCard className="min-w-0 space-y-3">
+            <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
               <span className="flex items-center gap-1.5">
-                <Award className="w-4 h-4 text-indigo-600" />
+                <Award className="w-4 h-4 text-brand" />
                 终试待我打分队列
               </span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
-                {pendingMyExamScore.length}
-              </span>
+              <StatusBadge tone="brand" label={`${pendingMyExamScore.length}`} />
             </h2>
             {pendingMyExamScore.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">
-                当前达线学员你均已完成终试评分
-              </div>
+              <EmptyState compact illustration="caught-up" title="当前达线学员你均已完成终试评分" />
             ) : (
               <div className="space-y-2">
                 {pendingMyExamScore.map((t) => (
                   <div
                     key={t.id}
-                    className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200/80 flex items-center justify-between text-xs"
+                    className="p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between text-xs"
                   >
                     <div>
-                      <div className="font-bold text-slate-900">{t.name}</div>
-                      <div className="text-slate-600 mt-0.5">
+                      <div className="font-bold text-(--page-text)">{t.name}</div>
+                      <div className="text-secondary mt-0.5">
                         {t.project} · 积分 {t.examEntry.points} 分
                       </div>
                     </div>
@@ -1559,7 +1516,7 @@ export default function DashboardPage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
         </div>
       </PageWrapper>
     );
@@ -1603,15 +1560,15 @@ export default function DashboardPage() {
     <PageWrapper className="space-y-6">
       {renderRoleViewSwitcher()}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+        <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
           {user.name} · {ROLES[effectiveRole]?.label || "人力工作台"}
         </h1>
         <div className="flex flex-wrap gap-2">
           <Link
             href="/admissions"
-            className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+            className="btn-secondary text-xs font-semibold"
           >
-            <CheckCircle2 className="w-4 h-4 text-teal-600" /> Gate 3 录用核验
+            <CheckCircle2 className="w-4 h-4 text-brand" /> Gate 3 录用核验
           </Link>
           {can("manage_teachers") && (
             <Link
@@ -1624,9 +1581,9 @@ export default function DashboardPage() {
           {can("view_analytics") && (
             <Link
               href="/analytics"
-              className="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-800 hover:border-indigo-300 text-xs font-semibold flex items-center gap-1.5"
+              className="btn-secondary text-xs font-semibold"
             >
-              <BarChart3 className="w-4 h-4 text-indigo-600" /> 进入人才分析
+              <BarChart3 className="w-4 h-4 text-brand" /> 进入人才分析
             </Link>
           )}
         </div>
@@ -1634,56 +1591,64 @@ export default function DashboardPage() {
       {renderAdmissionBanner()}
 
       <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">待办理入职</div>
-          <div className="text-3xl font-extrabold text-teal-700 mt-1.5">
-            <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
-          </div>
-        </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">试用期在职人数</div>
-          <div className="text-3xl font-extrabold text-indigo-700 mt-1.5">
-            <AnimatedNumber value={inProbation.length} suffix=" 人" />
-          </div>
-        </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">档案待补全人数</div>
-          <div className="text-3xl font-extrabold text-amber-600 mt-1.5">
-            <AnimatedNumber value={incompleteTeachers.length} suffix=" 人" />
-          </div>
-        </StaggerItem>
-        <StaggerItem className="card-surface p-5">
-          <div className="text-xs font-semibold text-slate-500">{shortChurnDays}天短期离职率</div>
-          <div className="text-3xl font-extrabold text-rose-600 mt-1.5">
-            {analyticsSummary?.overallTrueShortRate == null ? "—" : (
-              <AnimatedNumber value={analyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
-            )}
-            <div className="text-xs font-normal text-slate-500">
-              {analyticsSummary ? `已满观察期且结果可核实 ${analyticsSummary.shortChurnSample} 人` : "暂无统计"}
+        <StaggerItem>
+          <BentoCard tone="brand" className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">待办理入职</div>
+            <div className="text-3xl font-extrabold text-brand mt-1.5">
+              <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
             </div>
-          </div>
+          </BentoCard>
+        </StaggerItem>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">试用期在职人数</div>
+            <div className="text-3xl font-extrabold text-brand mt-1.5">
+              <AnimatedNumber value={inProbation.length} suffix=" 人" />
+            </div>
+          </BentoCard>
+        </StaggerItem>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">档案待补全人数</div>
+            <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
+              <AnimatedNumber value={incompleteTeachers.length} suffix=" 人" />
+            </div>
+          </BentoCard>
+        </StaggerItem>
+        <StaggerItem>
+          <BentoCard className="h-full tabular-nums">
+            <div className="text-xs font-semibold text-muted">{shortChurnDays}天短期离职率</div>
+            <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+              {analyticsSummary?.overallTrueShortRate == null ? "—" : (
+                <AnimatedNumber value={analyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
+              )}
+              <div className="text-xs font-normal text-muted">
+                {analyticsSummary ? `已满观察期且结果可核实 ${analyticsSummary.shortChurnSample} 人` : "暂无统计"}
+              </div>
+            </div>
+          </BentoCard>
         </StaggerItem>
       </StaggerGrid>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          <div className="card-surface p-6 space-y-3">
+          <BentoCard className="min-w-0 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-indigo-600" />
+              <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-brand" />
                 视图 B：招聘渠道转化漏斗
               </h2>
-              <span className="text-[11px] text-slate-500">
+              <span className="text-[11px] text-muted">
                 基于当前可见档案的前端统计，渠道缺失记为「渠道待补」
               </span>
             </div>
             {channelFunnel.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">暂无可统计的档案数据</div>
+              <EmptyState compact illustration="garden" title="暂无可统计的档案数据" />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[640px] text-left text-xs">
-                  <thead className="text-slate-500">
-                    <tr className="border-b border-slate-200">
+                  <thead className="text-muted">
+                    <tr className="border-b border-(--border-subtle)">
                       <th className="py-2.5 pr-3 font-medium">招聘渠道</th>
                       <th className="py-2.5 pr-3 font-medium">建档人数</th>
                       <th className="py-2.5 pr-3 font-medium">在营/录用推进</th>
@@ -1692,15 +1657,15 @@ export default function DashboardPage() {
                       <th className="py-2.5 font-medium">已入职转化率</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-(--border-subtle)">
                     {channelFunnel.map((row) => (
-                      <tr key={row.channel} className="hover:bg-slate-50/60">
-                        <td className="py-2.5 pr-3 font-bold text-slate-900">{row.channel}</td>
+                      <tr key={row.channel} className="hover:bg-(--surface-hover)">
+                        <td className="py-2.5 pr-3 font-bold text-(--page-text)">{row.channel}</td>
                         <td className="py-2.5 pr-3">{row.total}</td>
                         <td className="py-2.5 pr-3">{row.advanced}</td>
                         <td className="py-2.5 pr-3">{row.onboarded}</td>
-                        <td className="py-2.5 pr-3 font-semibold text-indigo-700">{row.currentActive}</td>
-                        <td className="py-2.5 font-semibold text-emerald-700">
+                        <td className="py-2.5 pr-3 font-semibold text-brand">{row.currentActive}</td>
+                        <td className="py-2.5 font-semibold text-(--growth-text)">
                           {row.total ? Math.round((row.onboarded / row.total) * 100) : 0}%
                         </td>
                       </tr>
@@ -1709,43 +1674,39 @@ export default function DashboardPage() {
                 </table>
               </div>
             )}
-          </div>
+          </BentoCard>
 
-          <div className="card-surface p-6 space-y-3">
+          <BentoCard className="min-w-0 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-slate-900 flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-teal-600" />
+              <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+                <UserPlus className="w-4 h-4 text-brand" />
                 待办理入职清单
               </h2>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-700 font-bold">
-                {pendingOnboard.length} 人待办
-              </span>
+              <StatusBadge tone="success" label={`${pendingOnboard.length} 人待办`} />
             </div>
             {pendingOnboard.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">暂无待入职人员</div>
+              <EmptyState compact illustration="caught-up" title="暂无待入职人员" />
             ) : (
               <div className="space-y-2.5">
                 {pendingOnboard.map((t) => (
                   <div
                     key={t.id}
-                    className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80 flex items-center justify-between gap-3 text-xs"
+                    className="p-3.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between gap-3 text-xs"
                   >
                     <div>
-                      <div className="text-sm font-bold text-slate-900">
+                      <div className="text-sm font-bold text-(--page-text)">
                         {t.name}
                         {daysSince(t) != null && (
-                          <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
-                            等待 {daysSince(t)} 天
-                          </span>
+                          <StatusBadge tone="warm" label={`等待 ${daysSince(t)} 天`} className="ml-2" />
                         )}
                       </div>
-                      <div className="text-slate-600 mt-0.5">
+                      <div className="text-secondary mt-0.5">
                         {t.project} · {t.classRole} · 终试通过
                       </div>
                     </div>
                     <Link
                       href={`/teachers/${t.id}?tab=profile`}
-                      className="px-3.5 py-1.5 rounded-lg bg-teal-600 text-white font-semibold whitespace-nowrap"
+                      className="px-3.5 py-1.5 rounded-lg btn-primary-glow font-semibold whitespace-nowrap"
                     >
                       办理入职
                     </Link>
@@ -1753,32 +1714,30 @@ export default function DashboardPage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
 
-          <div className="card-surface p-6 space-y-3">
-            <h2 className="font-bold text-slate-900 flex items-center gap-2">
-              <FileWarning className="w-4 h-4 text-amber-600" />
+          <BentoCard className="min-w-0 space-y-3">
+            <h2 className="font-bold text-(--page-text) flex items-center gap-2">
+              <FileWarning className="w-4 h-4 text-(--warm-text)" />
               档案待补全清单（缺 GPI / 功底测 / 导师等）
             </h2>
             {incompleteTeachers.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">
-                当前所有在途新师档案关键字段均已完整
-              </div>
+              <EmptyState compact illustration="caught-up" title="当前所有在途新师档案关键字段均已完整" />
             ) : (
               <div className="space-y-2">
                 {incompleteTeachers.map((item) => (
                   <div
                     key={item.id}
-                    className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 flex items-center justify-between gap-2 text-xs"
+                    className="p-3 rounded-xl bg-(--warm-soft) border border-(--warm-border) flex items-center justify-between gap-2 text-xs"
                   >
                     <div>
-                      <strong className="text-slate-900">{item.name}</strong>
-                      <span className="text-slate-500 ml-2">{item.project} · {item.stage}</span>
-                      <div className="text-amber-900 mt-0.5">缺：{item.missing.join("、")}</div>
+                      <strong className="text-(--page-text)">{item.name}</strong>
+                      <span className="text-muted ml-2">{item.project} · {item.stage}</span>
+                      <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
                     </div>
                     <Link
                       href={`/teachers/${item.id}?tab=profile`}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold whitespace-nowrap"
+                      className="btn-secondary whitespace-nowrap font-semibold"
                     >
                       去补录
                     </Link>
@@ -1786,35 +1745,35 @@ export default function DashboardPage() {
                 ))}
               </div>
             )}
-          </div>
+          </BentoCard>
         </div>
 
         <div className="space-y-4">
           {renderSupportTicketsCard()}
           {renderRiskCard("重点关注新师（含追踪预警）")}
-          <div className="card-surface p-5 space-y-2.5">
-            <h2 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600" /> 快捷入口
+          <BentoCard className="min-w-0 space-y-2.5">
+            <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-(--growth-text)" /> 快捷入口
             </h2>
             <div className="space-y-1.5 text-xs font-semibold">
               <Link
                 href="/teachers"
-                className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-700"
+                className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary"
               >
                 <span>新师档案库</span>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                <ArrowRight className="w-3.5 h-3.5 text-muted" />
               </Link>
               {can("view_analytics") && (
                 <Link
                   href="/analytics"
-                  className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 hover:bg-indigo-50 text-slate-700"
+                  className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft-border) text-secondary"
                 >
                   <span>人才分析与 GPI 报告对比</span>
-                  <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                  <ArrowRight className="w-3.5 h-3.5 text-muted" />
                 </Link>
               )}
             </div>
-          </div>
+          </BentoCard>
         </div>
       </div>
       {renderTicketModal()}
