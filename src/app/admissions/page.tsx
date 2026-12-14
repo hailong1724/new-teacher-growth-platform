@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRightLeft,
@@ -27,7 +27,12 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
-import { PROJECTS } from "@/lib/domain";
+import {
+  CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters, type ScopeCohortOption,
+} from "@/components/ui/ScopeBadges";
+import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
+import { displayStageLabel } from "@/lib/ui-copy";
+import { LOSS_STAGES, PROJECTS } from "@/lib/domain";
 
 interface AdmissionApprovalItem {
   id: string;
@@ -95,7 +100,7 @@ interface CandidatePacket {
   finalDecisionStatus: string;
   finalDecisionBy: string;
   finalDecisionNote: string;
-  cohort?: { name: string; pointsThreshold: number } | null;
+  cohort?: { id?: string; name: string; mode?: string | null; status?: string | null; pointsThreshold: number } | null;
   assessment?: {
     gpiRecommendation: string;
     gpiRiskLevel: string;
@@ -155,7 +160,8 @@ export default function AdmissionsPage() {
     showSensitive: false,
     maxRetrainRounds: 1,
   });
-  const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [cohorts, setCohorts] = useState<ScopeCohortOption[]>([]);
   const [activeTab, setActiveTab] = useState<QueueTab>("history");
   const [tabInitialized, setTabInitialized] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -201,9 +207,8 @@ export default function AdmissionsPage() {
             maxRetrainRounds: ad.maxRetrainRounds ?? 1,
           });
         }
-        if (Array.isArray(cfg.projects) && cfg.projects.length > 0) {
-          setProjects(cfg.projects);
-        }
+        if (Array.isArray(cfg.cohorts)) setCohorts(cfg.cohorts);
+        setProjects(Array.isArray(cfg.projects) && cfg.projects.length > 0 ? cfg.projects : [...PROJECTS]);
       })
       .finally(() => setLoading(false));
   }, []);
@@ -234,26 +239,57 @@ export default function AdmissionsPage() {
     if (id) document.getElementById(`candidate-${id}`)?.focus();
   }, [loading, activeTab]);
 
-  const currentList = useMemo(() => {
-    switch (activeTab) {
-      case "trainer":
-        return data.trainerQueue;
-      case "transfer":
-        return data.transferConfirmQueue;
-      case "director":
-        return data.directorQueue;
-      case "hr":
-        return data.hrQueue;
-      case "principal":
-        return data.principalQueue;
-      case "retrain":
-        return data.retrainPool;
-      default:
-        return data.history;
-    }
-  }, [activeTab, data]);
+  const tabs: Array<{ key: QueueTab; label: string; items: CandidatePacket[] }> = [
+    { key: "trainer", label: "1 培训师初判", items: data.trainerQueue },
+    { key: "transfer", label: "跨项目待接收", items: data.transferConfirmQueue },
+    { key: "director", label: "2 总监把关", items: data.directorQueue },
+    { key: "hr", label: "3 人力核验", items: data.hrQueue },
+    { key: "principal", label: "4 校长终审", items: data.principalQueue },
+    { key: "retrain", label: "二培待分班", items: data.retrainPool },
+    { key: "history", label: "历史审批记录", items: data.history },
+  ];
 
-  const canActOnCurrentGate = (tab: QueueTab): boolean => {
+  const cohortMap = new Map(cohorts.map((c) => [c.id, c]));
+  for (const { items } of tabs) {
+    for (const t of items) {
+      const id = t.cohortId || t.cohort?.id;
+      if (id && t.cohort?.name && !cohortMap.has(id)) cohortMap.set(id, { ...t.cohort, id });
+    }
+  }
+  const cohortOptions = Array.from(cohortMap.values());
+  const { project, setProject, cohortId, setCohortId, groupBy, setGroupBy, resetScope } = useScopedFilters({
+    userId: user?.id,
+    allowedProjects: projects,
+    availableCohortIds: cohortOptions.map((c) => c.id),
+    syncCohort: true,
+    allowUnassignedCohort: true,
+    allProjectValue: "全部",
+    allCohortValue: "全部",
+  });
+
+  // 切换范围或刷新后，不能沿用上一次的批量勾选。
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [activeTab, project, cohortId, data]);
+
+  const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
+  const scopedTabs = tabs.map(({ key, label, items }) => ({
+    key,
+    label,
+    items: items.filter((t) => {
+      const id = t.cohortId || t.cohort?.id;
+      if (cohortId !== "全部" && (cohortId === "未分批次" ? id : id !== cohortId)) return false;
+      if (key === activeTab) projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
+      return project === "全部" || t.project === project;
+    }),
+  }));
+  const currentList = scopedTabs.find((tab) => tab.key === activeTab)?.items ?? [];
+  const groups: CohortGroup<CandidatePacket>[] =
+    groupBy === "project" ? groupByProject(currentList, (t) => t.project, projects)
+    : groupBy === "cohort" ? groupByCohort(currentList, (t) => t.cohort)
+    : [{ key: "all", label: "", items: currentList }];
+
+  const canActOnCurrentTab = (tab: QueueTab): boolean => {
     if (tab === "trainer") return can("decide_final_exam");
     if (tab === "director") return can("approve_admission_director");
     if (tab === "hr") return can("submit_admission_hr") || can("manage_teachers");
@@ -318,7 +354,8 @@ export default function AdmissionsPage() {
   };
 
   const handleBatchPass = async () => {
-    if (selectedIds.length === 0) return;
+    const visibleIds = currentList.filter((t) => selectedIds.includes(t.id)).map((t) => t.id);
+    if (!visibleIds.length || loading) return;
     if (activeTab !== "director" && activeTab !== "hr" && activeTab !== "principal") return;
     setSubmitting(true);
     setErr("");
@@ -328,7 +365,7 @@ export default function AdmissionsPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          teacherIds: selectedIds,
+          teacherIds: visibleIds,
           gate: activeTab,
           decision: "通过",
           comment:
@@ -342,7 +379,7 @@ export default function AdmissionsPage() {
         setErr(out.error || "批量审批失败");
         return;
       }
-      setMsg(`已完成 ${out.processed || selectedIds.length} 位候选人的批量通过审批`);
+      setMsg(`已完成 ${out.processed || visibleIds.length} 位候选人的批量通过审批`);
       setSelectedIds([]);
       load();
     } finally {
@@ -404,16 +441,6 @@ export default function AdmissionsPage() {
     );
   };
 
-  const tabs: Array<{ key: QueueTab; label: string; count: number }> = [
-    { key: "trainer", label: "1 培训师初判", count: data.trainerQueue.length },
-    { key: "transfer", label: "跨项目待接收", count: data.transferConfirmQueue.length },
-    { key: "director", label: "2 总监把关", count: data.directorQueue.length },
-    { key: "hr", label: "3 人力核验", count: data.hrQueue.length },
-    { key: "principal", label: "4 校长终审", count: data.principalQueue.length },
-    { key: "retrain", label: "二培待分班", count: data.retrainPool.length },
-    { key: "history", label: "历史审批记录", count: data.history.length },
-  ];
-
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -431,19 +458,31 @@ export default function AdmissionsPage() {
           onClick={load}
           className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold"
         >
-          <RefreshCcw className="w-3.5 h-3.5" /> 刷新队列
+          <RefreshCcw className="w-3.5 h-3.5" /> 刷新列表
         </button>
       </div>
 
+      <ScopeFilterBar
+        projects={projects}
+        projectValue={project}
+        onProjectChange={setProject}
+        projectCounts={projectCounts}
+        cohorts={cohortOptions}
+        cohortValue={cohortId}
+        onCohortChange={setCohortId}
+        includeUnassignedCohort
+        groupBy={groupBy}
+        onGroupByChange={setGroupBy}
+        allowCohortGroup
+        onResetAll={resetScope}
+      />
+
       {/* Pipeline Tabs */}
       <SegmentedTabs
-        ariaLabel="录用审批队列"
+        ariaLabel="录用审批列表"
         value={activeTab}
-        onChange={(key) => {
-          setActiveTab(key);
-          setSelectedIds([]);
-        }}
-        options={tabs.map((t) => ({ value: t.key, label: t.label, badge: t.count }))}
+        onChange={(key) => setActiveTab(key)}
+        options={scopedTabs.map((t) => ({ value: t.key, label: t.label, badge: t.items.length }))}
       />
 
       {msg && (
@@ -452,13 +491,13 @@ export default function AdmissionsPage() {
         </div>
       )}
       {err && (
-        <div className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
+        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {err}
         </div>
       )}
 
       {/* Batch Toolbar */}
-      {canBatchApproveTab && currentList.length > 0 && (
+      {!loading && canBatchApproveTab && currentList.length > 0 && (
         <BentoCard padding="sm" className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <TactileCheckbox
@@ -466,7 +505,7 @@ export default function AdmissionsPage() {
               onChange={(checked) =>
                 setSelectedIds(checked ? currentList.map((c) => c.id) : [])
               }
-              label={<>全选本队列（已选 {selectedIds.length} 人）</>}
+              label={<>全选当前列表（已选 {selectedIds.length} 人）</>}
             />
             <span className="text-muted">
               说明：批量操作仅支持「通过」；「二培 / 不通过 / 退回补资料」请逐人填写理由
@@ -486,369 +525,383 @@ export default function AdmissionsPage() {
 
       {/* List */}
       {loading ? (
-        <div className="py-12 text-center text-sm text-secondary">加载审批队列中...</div>
+        <div className="py-12 text-center text-sm text-secondary">加载审批列表中...</div>
       ) : currentList.length === 0 ? (
         <BentoCard padding="lg">
           <EmptyState
             illustration="caught-up"
-            title="当前队列下暂无待处理候选人"
-            description="候选人进入对应环节后会自动出现在这里，可稍后刷新队列查看。"
+            title="当前范围内暂无候选人"
+            description="可以调整项目或职前批次，也可以切换审批环节查看。"
           />
         </BentoCard>
       ) : (
         <div className="space-y-4">
-          {currentList.map((t) => {
-            const latestRound = t.trainingRound || 1;
-            const currentEnr = t.enrollments.find(e => e.round === latestRound && e.cohortId === t.cohortId);
-            const score = currentEnr ?? (latestRound === 1 && !t.enrollments.length ? t.preService : null);
-            const pts = score?.totalPoints ?? "—";
-            const subTest = score?.subjectTestScore;
+          {groups.map((group) => (
+            <React.Fragment key={group.key}>
+              {groupBy !== "none" && (
+                <GroupHeader kind={groupBy} title={group.label} count={group.items.length}
+                  mode={group.mode} status={group.status} />
+              )}
+              {group.items.map((t) => {
+                const latestRound = t.trainingRound || 1;
+                const currentEnr = t.enrollments.find(e => e.round === latestRound && e.cohortId === t.cohortId);
+                const score = currentEnr ?? (latestRound === 1 && !t.enrollments.length ? t.preService : null);
+                const pts = score?.totalPoints ?? "—";
+                const subTest = score?.subjectTestScore;
 
-            return (
-              <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-5 space-y-4 focus:ring-2 focus:ring-(--brand-color)">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    {canBatchApproveTab && (
-                      <input
-                        type="checkbox"
-                        className="mt-1.5"
-                        checked={selectedIds.includes(t.id)}
-                        onChange={() => toggleSelect(t.id)}
-                      />
-                    )}
-                    <div>
+                return (
+                  <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-5 space-y-4 focus:ring-2 focus:ring-(--brand-color)">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex min-w-0 items-start gap-3">
+                        {canBatchApproveTab && (
+                          <input
+                            type="checkbox"
+                            className="mt-1.5"
+                            checked={selectedIds.includes(t.id)}
+                            onChange={() => toggleSelect(t.id)}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              href={`/teachers/${t.id}?tab=preservice`}
+                              className="text-base font-extrabold text-(--page-text) hover:text-brand"
+                            >
+                              {t.name}
+                            </Link>
+                            <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
+                            <ProjectBadge project={t.project} size="sm" />
+                            {t.cohort?.name && (
+                              <CohortBadge kind="preservice" name={t.cohort.name} mode={t.cohort.mode}
+                                status={t.cohort.status} size="sm" />
+                            )}
+                            <span className="text-[11px] font-semibold text-secondary">
+                              {t.classRole} · 第 {latestRound} 轮 · {displayStageLabel(t.stage)}
+                            </span>
+                            {t.targetCampus && (
+                              <span className="text-[11px] text-secondary">意向：{t.targetCampus}</span>
+                            )}
+                          </div>
+                          <div className="text-xs text-secondary mt-1">
+                            {t.university} · {t.education} · {t.major} · 教资：{t.certStatus}
+                          </div>
+                          {data.showSensitive && t.assessment && (
+                            <div className="mt-1.5">
+                              <StatusBadge
+                                tone="warm"
+                                icon={<ShieldAlert className="w-3.5 h-3.5" />}
+                                label={`GPI ${t.assessment.gpiRecommendation} · 风险 ${t.assessment.gpiRiskLevel} · 抗压 ${t.assessment.gpiStressScore}`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Action Buttons */}
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/teachers/${t.id}?tab=preservice`}
-                          className="text-base font-extrabold text-(--page-text) hover:text-brand"
+                          className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
                         >
-                          {t.name}
+                          <Eye className="w-3.5 h-3.5" /> 完整档案
                         </Link>
-                        <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
-                        <StatusBadge tone="brand" label={`${t.project} · ${t.classRole}`} />
-                        <span className="text-[11px] font-semibold text-secondary">
-                          第 {latestRound} 轮 · {t.stage}
-                        </span>
-                        {t.targetCampus && (
-                          <span className="text-[11px] text-secondary">意向：{t.targetCampus}</span>
-                        )}
-                      </div>
-                      <div className="text-xs text-secondary mt-1">
-                        {t.university} · {t.education} · {t.major} · 教资：{t.certStatus}
-                        {t.cohort?.name ? ` · 期次：${t.cohort.name}` : ""}
-                      </div>
-                      {data.showSensitive && t.assessment && (
-                        <div className="mt-1.5">
-                          <StatusBadge
-                            tone="warm"
-                            icon={<ShieldAlert className="w-3.5 h-3.5" />}
-                            label={`GPI ${t.assessment.gpiRecommendation} · 风险 ${t.assessment.gpiRiskLevel} · 抗压 ${t.assessment.gpiStressScore}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
 
-                  {/* Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      href={`/teachers/${t.id}?tab=preservice`}
-                      className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
-                    >
-                      <Eye className="w-3.5 h-3.5" /> 完整档案
-                    </Link>
-
-                    {activeTab === "trainer" && can("decide_final_exam") && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => openDecisionModal(t, "trainer", "通过")}
-                          className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
-                        >
-                          拍板通过 / 转岗
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDecisionModal(t, "trainer", "二培")}
-                          className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
-                        >
-                          二培
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDecisionModal(t, "trainer", "不通过")}
-                          className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
-                        >
-                          暂不录用
-                        </button>
-                      </>
-                    )}
-
-                    {activeTab === "transfer" && can("approve_probation") && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTransferNote("");
-                            setErr("");
-                            setTransferModal({ teacher: t, action: "accept_transfer" });
-                          }}
-                          className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <ArrowRightLeft className="w-3.5 h-3.5" /> 确认接收至「{t.pendingTransferProject}」
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTransferNote("");
-                            setErr("");
-                            setTransferModal({ teacher: t, action: "reject_transfer" });
-                          }}
-                          className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
-                        >
-                          不接收并退回
-                        </button>
-                      </>
-                    )}
-
-                    {(activeTab === "director" || activeTab === "principal") &&
-                      canActOnCurrentGate(activeTab) && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openDecisionModal(t, activeTab, "通过")}
-                            className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
-                          >
-                            通过
-                          </button>
-                          <button
-                            type="button"
-                            disabled={latestRound > data.maxRetrainRounds}
-                            title={
-                              latestRound > data.maxRetrainRounds
-                                ? `已达二培上限（${data.maxRetrainRounds}次）`
-                                : "退回二培待分班池"
-                            }
-                            onClick={() => openDecisionModal(t, activeTab, "二培")}
-                            className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40"
-                          >
-                            二培
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openDecisionModal(t, activeTab, "不通过")}
-                            className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
-                          >
-                            暂不录用
-                          </button>
-                        </>
-                      )}
-
-                    {activeTab === "hr" && (
-                      <>
-                        {can("manage_teachers") && (
+                        {activeTab === "trainer" && can("decide_final_exam") && (
                           <>
                             <button
                               type="button"
-                              onClick={() => openDecisionModal(t, "hr", "核验备注")}
-                              className="surface-brand-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                              onClick={() => openDecisionModal(t, "trainer", "通过")}
+                              className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                             >
-                              <FileCheck2 className="w-3.5 h-3.5" /> 登记核验备注
+                              拍板通过 / 转岗
                             </button>
                             <button
                               type="button"
-                              onClick={() => openDecisionModal(t, "hr", "退回补资料")}
+                              onClick={() => openDecisionModal(t, "trainer", "二培")}
                               className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
                             >
-                              标记补资料
+                              二培
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDecisionModal(t, "trainer", "不通过")}
+                              className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                            >
+                              暂不录用
                             </button>
                           </>
                         )}
-                        {can("submit_admission_hr") && (
-                          <button
-                            type="button"
-                            onClick={() => openDecisionModal(t, "hr", "通过")}
-                            className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" /> 核验通过并提交校长
-                          </button>
-                        )}
-                      </>
-                    )}
 
-                    {activeTab === "retrain" && (
-                      <Link
-                        href="/preservice"
-                        className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold"
-                      >
-                        前往职前训练营分班 →
-                      </Link>
-                    )}
-                  </div>
-                </div>
-
-                {/* 4-Step Relay Progress Strip */}
-                {(() => {
-                  const flowGates = ["trainer", "director", "hr", "principal"] as const;
-                  const isRejected =
-                    t.admissionGate === "rejected" || ["职前淘汰", "不通过"].includes(t.stage);
-                  const isRetrain = t.stage === "二培待分班";
-                  const isTransferPending = Boolean(t.pendingTransferProject);
-                  const relayDone =
-                    !isRejected &&
-                    !isRetrain &&
-                    (["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage) ||
-                      t.admissionGate === "approved");
-
-                  if (isRejected) {
-                    return (
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
-                        <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
-                          <XCircle className="w-3 h-3 shrink-0" />
-                          本轮暂不录用（流程已结束）
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  if (isRetrain) {
-                    return (
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
-                        <span className="surface-warm-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
-                          已退回二培待分班池（待重新参训后再进入终试定岗）
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  const cur = flowGates.indexOf(
-                    (flowGates as readonly string[]).includes(t.admissionGate)
-                      ? (t.admissionGate as (typeof flowGates)[number])
-                      : "trainer"
-                  );
-
-                  if (isTransferPending) {
-                    return (
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
-                        <span className="surface-growth-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
-                          <CheckCircle2 className="w-3 h-3 shrink-0" />
-                          1. {GATE_LABEL.trainer}（已通过）
-                        </span>
-                        <span className="h-px w-4 shrink-0 bg-(--growth-color)" />
-                        <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-extrabold whitespace-nowrap">
-                          跨项目接收确认（待「{t.pendingTransferProject}」接收）
-                        </span>
-                        {flowGates.slice(1).map((g, offset) => (
-                          <React.Fragment key={g}>
-                            <span className="h-px w-4 shrink-0 bg-(--border-subtle)" />
-                            <span className="surface-subtle text-muted inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
-                              {offset + 2}. {GATE_LABEL[g]}（待流转）
-                            </span>
-                          </React.Fragment>
-                        ))}
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
-                      {flowGates.map((g, idx) => {
-                        const done = relayDone || idx < cur;
-                        const current = !relayDone && idx === cur;
-                        return (
-                          <React.Fragment key={g}>
-                            {idx > 0 && (
-                              <span className={`h-px w-4 shrink-0 ${done ? "bg-(--growth-color)" : "bg-(--border-subtle)"}`} />
-                            )}
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap ${
-                                done
-                                  ? "surface-growth-soft"
-                                  : current
-                                    ? "surface-brand-soft font-extrabold"
-                                    : "surface-subtle text-muted"
-                              }`}
+                        {activeTab === "transfer" && can("approve_probation") && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTransferNote("");
+                                setErr("");
+                                setTransferModal({ teacher: t, action: "accept_transfer" });
+                              }}
+                              className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
                             >
-                              {done ? <CheckCircle2 className="w-3 h-3 shrink-0" /> : null}
-                              {idx + 1}. {GATE_LABEL[g]}
-                              {done ? "（已通过）" : current ? "（当前待办）" : "（待流转）"}
+                              <ArrowRightLeft className="w-3.5 h-3.5" /> 确认接收至「{t.pendingTransferProject}」
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTransferNote("");
+                                setErr("");
+                                setTransferModal({ teacher: t, action: "reject_transfer" });
+                              }}
+                              className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                            >
+                              不接收并退回
+                            </button>
+                          </>
+                        )}
+
+                        {(activeTab === "director" || activeTab === "principal") &&
+                          canActOnCurrentTab(activeTab) && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openDecisionModal(t, activeTab, "通过")}
+                                className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+                              >
+                                通过
+                              </button>
+                              <button
+                                type="button"
+                                disabled={latestRound > data.maxRetrainRounds}
+                                title={
+                                  latestRound > data.maxRetrainRounds
+                                    ? `已达二培上限（${data.maxRetrainRounds}次）`
+                                    : "退回二培待分班池"
+                                }
+                                onClick={() => openDecisionModal(t, activeTab, "二培")}
+                                className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40"
+                              >
+                                二培
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openDecisionModal(t, activeTab, "不通过")}
+                                className="surface-danger-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                              >
+                                暂不录用
+                              </button>
+                            </>
+                          )}
+
+                        {activeTab === "hr" && (
+                          <>
+                            {can("manage_teachers") && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openDecisionModal(t, "hr", "核验备注")}
+                                  className="surface-brand-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5" /> 登记核验备注
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openDecisionModal(t, "hr", "退回补资料")}
+                                  className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                                >
+                                  标记补资料
+                                </button>
+                              </>
+                            )}
+                            {can("submit_admission_hr") && (
+                              <button
+                                type="button"
+                                onClick={() => openDecisionModal(t, "hr", "通过")}
+                                className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <UserCheck className="w-3.5 h-3.5" /> 核验通过并提交校长
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {activeTab === "retrain" && (
+                          <Link
+                            href="/preservice"
+                            className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold"
+                          >
+                            前往职前训练营分班 →
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 4-Step Relay Progress Strip */}
+                    {(() => {
+                      const flowGates = ["trainer", "director", "hr", "principal"] as const;
+                      const step = t.admissionGate;
+                      const isRejected =
+                        step === "rejected" || t.stage === "不通过" || LOSS_STAGES.some((stage) => stage === t.stage);
+                      const isRetrain = t.stage === "二培待分班";
+                      const isTransferPending = Boolean(t.pendingTransferProject);
+                      const relayDone =
+                        !isRejected &&
+                        !isRetrain &&
+                        (["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage) ||
+                          step === "approved");
+
+                      if (isRejected) {
+                        return (
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                            <span className="surface-danger-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
+                              <XCircle className="w-3 h-3 shrink-0" />
+                              本轮暂不录用（流程已结束）
                             </span>
-                          </React.Fragment>
+                          </div>
                         );
-                      })}
-                    </div>
-                  );
-                })()}
+                      }
 
-                {/* Decision Packet Summary */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
-                  <div className="surface-subtle p-3 rounded-xl border space-y-1">
-                    <div className="font-bold text-secondary flex items-center gap-1.5">
-                      <ClipboardList className="w-3.5 h-3.5 text-brand" /> 职前积分与功底
-                    </div>
-                    <div className="text-secondary">
-                      当轮积分：<strong className="text-(--page-text)">{pts}</strong> 分 · 功底测：<strong className="text-(--page-text)">{subTest ?? "-"}</strong> 分
-                    </div>
-                    {currentEnr?.trainerStageEval && (
-                      <div className="text-secondary">培训观察：{currentEnr.trainerStageEval}</div>
-                    )}
-                    {t.hrVerifyNote && (
-                      <div className="surface-brand-soft px-2 py-1 rounded-lg border mt-1">
-                        人力核验（{t.hrVerifiedBy || "HR"}）：{t.hrVerifyNote}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="surface-subtle p-3 rounded-xl border space-y-1">
-                    <div className="font-bold text-secondary flex items-center gap-1.5">
-                      <Gavel className="w-3.5 h-3.5 text-brand" /> 终试评委打分（{t.finalExams.length} 份）
-                    </div>
-                    {t.finalExams.length === 0 ? (
-                      <div className="text-muted">暂无评委打分记录</div>
-                    ) : (
-                      <div className="space-y-1 max-h-24 overflow-y-auto">
-                        {t.finalExams.map((ex) => (
-                          <div key={ex.id} className="text-secondary">
-                            <strong>{ex.judgeName}</strong>（R{ex.round} · {ex.grade} · {ex.result}）：
-                            {ex.strengths || ex.improvements || `${ex.teachingContent}/${ex.teachingForm}/${ex.teachingState}`}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="surface-subtle p-3 rounded-xl border space-y-1">
-                    <div className="font-bold text-secondary flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-brand" /> 四步审批记录（{t.admissionApprovals.length} 条）
-                    </div>
-                    {t.admissionApprovals.length === 0 ? (
-                      <div className="text-muted">尚未进入录用审批流转</div>
-                    ) : (
-                      <div className="space-y-1 max-h-24 overflow-y-auto">
-                        {t.admissionApprovals.map((ap) => (
-                          <div key={ap.id} className="flex flex-wrap items-center gap-1.5 text-secondary">
-                            <span className="font-semibold text-(--page-text)">
-                              {GATE_LABEL[ap.gate] || ap.gate}
+                      if (isRetrain) {
+                        return (
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                            <span className="surface-warm-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1">
+                              已退回二培待分班池（待重新参训后再进入终试定岗）
                             </span>
-                            <StatusBadge
-                              label={ap.decision}
-                              tone={DECISION_TONE[ap.decision] || "neutral"}
-                              className="!px-1.5 !py-0.5 !text-[10px]"
-                            />
-                            <span>{ap.actorName}：{ap.comment}</span>
                           </div>
-                        ))}
+                        );
+                      }
+
+                      const cur = flowGates.indexOf(
+                        (flowGates as readonly string[]).includes(step)
+                          ? (step as (typeof flowGates)[number])
+                          : "trainer"
+                      );
+
+                      if (isTransferPending) {
+                        return (
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                            <span className="surface-growth-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              1. {GATE_LABEL.trainer}（已通过）
+                            </span>
+                            <span className="h-px w-4 shrink-0 bg-(--growth-color)" />
+                            <span className="inline-flex flex-wrap items-center gap-1.5 text-brand">
+                              跨项目待接收
+                              <ProjectBadge project={t.project} size="xs" /> →
+                              <ProjectBadge project={t.pendingTransferProject} size="xs" />
+                            </span>
+                            {flowGates.slice(1).map((g, offset) => (
+                              <React.Fragment key={g}>
+                                <span className="h-px w-4 shrink-0 bg-(--border-subtle)" />
+                                <span className="surface-subtle text-muted inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap">
+                                  {offset + 2}. {GATE_LABEL[g]}（待流转）
+                                </span>
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold flex-wrap">
+                          {flowGates.map((g, idx) => {
+                            const done = relayDone || idx < cur;
+                            const current = !relayDone && idx === cur;
+                            return (
+                              <React.Fragment key={g}>
+                                {idx > 0 && (
+                                  <span className={`h-px w-4 shrink-0 ${done ? "bg-(--growth-color)" : "bg-(--border-subtle)"}`} />
+                                )}
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 whitespace-nowrap ${
+                                    done
+                                      ? "surface-growth-soft"
+                                      : current
+                                        ? "surface-brand-soft font-extrabold"
+                                        : "surface-subtle text-muted"
+                                  }`}
+                                >
+                                  {done ? <CheckCircle2 className="w-3 h-3 shrink-0" /> : null}
+                                  {idx + 1}. {GATE_LABEL[g]}
+                                  {done ? "（已通过）" : current ? "（当前待办）" : "（待流转）"}
+                                </span>
+                              </React.Fragment>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Decision Packet Summary */}
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                      <div className="surface-subtle p-3 rounded-xl border space-y-1">
+                        <div className="font-bold text-secondary flex items-center gap-1.5">
+                          <ClipboardList className="w-3.5 h-3.5 text-brand" /> 职前积分与功底
+                        </div>
+                        <div className="text-secondary">
+                          当轮积分：<strong className="text-(--page-text)">{pts}</strong> 分 · 功底测：<strong className="text-(--page-text)">{subTest ?? "-"}</strong> 分
+                        </div>
+                        {currentEnr?.trainerStageEval && (
+                          <div className="text-secondary">培训观察：{currentEnr.trainerStageEval}</div>
+                        )}
+                        {t.hrVerifyNote && (
+                          <div className="surface-brand-soft px-2 py-1 rounded-lg border mt-1">
+                            人力核验（{t.hrVerifiedBy || "HR"}）：{t.hrVerifyNote}
+                          </div>
+                        )}
                       </div>
-                    )}
+
+                      <div className="surface-subtle p-3 rounded-xl border space-y-1">
+                        <div className="font-bold text-secondary flex items-center gap-1.5">
+                          <Gavel className="w-3.5 h-3.5 text-brand" /> 终试评委打分（{t.finalExams.length} 份）
+                        </div>
+                        {t.finalExams.length === 0 ? (
+                          <div className="text-muted">暂无评委打分记录</div>
+                        ) : (
+                          <div className="space-y-1 max-h-24 overflow-y-auto">
+                            {t.finalExams.map((ex) => (
+                              <div key={ex.id} className="text-secondary">
+                                <strong>{ex.judgeName}</strong>（R{ex.round} · {ex.grade} · {ex.result}）：
+                                {ex.strengths || ex.improvements || `${ex.teachingContent}/${ex.teachingForm}/${ex.teachingState}`}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="surface-subtle p-3 rounded-xl border space-y-1">
+                        <div className="font-bold text-secondary flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-brand" /> 四步审批记录（{t.admissionApprovals.length} 条）
+                        </div>
+                        {t.admissionApprovals.length === 0 ? (
+                          <div className="text-muted">尚未进入录用审批流转</div>
+                        ) : (
+                          <div className="space-y-1 max-h-24 overflow-y-auto">
+                            {t.admissionApprovals.map((ap) => (
+                              <div key={ap.id} className="flex flex-wrap items-center gap-1.5 text-secondary">
+                                <span className="font-semibold text-(--page-text)">
+                                  {GATE_LABEL[ap.gate] || ap.gate}
+                                </span>
+                                <StatusBadge
+                                  label={ap.decision}
+                                  tone={DECISION_TONE[ap.decision] || "neutral"}
+                                  className="!px-1.5 !py-0.5 !text-[10px]"
+                                />
+                                <span>{ap.actorName}：{ap.comment}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            );
-          })}
+                );
+              })}
+            </React.Fragment>
+          ))}
         </div>
       )}
 
-      {/* Single Candidate Gate Action Modal */}
+      {/* Single candidate decision */}
       <ModalPortal open={Boolean(modalTarget)} onClose={() => setModalTarget(null)}>
         {modalTarget && (
           <form onSubmit={handleSubmitSingleDecision} className="space-y-4">
@@ -949,7 +1002,7 @@ export default function AdmissionsPage() {
                     : decision === "不通过"
                       ? "不通过：结束本轮录用流程"
                       : decision === "退回补资料"
-                        ? "退回补资料：记录需补充资料说明，候选人仍留在人力核验队列待跟进"
+                        ? "退回补资料：记录需补充资料说明，候选人仍留在人力核验列表待跟进"
                         : "核验备注：仅记录本次核验情况，不推进审批"}
               </span>
             </div>
@@ -1034,8 +1087,9 @@ export default function AdmissionsPage() {
                 <h2 className="text-lg font-extrabold text-(--page-text)">
                   跨项目转岗确认 · {transferModal.teacher.name}
                 </h2>
-                <p className="text-xs text-secondary mt-0.5">
-                  {transferModal.teacher.project} → {transferModal.teacher.pendingTransferProject}
+                <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
+                  <ProjectBadge project={transferModal.teacher.project} size="xs" /> →
+                  <ProjectBadge project={transferModal.teacher.pendingTransferProject} size="xs" />
                 </p>
               </div>
               <button

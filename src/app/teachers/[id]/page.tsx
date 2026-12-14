@@ -55,6 +55,7 @@ import {
 
 
 const CLASS_ROLES = ["主班", "配班", "待定"];
+import { ProjectBadge, CohortBadge } from "@/components/ui/ScopeBadges";
 import { displayStageLabel, displayRoleLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { businessDate } from "@/lib/retention";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
@@ -117,7 +118,7 @@ interface FullTeacher {
   specialExamOverrideReason?: string | null;
   pendingTransferProject?: string | null;
   transferRequestedBy?: string | null;
-  cohort?: { id?: string; name?: string; pointsThreshold?: number } | null;
+  cohort?: { id?: string; name?: string | null; mode?: string | null; status?: string | null; pointsThreshold?: number } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
   assessment?: {
     firstInterviewer: string;
@@ -1232,14 +1233,14 @@ export default function TeacherDossierPage() {
       {/* Header Card */}
       <div className="card-surface p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">
-          <div className="flex items-start gap-4">
+          <div className="flex min-w-0 items-start gap-4">
             <div
               className="w-14 h-14 rounded-2xl font-extrabold text-xl flex items-center justify-center shrink-0 bg-linear-to-br from-(--brand-color) to-(--growth-color) text-white"
               aria-hidden="true"
             >
               {teacher.name.slice(0, 1)}
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-2xl font-extrabold text-(--page-text)">{teacher.name}</h1>
                 <span className="text-xs font-mono text-muted">{teacher.candidateCode}</span>
@@ -1250,8 +1251,26 @@ export default function TeacherDossierPage() {
                   </span>
                 )}
               </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <ProjectBadge project={teacher.project} size="md" />
+                {teacher.cohort?.name && (
+                  <CohortBadge kind="preservice" name={teacher.cohort.name} mode={teacher.cohort.mode}
+                    status={teacher.cohort.status} showPrefix size="md" className="max-w-full !whitespace-normal break-all" />
+                )}
+                {teacher.onboardDate && (
+                  <CohortBadge kind="month" name={teacher.onboardDate.slice(0, 7)} size="md" />
+                )}
+              </div>
+              {teacher.pendingTransferProject && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-secondary">
+                  待接收
+                  <ProjectBadge project={teacher.project} size="xs" /> →
+                  <ProjectBadge project={teacher.pendingTransferProject} size="xs" />
+                </div>
+              )}
               <div className="text-sm text-secondary mt-1">
-                {teacher.project}（{teacher.classRole} · {teacher.contractType}） · {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear ? teacher.graduationYear+"届" : "毕业年待补录"}
+                {teacher.targetCampus && `意向校区：${teacher.targetCampus} · `}
+                {teacher.classRole} · {teacher.contractType} · {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear ? teacher.graduationYear+"届" : "毕业年待补录"}
               </div>
               <div className="text-xs text-secondary mt-1">
                 带教导师：<strong>{teacher.mentorName || "待分配"}</strong> · 培训师：{teacher.trainerName || "-"} · 入职日期：{teacher.onboardDate || "未入职"}

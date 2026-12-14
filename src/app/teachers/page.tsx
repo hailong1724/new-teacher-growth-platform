@@ -22,6 +22,9 @@ import {
   TRAINING_OPS_ROLES,
   getTeacherRiskBadges,
 } from "@/lib/domain";
+import { GroupHeader, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
+import { displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal, ScoreRing } from "@/components/ui/MotionPrimitives";
 import {
@@ -50,7 +53,15 @@ interface TeacherRow {
   mentorName: string;
   onboardWeeks: number;
   isExcellent: boolean;
-  cohort?: { pointsThreshold?: number } | null;
+  onboardDate?: string | null;
+  cohortId?: string | null;
+  cohort?: {
+    id?: string;
+    name?: string | null;
+    mode?: string | null;
+    status?: string | null;
+    pointsThreshold?: number;
+  } | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number; gpiBaseScore: number } | null;
   preService?: { totalPoints: number; subjectTestScore: number | null } | null;
   probationReview?: { status: string } | null;
@@ -60,6 +71,7 @@ interface TeacherRow {
 interface CohortOption {
   id: string;
   name: string;
+  mode?: string | null;
   status: string;
 }
 
@@ -70,14 +82,14 @@ const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "dan
   待总监审批: "brand",
   待人力核验: "brand",
   待校长终审: "brand",
-  职前淘汰: "neutral",
+  职前未通过: "neutral",
   待入职: "brand",
   岗前培训中: "brand",
   项目试用期: "brand",
   独立阶段: "success",
   短期离职: "danger",
   常规离职: "neutral",
-  试用期淘汰: "danger",
+  试用期未通过: "danger",
 };
 
 const INITIAL_FORM = {
@@ -125,12 +137,12 @@ const INITIAL_FORM = {
 export default function TeachersRosterPage() {
   const { user, can, hasRole } = useAuth();
   const [teachers, setTeachers] = useState<TeacherRow[]>([]);
-  const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [projects, setProjects] = useState<string[]>([]);
   const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [cohorts, setCohorts] = useState<CohortOption[]>([]);
   const [pointsThreshold, setPointsThreshold] = useState(50);
   const [stage, setStage] = useState("全部");
-  const [project, setProject] = useState("全部");
+  const [riskFilter, setRiskFilter] = useState("全部");
   const [search, setSearch] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [uploadingKind, setUploadingKind] = useState<"gpi" | "interview" | null>(null);
@@ -143,23 +155,24 @@ export default function TeachersRosterPage() {
   const showSensitive = can("view_sensitive_gpi");
   const roleInitRef = useRef(false);
 
+  const latestRequest = useRef(0);
   const load = () => {
+    const request = ++latestRequest.current;
     const params = new URLSearchParams();
     if (stage !== "全部") params.set("stage", stage);
-    if (project !== "全部") params.set("project", project);
     if (search.trim()) params.set("q", search.trim());
     fetch(`/api/teachers?${params.toString()}`)
       .then((r) => r.json())
-      .then((d) => setTeachers(d.teachers || []));
+      .then((d) => {
+        if (request === latestRequest.current) setTeachers(d.teachers || []);
+      });
   };
 
   useEffect(() => {
     fetch("/api/config")
       .then((r) => r.json())
       .then((d) => {
-        if (Array.isArray(d.projects) && d.projects.length > 0) {
-          setProjects(d.projects);
-        }
+        setProjects(Array.isArray(d.projects) && d.projects.length > 0 ? d.projects : [...PROJECTS]);
         if (Array.isArray(d.campuses) && d.campuses.length > 0) {
           setCampuses(d.campuses);
         }
@@ -190,7 +203,7 @@ export default function TeachersRosterPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, project]);
+  }, [stage]);
 
   const handleUploadAndParseGpi = async (file?: File) => {
     if (!file) return;
@@ -293,6 +306,30 @@ export default function TeachersRosterPage() {
     user?.projects && user.projects.length > 0 ? user.projects : user?.project ? [user.project] : [];
   const projectFilterOptions = isScopedSupervisor ? scopedProjects : projects;
 
+  const { project, setProject, cohortId, setCohortId, groupBy, setGroupBy, resetScope } = useScopedFilters({
+    userId: user?.id,
+    allowedProjects: projectFilterOptions,
+    availableCohortIds: cohorts.map((c) => c.id),
+    syncCohort: true,
+    allowUnassignedCohort: true,
+    allProjectValue: "全部",
+    allCohortValue: "全部",
+  });
+
+  // 服务端已按权限、阶段和搜索词筛选。先统计各项目人数，再应用项目选择。
+  const projectCounts = Object.fromEntries(projectFilterOptions.map((p) => [p, 0]));
+  const filteredTeachers = teachers.flatMap((t) => {
+    if (cohortId !== "全部" && (cohortId === "未分批次" ? t.cohortId : t.cohortId !== cohortId)) return [];
+    const risks = getTeacherRiskBadges(t, user?.roles, showSensitive, pointsThreshold);
+    if (showSensitive && riskFilter !== "全部" && !risks.some((r) => r.severity === riskFilter)) return [];
+    projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
+    return project === "全部" || t.project === project ? [{ ...t, risks }] : [];
+  });
+  const groups: CohortGroup<(typeof filteredTeachers)[number]>[] =
+    groupBy === "project" ? groupByProject(filteredTeachers, (t) => t.project, projects)
+    : groupBy === "cohort" ? groupByCohort(filteredTeachers, (t) => t.cohort)
+    : [{ key: "all", label: "", items: filteredTeachers }];
+
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -301,7 +338,7 @@ export default function TeachersRosterPage() {
             新师档案库
           </h1>
           <p className="text-xs text-secondary mt-1">
-            统一查看与检索每位新师的成长阶段、带教导师与关键里程碑。
+            按项目、职前批次或阶段找新师，点击姓名查看成长档案。
           </p>
         </div>
         {canCreate && (
@@ -352,24 +389,20 @@ export default function TeachersRosterPage() {
           >
             <option value="全部">全部阶段</option>
             {STAGES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>{displayStageLabel(s)}</option>
             ))}
           </SelectField>
-          {isScopedSupervisor && scopedProjects.length <= 1 ? (
-            <span className="surface-brand-soft text-xs px-3 py-2 rounded-xl border font-semibold whitespace-nowrap">
-              已自动锁定本项目：{scopedProjects[0] || "未分配"}
-            </span>
-          ) : (
+          {showSensitive && (
             <SelectField
-              aria-label="筛选项目"
-              value={project}
-              onChange={(e) => setProject(e.target.value)}
+              aria-label="筛选关注提示"
+              value={riskFilter}
+              onChange={(e) => setRiskFilter(e.target.value)}
               className="text-sm !w-auto px-3 py-2"
             >
-              <option value="全部">{isScopedSupervisor ? "全部管辖项目" : "全部项目"}</option>
-              {projectFilterOptions.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
+              <option value="全部">全部关注提示</option>
+              <option value="high">重点关注</option>
+              <option value="medium">需关注</option>
+              <option value="positive">成长亮点</option>
             </SelectField>
           )}
           <button
@@ -401,8 +434,24 @@ export default function TeachersRosterPage() {
         )}
       </div>
 
+      <ScopeFilterBar
+        projects={projectFilterOptions}
+        projectValue={project}
+        onProjectChange={setProject}
+        allProjectLabel={isScopedSupervisor ? "全部管辖项目" : "全部项目"}
+        projectCounts={projectCounts}
+        cohorts={cohorts}
+        cohortValue={cohortId}
+        onCohortChange={setCohortId}
+        includeUnassignedCohort
+        groupBy={groupBy}
+        onGroupByChange={setGroupBy}
+        allowCohortGroup
+        onResetAll={resetScope}
+      />
+
       <BentoCard padding="none" className="overflow-x-auto">
-        {teachers.length === 0 ? (
+        {filteredTeachers.length === 0 ? (
           <EmptyState
             illustration="compass"
             title="暂无符合当前筛选的新师档案"
@@ -413,125 +462,134 @@ export default function TeachersRosterPage() {
           <thead>
             <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
               <th className="py-3.5 px-5">新师与学历</th>
-              <th className="py-3.5 px-4">项目 / 校区 / 导师</th>
+              <th className="py-3.5 px-4">项目 / 批次 / 校区 / 导师</th>
               <th className="py-3.5 px-4">当前阶段</th>
               <th className="py-3.5 px-4">职前积分 / 功底测</th>
               {showSensitive && <th className="py-3.5 px-4">GPI 与关注提示</th>}
               <th className="py-3.5 px-5 text-right">操作</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-(--border-subtle) text-sm">
-            {teachers.map((t) => {
-              const risks = getTeacherRiskBadges(t, user?.roles, showSensitive, pointsThreshold);
-              const pts = t.preService?.totalPoints ?? 0;
-              const threshold = t.cohort?.pointsThreshold ?? pointsThreshold;
-              return (
-                <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
-                  <td className="py-4 px-5">
-                    <div className="flex items-center gap-2">
-                      <Link
-                        href={`/teachers/${t.id}`}
-                        className="font-bold text-(--page-text) group-hover:text-(--brand-color)"
-                      >
-                        {t.name}
-                      </Link>
-                      <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
-                      {t.isExcellent && (
-                        <span className="surface-warm-soft inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-bold">
-                          <Sparkles className="w-2.5 h-2.5" /> 优秀
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-secondary mt-0.5">
-                      {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear ? t.graduationYear+"届" : "毕业年待补录"}
-                    </div>
-                  </td>
-
-                  <td className="py-4 px-4 whitespace-nowrap">
-                    <div className="font-semibold text-(--page-text)">
-                      {t.project} <span className="text-xs font-normal text-secondary">({t.classRole})</span>
-                    </div>
-                    <div className="text-xs text-secondary mt-0.5">
-                      {t.targetCampus ? `${t.targetCampus} · ` : ""}
-                      导师：<strong className="text-(--page-text)">{t.mentorName || "待分配"}</strong>
-                    </div>
-                  </td>
-
-                  <td className="py-4 px-4 whitespace-nowrap">
-                    <StatusBadge
-                      tone={STAGE_TONE[t.stage] || "neutral"}
-                      label={t.stage}
-                      icon={t.stage === "独立阶段" ? <CheckCircle2 className="w-3 h-3" /> : undefined}
-                      className="whitespace-nowrap"
-                    />
-                    {t.stage === "项目试用期" && (
-                      <div className="text-[11px] text-brand font-medium mt-1 flex items-center gap-1.5">
-                        <span>入职第 {t.onboardWeeks} 周</span>
-                        {t.probationReview?.status === "待主管审批" && (
-                          <span className="surface-warm-soft px-1.5 py-0.5 rounded-full border font-semibold">
-                            待终审转正
+          {groups.map((group) => (
+            <tbody key={group.key} className="divide-y divide-(--border-subtle) text-sm">
+              {groupBy !== "none" && (
+                <tr>
+                  <th scope="rowgroup" colSpan={showSensitive ? 6 : 5} className="p-2">
+                    <GroupHeader kind={groupBy} title={group.label} count={group.items.length}
+                      mode={group.mode} status={group.status} />
+                  </th>
+                </tr>
+              )}
+              {group.items.map((t) => {
+                const { risks } = t;
+                const pts = t.preService?.totalPoints ?? 0;
+                const threshold = t.cohort?.pointsThreshold ?? pointsThreshold;
+                return (
+                  <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
+                    <td className="py-4 px-5">
+                      <div className="flex items-center gap-2">
+                        <Link
+                          href={`/teachers/${t.id}`}
+                          className="font-bold text-(--page-text) group-hover:text-(--brand-color)"
+                        >
+                          {t.name}
+                        </Link>
+                        <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
+                        {t.isExcellent && (
+                          <span className="surface-warm-soft inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-bold">
+                            <Sparkles className="w-2.5 h-2.5" /> 优秀
                           </span>
                         )}
                       </div>
-                    )}
-                  </td>
-
-                  <td className="py-4 px-4 whitespace-nowrap">
-                    <div className="flex items-center gap-2.5">
-                      <ScoreRing
-                        value={pts}
-                        max={55}
-                        size={42}
-                        strokeWidth={4}
-                        color={pts >= threshold ? "var(--growth-color)" : "var(--warm-color)"}
-                      />
-                      <div className="text-xs text-secondary">
-                        <div>功底测</div>
-                        <strong className="text-(--page-text)">
-                          {t.preService?.subjectTestScore ?? "-"} 分
-                        </strong>
-                      </div>
-                    </div>
-                  </td>
-
-                  {showSensitive && (
-                    <td className="py-4 px-4">
-                      <div className="text-xs text-secondary">
-                        基础 <strong>{t.assessment?.gpiBaseScore ?? "-"}</strong> · 抗压{" "}
-                        <strong>{t.assessment?.gpiStressScore ?? "-"}</strong>
-                      </div>
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {risks.slice(0, 3).map((r, i) => (
-                          <StatusBadge
-                            key={i}
-                            tone={r.severity === "positive" ? "success" : r.severity === "high" ? "danger" : "warm"}
-                            label={r.label}
-                            className="!px-2 !py-0.5 !text-[10px]"
-                            icon={
-                              r.severity === "positive" ? (
-                                <Sparkles className="w-2.5 h-2.5 shrink-0" />
-                              ) : (
-                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                              )
-                            }
-                          />
-                        ))}
+                      <div className="text-xs text-secondary mt-0.5">
+                        {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear ? t.graduationYear+"届" : "毕业年待补录"}
                       </div>
                     </td>
-                  )}
 
-                  <td className="py-4 px-5 text-right whitespace-nowrap">
-                    <Link
-                      href={`/teachers/${t.id}`}
-                      className="surface-subtle group-hover:bg-(--brand-color) inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold text-secondary group-hover:text-white transition-all whitespace-nowrap"
-                    >
-                      查看档案 <ChevronRight className="w-3.5 h-3.5" />
-                    </Link>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <ProjectCohortTags project={t.project} cohort={t.cohort} onboardDate={t.onboardDate} showMonthFallback />
+                      <div className="text-xs text-secondary mt-1">
+                        {t.classRole} ·{" "}
+                        {t.targetCampus ? `${t.targetCampus} · ` : ""}
+                        导师：<strong className="text-(--page-text)">{t.mentorName || "待分配"}</strong>
+                      </div>
+                    </td>
+
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <StatusBadge
+                        tone={STAGE_TONE[displayStageLabel(t.stage)] || "neutral"}
+                        label={displayStageLabel(t.stage)}
+                        icon={t.stage === "独立阶段" ? <CheckCircle2 className="w-3 h-3" /> : undefined}
+                        className="whitespace-nowrap"
+                      />
+                      {t.stage === "项目试用期" && (
+                        <div className="text-[11px] text-brand font-medium mt-1 flex items-center gap-1.5">
+                          <span>入职第 {t.onboardWeeks} 周</span>
+                          {t.probationReview?.status === "待主管审批" && (
+                            <span className="surface-warm-soft px-1.5 py-0.5 rounded-full border font-semibold">
+                              待终审转正
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-2.5">
+                        <ScoreRing
+                          value={pts}
+                          max={55}
+                          size={42}
+                          strokeWidth={4}
+                          color={pts >= threshold ? "var(--growth-color)" : "var(--warm-color)"}
+                        />
+                        <div className="text-xs text-secondary">
+                          <div>功底测</div>
+                          <strong className="text-(--page-text)">
+                            {t.preService?.subjectTestScore ?? "-"} 分
+                          </strong>
+                        </div>
+                      </div>
+                    </td>
+
+                    {showSensitive && (
+                      <td className="py-4 px-4">
+                        <div className="text-xs text-secondary">
+                          基础 <strong>{t.assessment?.gpiBaseScore ?? "-"}</strong> · 抗压{" "}
+                          <strong>{t.assessment?.gpiStressScore ?? "-"}</strong>
+                        </div>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {risks.slice(0, 3).map((r, i) => (
+                            <StatusBadge
+                              key={i}
+                              tone={r.severity === "positive" ? "success" : r.severity === "high" ? "danger" : "warm"}
+                              label={displayRiskBadgeLabel(r.label)}
+                              className="!px-2 !py-0.5 !text-[10px]"
+                              icon={
+                                r.severity === "positive" ? (
+                                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                ) : (
+                                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                )
+                              }
+                            />
+                          ))}
+                        </div>
+                      </td>
+                    )}
+
+                    <td className="py-4 px-5 text-right whitespace-nowrap">
+                      <Link
+                        href={`/teachers/${t.id}`}
+                        className="surface-subtle group-hover:bg-(--brand-color) inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold text-secondary group-hover:text-white transition-all whitespace-nowrap"
+                      >
+                        查看档案 <ChevronRight className="w-3.5 h-3.5" />
+                      </Link>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          ))}
         </table>
         )}
       </BentoCard>
