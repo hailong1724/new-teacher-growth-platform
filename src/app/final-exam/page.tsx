@@ -10,6 +10,7 @@ import {
   Gavel,
   Download,
   ArrowUpDown,
+  Eye,
   EyeOff,
   ArrowRightLeft,
   RotateCcw,
@@ -19,6 +20,7 @@ import {
 import { DRAW_GROUPS, PROJECTS, RubricLevel, evaluateFinalExamRule } from "@/lib/domain";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
+import { BentoCard } from "@/components/ui/Primitives";
 
 interface CohortItem {
   id: string;
@@ -367,8 +369,8 @@ export default function FinalExamPage() {
         : decisionForm.decision === "二培"
           ? `已将 ${selectedTeacher?.name} 退回「二培待分班」池`
           : decisionForm.decision === "不通过"
-            ? `已执行一票否决（不通过），${selectedTeacher?.name} 已归档至职前淘汰`
-            : `已完成 Gate 1 培训师拍板（通过），${selectedTeacher?.name} 已自动推入「Gate 2 总监审批」`
+            ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档至职前淘汰`
+            : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」队列`
     );
     setDecisionForm({ ...decisionForm, note: "", finalProject: "" });
     load(cohortId);
@@ -413,7 +415,7 @@ export default function FinalExamPage() {
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             终试抽签与评委打分
           </h1>
           <select
@@ -447,14 +449,14 @@ export default function FinalExamPage() {
               type="button"
               onClick={handleExportExamSummary}
               disabled={teachers.length === 0}
-              className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" /> 导出汇总表 (.xlsx)
             </button>
           )}
           {currentCohort?.drawLocked ? (
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-600">
+              <div className="surface-subtle inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold text-secondary">
                 <Lock className="w-3.5 h-3.5" />
                 抽签已锁定（{currentCohort.drawLockedAt || "已完成"}）
               </div>
@@ -462,7 +464,7 @@ export default function FinalExamPage() {
                 <button
                   type="button"
                   onClick={() => setShowResetDraw(true)}
-                  className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 inline-flex items-center gap-1 cursor-pointer"
+                  className="surface-warm-soft px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> 重置抽签
                 </button>
@@ -482,42 +484,47 @@ export default function FinalExamPage() {
       </div>
 
       {message && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {message}
         </div>
       )}
       {error && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+        <div className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {error}
         </div>
       )}
 
+      {/* Plain-language workflow strip */}
+      <div className="surface-subtle rounded-xl border px-4 py-2.5 text-xs font-medium text-secondary leading-relaxed">
+        终试流程：1. 锁定抽签出场顺序 → 2. 评委独立从内容/形式/状态三维度打分并留下鼓励与建议 → 3. 汇总评语并在「录用审批」拍板。
+      </div>
+
       {transferQueue.length > 0 && (
-        <div className="card-surface p-4 border-amber-200 bg-amber-50/40 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
-            <ArrowRightLeft className="w-4 h-4 text-amber-600" />
+        <BentoCard tone="warm" padding="sm" className="space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold">
+            <ArrowRightLeft className="w-4 h-4" />
             跨项目转岗待接收确认（{transferQueue.length} 名候选人）
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {transferQueue.map((t) => (
               <div
                 key={t.id}
-                className="p-3.5 rounded-xl bg-white border border-amber-200 space-y-2.5 text-xs"
+                className="p-3.5 rounded-xl bg-(--surface-card) border border-(--border-subtle) space-y-2.5 text-xs"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <strong className="text-slate-900 text-sm">{t.name}</strong>
-                      <span className="text-slate-500">
-                        {t.project} → <strong className="text-indigo-700">{t.pendingTransferProject}</strong>
+                      <strong className="text-(--page-text) text-sm">{t.name}</strong>
+                      <span className="text-secondary">
+                        {t.project} → <strong className="text-brand">{t.pendingTransferProject}</strong>
                       </span>
                       {can("view_sensitive_gpi") && t.assessment && (
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 text-[10px] font-bold">
+                        <span className="surface-brand-soft px-2 py-0.5 rounded-full border text-[10px] font-bold">
                           GPI抗压 {t.assessment.gpiStressScore}分 · 风险{t.assessment.gpiRiskLevel}
                         </span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-secondary mt-0.5">
                       发起人：{t.transferRequestedBy || "原项目主管"}
                       {t.transferRequestNote ? ` · ${t.transferRequestNote}` : ""}
                     </div>
@@ -527,14 +534,14 @@ export default function FinalExamPage() {
                       <button
                         type="button"
                         onClick={() => handleTransferDecision(t.id, "accept_transfer")}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
+                        className="btn-primary-glow px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                       >
                         接受转入
                       </button>
                       <button
                         type="button"
                         onClick={() => handleTransferDecision(t.id, "reject_transfer")}
-                        className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
+                        className="surface-danger-soft px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
                       >
                         退回原项目
                       </button>
@@ -543,11 +550,11 @@ export default function FinalExamPage() {
                 </div>
 
                 {t.finalExams.length > 0 && (
-                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70 space-y-1 text-[11px]">
-                    <div className="font-semibold text-slate-700">终试评委三维评分汇总：</div>
+                  <div className="surface-subtle p-2.5 rounded-lg border space-y-1 text-[11px]">
+                    <div className="font-semibold text-secondary">终试评委三维评分汇总：</div>
                     {t.finalExams.map((ex) => (
-                      <div key={ex.id} className="text-slate-600">
-                        <strong className="text-slate-800">{ex.judgeName}</strong>：内容 {ex.teachingContent} / 形式{" "}
+                      <div key={ex.id} className="text-secondary">
+                        <strong className="text-(--page-text)">{ex.judgeName}</strong>：内容 {ex.teachingContent} / 形式{" "}
                         {ex.teachingForm} / 状态 {ex.teachingState} · <strong>{ex.grade}</strong>
                         {ex.strengths ? `（亮点：${ex.strengths}）` : ""}
                         {ex.improvements ? `（建议：${ex.improvements}）` : ""}
@@ -557,15 +564,15 @@ export default function FinalExamPage() {
                 )}
 
                 {(t.priorBackground || t.commStyleSummary) && (
-                  <div className="space-y-1 text-[11px] bg-amber-50/70 p-2 rounded-lg border border-amber-100">
+                  <div className="space-y-1 text-[11px] surface-warm-soft p-2 rounded-lg border">
                     {t.priorBackground && (
-                      <div className="text-slate-700">
-                        <strong>过往背景：</strong>
+                      <div className="text-secondary">
+                        <strong className="text-(--page-text)">过往背景：</strong>
                         {t.priorBackground}
                       </div>
                     )}
                     {t.commStyleSummary && (
-                      <div className="text-indigo-900">
+                      <div>
                         <strong>沟通风格摘要：</strong>
                         {t.commStyleSummary}
                       </div>
@@ -575,7 +582,7 @@ export default function FinalExamPage() {
               </div>
             ))}
           </div>
-        </div>
+        </BentoCard>
       )}
 
       {/* 手机端 H5 横向抽签候选人快选栏 */}
@@ -591,15 +598,15 @@ export default function FinalExamPage() {
                 onClick={() => setSelectedId(t.id)}
                 className={`snap-start shrink-0 px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
                   active
-                    ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
-                    : "bg-white text-slate-700 border-slate-200"
+                    ? "bg-(--brand-color) text-white border-(--brand-color) shadow-xs"
+                    : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                 }`}
               >
                 <span className="opacity-75">#{t.drawOrder ?? idx + 1}</span>
                 <span>{t.name}</span>
                 {scoredByMe && (
                   <span
-                    className={`w-2 h-2 rounded-full ${active ? "bg-emerald-300" : "bg-emerald-500"}`}
+                    className={`w-2 h-2 rounded-full bg-(--growth-color) ${active ? "opacity-70" : ""}`}
                     title="本人已打分"
                   />
                 )}
@@ -612,16 +619,16 @@ export default function FinalExamPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left: Grouped Queue */}
         <div className="card-surface p-5 space-y-4">
-          <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-100">
-            <span className="text-xs font-bold text-slate-500">分组终试队列</span>
-            <span className="text-xs font-bold text-indigo-600">{visibleTeachers.length} 人</span>
+          <div className="flex items-center justify-between px-1 pb-1 border-b border-(--border-subtle)">
+            <span className="text-xs font-bold text-secondary">分组终试队列</span>
+            <span className="text-xs font-bold text-brand">{visibleTeachers.length} 人</span>
           </div>
           {groupedSections.length === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-400">当前筛选下暂无进入终试队列的候选人</div>
+            <div className="py-6 text-center text-xs text-muted">当前筛选下暂无进入终试队列的候选人</div>
           ) : (
             groupedSections.map(([grp, list]) => (
               <div key={grp} className="space-y-2">
-                <div className="text-[11px] font-bold text-slate-500 px-1 flex justify-between">
+                <div className="text-[11px] font-bold text-secondary px-1 flex justify-between">
                   <span>{grp}</span>
                   <span>{list.length} 人</span>
                 </div>
@@ -633,24 +640,24 @@ export default function FinalExamPage() {
                       onClick={() => setSelectedId(t.id)}
                       className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
                         active
-                          ? "bg-indigo-50 border-indigo-300"
-                          : "bg-white border-slate-200/70 hover:bg-slate-50"
+                          ? "surface-brand-soft border-(--brand-color)"
+                          : "bg-(--surface-card) border-(--border-subtle) hover:bg-(--surface-subtle)"
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-7 h-7 rounded-lg bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        <span className="w-7 h-7 rounded-lg bg-(--brand-color) text-white text-xs font-bold flex items-center justify-center shrink-0">
                           #{t.drawOrder ?? idx + 1}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                          <div className="text-sm font-bold text-(--page-text) flex items-center gap-1.5">
                             <span className="truncate">{t.name}</span>
                             {t.specialExamOverride && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 shrink-0">
+                              <span className="surface-brand-soft text-[10px] px-1.5 py-0.5 rounded border shrink-0">
                                 破格
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
+                          <div className="text-[11px] text-secondary truncate">
                             {t.project} · {t.finalDecisionStatus}
                           </div>
                         </div>
@@ -667,12 +674,12 @@ export default function FinalExamPage() {
                               setAdjustGroup(t.drawGroup || DRAW_GROUPS[0]);
                               setAdjustReason("");
                             }}
-                            className="p-1 rounded hover:bg-slate-200 text-slate-500 cursor-pointer"
+                            className="p-1 rounded hover:bg-(--surface-subtle) text-muted cursor-pointer"
                           >
                             <ArrowUpDown className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold">
+                        <span className="surface-subtle text-[11px] px-2 py-0.5 rounded-full border font-semibold text-secondary">
                           {t.finalExams.length} 评委
                         </span>
                       </div>
@@ -751,7 +758,7 @@ export default function FinalExamPage() {
 
             <div className="grid grid-cols-3 gap-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">等级</label>
+                <label className="block font-semibold text-secondary mb-1">等级</label>
                 <select
                   value={form.grade}
                   onChange={(e) => setForm({ ...form, grade: e.target.value })}
@@ -763,7 +770,7 @@ export default function FinalExamPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">建议岗位</label>
+                <label className="block font-semibold text-secondary mb-1">建议岗位</label>
                 <select
                   value={form.examRole}
                   onChange={(e) => setForm({ ...form, examRole: e.target.value })}
@@ -775,7 +782,7 @@ export default function FinalExamPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">评委建议</label>
+                <label className="block font-semibold text-secondary mb-1">评委建议</label>
                 <select
                   value={form.result}
                   onChange={(e) => setForm({ ...form, result: e.target.value })}
@@ -803,24 +810,37 @@ export default function FinalExamPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">优点</label>
-                <textarea
-                  rows={2}
-                  value={form.strengths}
-                  onChange={(e) => setForm({ ...form, strengths: e.target.value })}
-                  className="input-refined w-full px-3 py-2"
-                />
+            {/* 新师可见的鼓励与成长建议 */}
+            <div className="surface-warm-soft rounded-xl border p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-(--border-subtle) bg-(--surface-card) px-2.5 py-1 text-[11px] font-bold text-(--page-text)">
+                  <Eye className="w-3.5 h-3.5 text-brand" /> 新师可见 · 鼓励与成长建议
+                </span>
+                <span className="text-[11px] font-medium leading-relaxed">
+                  这段文字会在终试结束后展示在新师的「我的成长」档案中，欢迎写下具体肯定与温和建议。
+                </span>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-600 mb-1">待改进项</label>
-                <textarea
-                  rows={2}
-                  value={form.improvements}
-                  onChange={(e) => setForm({ ...form, improvements: e.target.value })}
-                  className="input-refined w-full px-3 py-2"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold mb-1">亮点 / 优势</label>
+                  <textarea
+                    rows={2}
+                    value={form.strengths}
+                    onChange={(e) => setForm({ ...form, strengths: e.target.value })}
+                    placeholder="如：开场故事抓人，肢体示范到位..."
+                    className="input-refined w-full px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">待改进建议</label>
+                  <textarea
+                    rows={2}
+                    value={form.improvements}
+                    onChange={(e) => setForm({ ...form, improvements: e.target.value })}
+                    placeholder="如：下次可尝试放慢指令节奏，多给学员反馈机会..."
+                    className="input-refined w-full px-3 py-2"
+                  />
+                </div>
               </div>
             </div>
 
@@ -857,14 +877,14 @@ export default function FinalExamPage() {
           {/* Multi-Judge Summary + Supervisor Final Decision */}
           {selectedTeacher && (
             <div className="card-surface p-6 space-y-4">
-              <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                <Gavel className="w-4 h-4 text-indigo-600" />
+              <h3 className="font-bold text-(--page-text) text-sm flex items-center gap-2">
+                <Gavel className="w-4 h-4 text-brand" />
                 已收评委评分汇总（{selectedTeacher.finalExams.length} 位）与综合拍板
               </h3>
 
               {selectedTeacher.blindReviewLocked ? (
-                <div className="p-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs flex items-center gap-2">
-                  <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
+                <div className="surface-subtle p-4 rounded-xl border text-secondary text-xs flex items-center gap-2">
+                  <EyeOff className="w-4 h-4 shrink-0" />
                   <span>
                     盲评保护中：当前已收集其他评委评分，在您提交本人独立打分之前，暂隐匿他人评价与结论以避免评分锚定。
                   </span>
@@ -875,15 +895,15 @@ export default function FinalExamPage() {
                     {selectedTeacher.finalExams.map((ex) => (
                       <div
                         key={ex.id}
-                        className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-wrap justify-between gap-2"
+                        className="surface-subtle p-3 rounded-xl border text-xs flex flex-wrap justify-between gap-2"
                       >
                         <div>
                           <strong>{ex.judgeName}</strong>：{ex.teachingContent} / {ex.teachingForm} / {ex.teachingState} · 等级 <strong>{ex.grade}</strong> · 建议 <strong>{ex.result}</strong>
                           {ex.overrideReason && (
-                            <span className="text-rose-700 ml-2">（特批：{ex.overrideReason}）</span>
+                            <span className="surface-danger-soft rounded-full border px-1.5 py-0.5 text-[10px] font-bold ml-2">（特批：{ex.overrideReason}）</span>
                           )}
                         </div>
-                        <div className="text-slate-500">{ex.improvements || ex.strengths}</div>
+                        <div className="text-secondary">{ex.improvements || ex.strengths}</div>
                       </div>
                     ))}
                   </div>
@@ -893,12 +913,12 @@ export default function FinalExamPage() {
               {canFinalize && (
                 <form
                   onSubmit={handleFinalize}
-                  className="pt-3 border-t border-slate-100 space-y-3 text-xs"
+                  className="pt-3 border-t border-(--border-subtle) space-y-3 text-xs"
                 >
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">
-                        Gate 1 培训师综合拍板 *
+                      <label className="block font-semibold text-secondary mb-1">
+                        培训师综合拍板 *
                       </label>
                       <select
                         value={decisionForm.decision}
@@ -907,18 +927,18 @@ export default function FinalExamPage() {
                         }
                         className="input-refined w-full px-2.5 py-2 font-semibold"
                       >
-                        <option value="通过">通过（推送总监 Gate 2 审批）</option>
+                        <option value="通过">通过（推送总监把关审批）</option>
                         <option
                           value="二培"
                           disabled={(selectedTeacher.trainingRound ?? 1) > maxRetrainRounds}
                         >
                           二培（退回下期二培分班）
                         </option>
-                        <option value="不通过">不通过（一票否决淘汰）</option>
+                        <option value="不通过">不通过（结束本轮录用流程）</option>
                       </select>
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-600 mb-1">终试定岗</label>
+                      <label className="block font-semibold text-secondary mb-1">终试定岗</label>
                       <select
                         value={decisionForm.finalClassRole}
                         onChange={(e) =>
@@ -932,7 +952,7 @@ export default function FinalExamPage() {
                     </div>
                     {decisionForm.decision === "通过" && (
                       <div>
-                        <label className="block font-semibold text-slate-600 mb-1">
+                        <label className="block font-semibold text-secondary mb-1">
                           跨项目转岗建议（可选）
                         </label>
                         <select
@@ -957,11 +977,11 @@ export default function FinalExamPage() {
                       type="submit"
                       className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer"
                     >
-                      确认 Gate 1 拍板
+                      确认拍板
                     </button>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">
+                    <label className="block font-semibold text-secondary mb-1">
                       综合评价与结论依据（必填）*
                     </label>
                     <input
@@ -985,12 +1005,12 @@ export default function FinalExamPage() {
       <ModalPortal open={Boolean(adjustTarget)} onClose={() => setAdjustTarget(null)}>
         {adjustTarget && (
           <form onSubmit={handleAdjustOrder} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">
+            <h2 className="text-lg font-extrabold text-(--page-text)">
               微调签号与分组：{adjustTarget.name}
             </h2>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">考核组别</label>
+                <label className="block text-xs font-semibold text-secondary mb-1">考核组别</label>
                 <select
                   value={adjustGroup}
                   onChange={(e) => setAdjustGroup(e.target.value)}
@@ -1004,7 +1024,7 @@ export default function FinalExamPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">出场签号</label>
+                <label className="block text-xs font-semibold text-secondary mb-1">出场签号</label>
                 <input
                   type="number"
                   min={1}
@@ -1016,7 +1036,7 @@ export default function FinalExamPage() {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">调整原因 *</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">调整原因 *</label>
               <input
                 required
                 value={adjustReason}
@@ -1029,7 +1049,7 @@ export default function FinalExamPage() {
               <button
                 type="button"
                 onClick={() => setAdjustTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
               >
                 取消
               </button>
@@ -1047,12 +1067,12 @@ export default function FinalExamPage() {
       {/* Reset Draw Modal */}
       <ModalPortal open={showResetDraw} onClose={() => setShowResetDraw(false)}>
         <form onSubmit={handleResetDraw} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">重置本期次终试抽签锁定</h2>
-          <p className="text-xs text-slate-500">
+          <h2 className="text-lg font-extrabold text-(--page-text)">重置本期次终试抽签锁定</h2>
+          <p className="text-xs text-secondary">
             仅在尚未开始任何评委打分前可重置本期抽签结果，操作将记入系统配置审计日志。
           </p>
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">重置原因 *</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">重置原因 *</label>
             <input
               required
               value={resetReason}
@@ -1065,13 +1085,13 @@ export default function FinalExamPage() {
             <button
               type="button"
               onClick={() => setShowResetDraw(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
-              className="px-5 py-2 rounded-xl bg-amber-600 text-white text-sm font-semibold cursor-pointer"
+              className="surface-warm-soft px-5 py-2 rounded-xl border text-sm font-semibold cursor-pointer"
             >
               确认重置
             </button>
