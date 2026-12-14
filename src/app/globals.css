@@ -370,6 +370,33 @@
   }
   .snap-strip > * { scroll-snap-align: start; flex-shrink: 0; }
 
+  /* 项目色标（兼顾「温润萌芽」与「青墨专注」双主题清晰辨识度） */
+  .project-chip-0 { background-color: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+  .project-chip-1 { background-color: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+  .project-chip-2 { background-color: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  .project-chip-3 { background-color: #faf5ff; border-color: #e9d5ff; color: #6b21a8; }
+  .project-chip-4 { background-color: #ecfeff; border-color: #a5f3fc; color: #155e75; }
+  .project-chip-5 { background-color: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+
+  .project-dot-0 { background-color: #4f46e5; }
+  .project-dot-1 { background-color: #ea580c; }
+  .project-dot-2 { background-color: #059669; }
+  .project-dot-3 { background-color: #9333ea; }
+  .project-dot-4 { background-color: #0891b2; }
+  .project-dot-5 { background-color: #e11d48; }
+
+  .project-group-0 { border-left: 4px solid #4f46e5; }
+  .project-group-1 { border-left: 4px solid #ea580c; }
+  .project-group-2 { border-left: 4px solid #059669; }
+  .project-group-3 { border-left: 4px solid #9333ea; }
+  .project-group-4 { border-left: 4px solid #0891b2; }
+  .project-group-5 { border-left: 4px solid #e11d48; }
+
+  /* 三层批次区分胶囊：职前批次 / 岗前营期 / 入职月份 */
+  .cohort-chip-pre { background-color: var(--brand-soft); border-color: var(--brand-soft-border); color: var(--brand-text); }
+  .cohort-chip-camp { background-color: var(--warm-soft); border-color: var(--warm-border); color: var(--warm-text); }
+  .cohort-chip-month { background-color: var(--surface-subtle); border-color: var(--border-strong); color: var(--text-secondary); }
+
   @media (prefers-reduced-motion: no-preference) {
     .card-interactive, .btn-primary-glow, .btn-secondary {
       transition-property: transform, box-shadow, border-color;

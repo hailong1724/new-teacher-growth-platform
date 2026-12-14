@@ -49,7 +49,10 @@ export async function GET() {
         }),
         prisma.teacherProfile.findMany({
           where: unassignedWhere,
-          include: { preService: true },
+          include: {
+            preService: true,
+            cohort: { select: { id: true, name: true, mode: true, status: true } },
+          },
           orderBy: { updatedAt: "desc" },
         }),
         prisma.mentorAssignmentLog.findMany({
