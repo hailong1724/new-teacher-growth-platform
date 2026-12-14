@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { groupByProject } from "@/lib/project-cohort";
 import * as XLSX from "xlsx";
 import {
   Award,
@@ -25,6 +27,8 @@ import { BentoCard } from "@/components/ui/Primitives";
 interface CohortItem {
   id: string;
   name: string;
+  mode: string;
+  status: string;
   drawLocked: boolean;
   drawLockedAt: string | null;
   pointsThreshold?: number;
@@ -75,14 +79,21 @@ const LEVELS: RubricLevel[] = ["优秀", "合格", "不合格"];
 export default function FinalExamPage() {
   const { user, can } = useAuth();
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
-  const [projects, setProjects] = useState<string[]>([...PROJECTS]);
+  const [projects, setProjects] = useState<string[]>([]);
   const [configDrawGroups, setConfigDrawGroups] = useState<string[]>([...DRAW_GROUPS]);
   const [maxRetrainRounds, setMaxRetrainRounds] = useState(1);
-  const [cohortId, setCohortId] = useState("");
+  const { project: projectFilter, setProject: setProjectFilter, cohortId, setCohortId, groupBy, setGroupBy } = useScopedFilters({
+    userId: user?.id,
+    allowedProjects: projects,
+    availableCohortIds: cohorts.map((c) => c.id),
+    syncCohort: true,
+    allProjectValue: "全部",
+    allCohortValue: "",
+  });
   const [groupFilter, setGroupFilter] = useState("全部组别");
-  const [teachers, setTeachers] = useState<ExamTeacher[]>([]);
-  const [transferQueue, setTransferQueue] = useState<ExamTeacher[]>([]);
-  const [selectedId, setSelectedId] = useState("");
+  const [candidates, setTeachers] = useState<ExamTeacher[]>([]);
+  const [transfers, setTransferQueue] = useState<ExamTeacher[]>([]);
+  const [preferredId, setSelectedId] = useState("");
   const [adjustTarget, setAdjustTarget] = useState<ExamTeacher | null>(null);
   const [adjustOrder, setAdjustOrder] = useState(1);
   const [adjustGroup, setAdjustGroup] = useState("双语故事");
@@ -110,28 +121,37 @@ export default function FinalExamPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  const load = (cid = cohortId) => {
-    Promise.all([
-      fetch("/api/config").then((r) => r.json()),
-      fetch(`/api/teachers${cid ? `?cohortId=${cid}` : ""}`).then((r) => r.json()),
-    ]).then(([cRes, tRes]) => {
-      const cList = (cRes.cohorts || []) as CohortItem[];
-      setCohorts(cList);
-      if (Array.isArray(cRes.projects) && cRes.projects.length > 0) {
-        setProjects(cRes.projects);
-      }
+  const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.id) return;
+    fetch("/api/config").then((r) => r.json()).then((cRes) => {
+      if (cancelled) return;
+      setCohorts(cRes.cohorts || []);
+      setProjects(Array.isArray(cRes.projects) && cRes.projects.length ? cRes.projects : [...PROJECTS]);
       if (Array.isArray(cRes.drawGroups) && cRes.drawGroups.length > 0) {
         setConfigDrawGroups(cRes.drawGroups);
       }
       if (typeof cRes.config?.maxRetrainRounds === "number") {
         setMaxRetrainRounds(cRes.config.maxRetrainRounds);
       }
-      const activeCid = cid || cList[0]?.id || "";
-      if (!cid && cList[0]) {
-        setCohortId(cList[0].id);
-      }
+    }).catch(() => { if (!cancelled) setError("职前批次加载失败，请刷新重试"); });
+    return () => { cancelled = true; };
+  }, [revision, user?.id]);
+
+  const currentCohort = cohorts.find((c) => c.id === cohortId);
+  const defaultId = cohorts.find((c) => c.status === "进行中")?.id || cohorts[0]?.id || "";
+  useEffect(() => {
+    if (user?.id && !currentCohort && defaultId) setCohortId(defaultId);
+  }, [user?.id, currentCohort, defaultId, setCohortId]);
+
+  useEffect(() => {
+    if (!currentCohort) return;
+    let cancelled = false;
+    fetch(`/api/teachers?cohortId=${encodeURIComponent(currentCohort.id)}`).then((r) => r.json()).then((tRes) => {
+      if (cancelled) return;
       const allTeachers = ((tRes.teachers || []) as ExamTeacher[])
-        .filter(t => t.cohortId === activeCid)
+        .filter(t => t.cohortId === currentCohort.id)
         .map(t => ({...t, finalExams:t.finalExams.filter(ex => ex.round === t.trainingRound)}));
       setTransferQueue(allTeachers.filter(t => Boolean(t.pendingTransferProject)));
       const list = allTeachers
@@ -143,19 +163,35 @@ export default function FinalExamPage() {
           return (a.drawOrder ?? 999) - (b.drawOrder ?? 999);
         });
       setTeachers(list);
-      if ((!selectedId || !list.some((t) => t.id === selectedId)) && list[0]) {
-        setSelectedId(list[0].id);
-      }
-    });
-  };
+    }).catch(() => { if (!cancelled) setError("终试名单加载失败，请刷新重试"); });
+    return () => { cancelled = true; };
+  }, [currentCohort]);
+
+  const teachers = candidates.filter((t) => t.cohortId === currentCohort?.id);
+  const orderById = new Map(teachers.map((t, index) => [t.id, t.drawOrder ?? index + 1]));
+  const matchesProject = (t: ExamTeacher) => projectFilter === "全部" || t.project === projectFilter;
+  const transferQueue = transfers.filter((t) => t.cohortId === currentCohort?.id && matchesProject(t));
+  const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
+  for (const t of teachers) projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
+  const visibleTeachers = teachers.filter((t) => matchesProject(t) &&
+    (groupFilter === "全部组别" || (t.drawGroup || "默认组") === groupFilter));
+  const groupedSections = groupBy === "project"
+    ? groupByProject(visibleTeachers, (t) => t.project, projects)
+    : [{ key: "all", label: "", items: visibleTeachers }];
+  const queue = groupedSections.flatMap((section) => section.items);
+  const selectedTeacher = queue.find((t) => t.id === preferredId) ?? queue[0];
+  const selectedId = selectedTeacher?.id ?? "";
+  const candidateTags = (t: ExamTeacher) => (
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1">
+      <ProjectBadge project={t.project} size="xs" />
+      <CohortBadge kind="preservice" name={currentCohort?.name} mode={currentCohort?.mode} size="xs"
+        className="max-w-full !whitespace-normal break-all" />
+    </span>
+  );
 
   useEffect(() => {
-    load(cohortId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cohortId]);
-
-  const currentCohort = cohorts.find((c) => c.id === cohortId);
-  const selectedTeacher = teachers.find((t) => t.id === selectedId);
+    setDecisionForm({ decision: "通过", finalProject: "", finalClassRole: "主班", note: "" });
+  }, [selectedId]);
 
   useEffect(() => {
     if (!selectedTeacher || !user) return;
@@ -195,19 +231,6 @@ export default function FinalExamPage() {
       ...teachers.map((t) => t.drawGroup).filter((g): g is string => Boolean(g)),
     ])
   );
-  const visibleTeachers =
-    groupFilter === "全部组别"
-      ? teachers
-      : teachers.filter((t) => (t.drawGroup || "默认组") === groupFilter);
-  const groupedSections = Array.from(
-    visibleTeachers.reduce((acc, t) => {
-      const g = t.drawGroup || "默认组";
-      if (!acc.has(g)) acc.set(g, []);
-      acc.get(g)!.push(t);
-      return acc;
-    }, new Map<string, ExamTeacher[]>())
-  );
-
   const isSelectedFinalized = Boolean(
     selectedTeacher && !["待定", "待目标项目确认接收"].includes(selectedTeacher.finalDecisionStatus)
   );
@@ -242,7 +265,7 @@ export default function FinalExamPage() {
     setMessage("已重置本期次抽签锁定状态，可重新分组抽签");
     setShowResetDraw(false);
     setResetReason("");
-    load(cohortId);
+    refresh();
   };
 
   const handleDeleteMyExam = async (examId: string) => {
@@ -257,7 +280,7 @@ export default function FinalExamPage() {
       return;
     }
     setMessage("已撤回本人未定稿终试评分");
-    load(cohortId);
+    refresh();
   };
 
   const handleDrawAndLock = async () => {
@@ -278,7 +301,7 @@ export default function FinalExamPage() {
       return;
     }
     setMessage(`已完成${groupFilter !== "全部组别" ? `「${groupFilter}」` : "本期"} ${data.count} 人分组抽签并锁定顺位（${data.lockedAt}）`);
-    load(cohortId);
+    refresh();
   };
 
   const handleAdjustOrder = async (e: React.FormEvent) => {
@@ -304,7 +327,7 @@ export default function FinalExamPage() {
     setMessage(`已微调「${adjustTarget.name}」的组别与签号`);
     setAdjustTarget(null);
     setAdjustReason("");
-    load(cohortId);
+    refresh();
   };
 
   const handleTransferDecision = async (teacherId: string, action: "accept_transfer" | "reject_transfer") => {
@@ -321,7 +344,7 @@ export default function FinalExamPage() {
       return;
     }
     setMessage(action === "accept_transfer" ? "已接收跨项目转岗并纳入待入职池" : "已退回跨项目转岗申请");
-    load(cohortId);
+    refresh();
   };
 
   const handleSubmitJudge = async (e: React.FormEvent) => {
@@ -345,7 +368,7 @@ export default function FinalExamPage() {
     }
     setMessage(`评委 ${user?.name} 已提交 ${selectedTeacher?.name} 的独立打分`);
     setForm({ ...form, strengths: "", improvements: "", overrideReason: "" });
-    load(cohortId);
+    refresh();
   };
 
   const handleFinalize = async (e: React.FormEvent) => {
@@ -360,20 +383,20 @@ export default function FinalExamPage() {
     });
     const data = await res.json();
     if (!res.ok) {
-      setError(data.error || "拍板失败");
+      setError(data.error || "评定失败");
       return;
     }
     setMessage(
       decisionForm.decision === "通过" && decisionForm.finalProject && decisionForm.finalProject !== selectedTeacher?.project
-        ? `已拍板通过并建议跨项目转岗至【${decisionForm.finalProject}】，等待目标项目主管确认接收`
+        ? `已评定通过并建议跨项目转岗至【${decisionForm.finalProject}】，等待目标项目主管确认接收`
         : decisionForm.decision === "二培"
           ? `已将 ${selectedTeacher?.name} 退回「二培待分班」池`
           : decisionForm.decision === "不通过"
-            ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档至职前淘汰`
+            ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档为职前未通过`
             : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」队列`
     );
     setDecisionForm({ ...decisionForm, note: "", finalProject: "" });
-    load(cohortId);
+    refresh();
   };
 
   const handleExportExamSummary = () => {
@@ -383,8 +406,8 @@ export default function FinalExamPage() {
       归属项目: t.project,
       定岗: t.classRole,
       职前积分: t.examEntry.points,
-      综合拍板结论: t.finalDecisionStatus,
-      拍板人: t.finalDecisionBy || "-",
+      综合评定结论: t.finalDecisionStatus,
+      评定人: t.finalDecisionBy || "-",
       评委人数: t.finalExams.length,
       评委打分明细: t.finalExams
         .map(
@@ -418,17 +441,7 @@ export default function FinalExamPage() {
           <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             终试抽签与评委打分
           </h1>
-          <select
-            value={cohortId}
-            onChange={(e) => setCohortId(e.target.value)}
-            className="input-refined px-3 py-1.5 text-xs font-semibold"
-          >
-            {cohorts.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} {c.drawLocked ? "(已抽签锁定)" : "(未抽签)"}
-              </option>
-            ))}
-          </select>
+          <p className="basis-full text-sm text-secondary">选择职前批次和考核组，点击候选人填写评分。按项目筛选只改变名单显示，抽签仍覆盖所选批次和考核组。</p>
           <select
             value={groupFilter}
             onChange={(e) => setGroupFilter(e.target.value)}
@@ -451,7 +464,7 @@ export default function FinalExamPage() {
               disabled={teachers.length === 0}
               className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" /> 导出汇总表 (.xlsx)
+              <Download className="w-3.5 h-3.5" /> 导出本期汇总表 (.xlsx)
             </button>
           )}
           {currentCohort?.drawLocked ? (
@@ -473,6 +486,7 @@ export default function FinalExamPage() {
           ) : (
             canDraw && (
               <button
+                disabled={!currentCohort}
                 onClick={handleDrawAndLock}
                 className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
@@ -483,20 +497,28 @@ export default function FinalExamPage() {
         </div>
       </div>
 
+      <ScopeFilterBar
+        projects={projects} projectValue={projectFilter} onProjectChange={setProjectFilter} projectCounts={projectCounts}
+        cohorts={cohorts} cohortValue={cohortId} allCohortValue="" allCohortLabel="请选择职前批次"
+        onCohortChange={(id) => setCohortId(id || defaultId)}
+        groupBy={groupBy} onGroupByChange={setGroupBy} allowCohortGroup={false}
+        onResetAll={projectFilter === "全部" ? undefined : () => setProjectFilter("全部")}
+      />
+
       {message && (
         <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {message}
         </div>
       )}
       {error && (
-        <div className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
+        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {error}
         </div>
       )}
 
       {/* Plain-language workflow strip */}
       <div className="surface-subtle rounded-xl border px-4 py-2.5 text-xs font-medium text-secondary leading-relaxed">
-        终试流程：1. 锁定抽签出场顺序 → 2. 评委独立从内容/形式/状态三维度打分并留下鼓励与建议 → 3. 汇总评语并在「录用审批」拍板。
+        终试流程：1. 锁定抽签出场顺序 → 2. 评委独立从内容/形式/状态三维度打分并留下鼓励与建议 → 3. 汇总评语并在「录用审批」评定。
       </div>
 
       {transferQueue.length > 0 && (
@@ -516,7 +538,7 @@ export default function FinalExamPage() {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <strong className="text-(--page-text) text-sm">{t.name}</strong>
                       <span className="text-secondary">
-                        {t.project} → <strong className="text-brand">{t.pendingTransferProject}</strong>
+                        {candidateTags(t)} → <strong className="text-brand">{t.pendingTransferProject}</strong>
                       </span>
                       {can("view_sensitive_gpi") && t.assessment && (
                         <span className="surface-brand-soft px-2 py-0.5 rounded-full border text-[10px] font-bold">
@@ -588,7 +610,7 @@ export default function FinalExamPage() {
       {/* 手机端 H5 横向抽签候选人快选栏 */}
       {visibleTeachers.length > 0 && (
         <div className="lg:hidden -mx-1 px-1 flex gap-2 overflow-x-auto pb-2 snap-x">
-          {visibleTeachers.map((t, idx) => {
+          {queue.map((t) => {
             const active = t.id === selectedId;
             const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.judgeName === user.name));
             return (
@@ -602,8 +624,9 @@ export default function FinalExamPage() {
                     : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                 }`}
               >
-                <span className="opacity-75">#{t.drawOrder ?? idx + 1}</span>
+                <span className="opacity-75">#{orderById.get(t.id)}</span>
                 <span>{t.name}</span>
+                {candidateTags(t)}
                 {scoredByMe && (
                   <span
                     className={`w-2 h-2 rounded-full bg-(--growth-color) ${active ? "opacity-70" : ""}`}
@@ -618,21 +641,18 @@ export default function FinalExamPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left: Grouped Queue */}
-        <div className="card-surface p-5 space-y-4">
+        <div className="card-surface min-w-0 p-5 space-y-4">
           <div className="flex items-center justify-between px-1 pb-1 border-b border-(--border-subtle)">
-            <span className="text-xs font-bold text-secondary">分组终试队列</span>
+            <span className="text-xs font-bold text-secondary">终试队列</span>
             <span className="text-xs font-bold text-brand">{visibleTeachers.length} 人</span>
           </div>
           {groupedSections.length === 0 ? (
             <div className="py-6 text-center text-xs text-muted">当前筛选下暂无进入终试队列的候选人</div>
           ) : (
-            groupedSections.map(([grp, list]) => (
-              <div key={grp} className="space-y-2">
-                <div className="text-[11px] font-bold text-secondary px-1 flex justify-between">
-                  <span>{grp}</span>
-                  <span>{list.length} 人</span>
-                </div>
-                {list.map((t, idx) => {
+            groupedSections.map(({ key, label, items: list }) => (
+              <div key={key} className="space-y-2">
+                {groupBy === "project" && <GroupHeader kind="project" title={label} count={list.length} />}
+                {list.map((t) => {
                   const active = t.id === selectedId;
                   return (
                     <div
@@ -646,7 +666,7 @@ export default function FinalExamPage() {
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="w-7 h-7 rounded-lg bg-(--brand-color) text-white text-xs font-bold flex items-center justify-center shrink-0">
-                          #{t.drawOrder ?? idx + 1}
+                          #{orderById.get(t.id)}
                         </span>
                         <div className="min-w-0">
                           <div className="text-sm font-bold text-(--page-text) flex items-center gap-1.5">
@@ -658,8 +678,9 @@ export default function FinalExamPage() {
                             )}
                           </div>
                           <div className="text-[11px] text-secondary truncate">
-                            {t.project} · {t.finalDecisionStatus}
+                            {t.drawGroup || "默认组"} · {t.finalDecisionStatus}
                           </div>
+                          {candidateTags(t)}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -670,7 +691,7 @@ export default function FinalExamPage() {
                             onClick={(e) => {
                               e.stopPropagation();
                               setAdjustTarget(t);
-                              setAdjustOrder(t.drawOrder ?? idx + 1);
+                              setAdjustOrder(orderById.get(t.id) ?? 1);
                               setAdjustGroup(t.drawGroup || DRAW_GROUPS[0]);
                               setAdjustReason("");
                             }}
@@ -693,13 +714,15 @@ export default function FinalExamPage() {
 
         {/* Right: Judge Form + Multi-Judge Summary & Final Decision */}
         <div className="lg:col-span-2 space-y-5">
-          {canJudge && (
+          {canJudge && selectedTeacher && (
           <form onSubmit={handleSubmitJudge} className="card-surface p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-3">
               <h2 className="text-base font-extrabold text-(--page-text) flex items-center gap-2">
                 <Award className="w-5 h-5 text-brand" />
-                评委独立打分：{selectedTeacher?.name || "请选择"}
+                评委独立打分：{selectedTeacher.name}
               </h2>
+              {candidateTags(selectedTeacher)}
+              <span className="text-xs text-secondary">评委建议结论仅内部可见，新师不可见</span>
               <span className="text-xs px-2.5 py-1 rounded-full surface-subtle text-secondary border border-(--border-subtle) font-semibold">
                 当前评委：{user?.name}（自动绑定）
               </span>
@@ -847,9 +870,9 @@ export default function FinalExamPage() {
             <div className="sticky bottom-3 z-20 md:static bg-(--surface-card)/95 md:bg-transparent backdrop-blur-xs p-2.5 md:p-0 rounded-xl border border-(--border-subtle) md:border-none flex flex-wrap items-center justify-between gap-2 shadow-lg md:shadow-none">
               <span className="text-[11px] text-secondary">
                 {isSelectedFinalized
-                  ? "当前候选人已完成终审拍板，评委打分已自动锁定"
+                  ? "当前候选人已完成终审，评委打分已自动锁定"
                   : myExistingExam
-                    ? "您已提交过评分，拍板前可随时修改后重新提交"
+                    ? "您已提交过评分，评定前可随时修改后重新提交"
                     : "每位评委独立打分，互不锚定"}
               </span>
               <div className="flex flex-wrap items-center gap-2">
@@ -879,7 +902,7 @@ export default function FinalExamPage() {
             <div className="card-surface p-6 space-y-4">
               <h3 className="font-bold text-(--page-text) text-sm flex items-center gap-2">
                 <Gavel className="w-4 h-4 text-brand" />
-                已收评委评分汇总（{selectedTeacher.finalExams.length} 位）与综合拍板
+                已收评委评分汇总（{selectedTeacher.finalExams.length} 位）与综合评定
               </h3>
 
               {selectedTeacher.blindReviewLocked ? (
@@ -918,7 +941,7 @@ export default function FinalExamPage() {
                   <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
                     <div>
                       <label className="block font-semibold text-secondary mb-1">
-                        培训师综合拍板 *
+                        培训师综合评定 *
                       </label>
                       <select
                         value={decisionForm.decision}
@@ -977,7 +1000,7 @@ export default function FinalExamPage() {
                       type="submit"
                       className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer"
                     >
-                      确认拍板
+                      确认结论
                     </button>
                   </div>
                   <div>
@@ -990,7 +1013,7 @@ export default function FinalExamPage() {
                       onChange={(e) =>
                         setDecisionForm({ ...decisionForm, note: e.target.value })
                       }
-                      placeholder="请结合终试演示、职前三天表现填写拍板理由（总监/人力/校长均可查阅）"
+                      placeholder="请结合终试演示、职前三天表现填写评定理由（总监/人力/校长均可查阅）"
                       className="input-refined w-full px-3 py-2"
                     />
                   </div>
