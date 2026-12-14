@@ -1,4 +1,5 @@
 import { EmptyState, InfoTip } from "@/components/ui/Primitives";
+import Link from "next/link";
 import { useState } from "react";
 import type { monthlyRetention } from "@/lib/retention";
 
@@ -19,14 +20,13 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
     <section className="card-surface min-w-0 p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1"><h2 className="text-base font-bold text-(--page-text)">各入职月份留存率</h2>
-          <InfoTip label="留存率口径与样本说明" content={<>
-            <p>
-          分数为期末在职人数 / 已满观察期且结果可核实的人数。入职当天算第 1 天，次日更新。
-          同一行各列的样本量可能不同，点击单元格查看构成。
-        </p>
-          </>} /></div>
-        <span className="text-xs text-muted">截至 {asOf} 零点 · 北京时间</span>
+          <InfoTip label="留存统计说明" content={
+            <p>单元格内显示「留存比例（留存人数 / 已满观察期人数）」。入职当天算第 1 天，次日更新。仅统计去向可核实的新师，各列参考人数可能不同。</p>
+          } />
+        </div>
+        <span className="text-xs text-muted">数据统计截至 {asOf} 零点</span>
       </div>
+      <p className="text-sm text-secondary">看看不同月份入职的新师留下来多少；点击表格中的任意比例，可在下方查看具体名单。</p>
       {!rows.length ? <EmptyState illustration="compass" title="暂无已确认入职的档案" /> : (
         <div className="max-h-96 overflow-auto rounded-xl border border-(--border-subtle)">
           <table className="w-full min-w-[620px] text-center text-xs tabular-nums">
@@ -66,6 +66,12 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
           <p className="rounded-lg bg-(--brand-soft) px-3 py-2 text-brand">
             {row.month} 入职 {row.total} 人 · 第 {window.days} 天结束时留存 {window.retained} 人，
             期内离开 {window.left} 人，仍在观察 {window.pending} 人，离职日期待核对 {window.unknown} 人。
+            <span className="mt-1 block">
+              <Link href="/teachers" prefetch={false} className="font-semibold underline underline-offset-2">
+                前往新师档案查看名单
+              </Link>
+              <span className="text-secondary">（档案页需另行筛选，不会自动带入月份和观察天数）</span>
+            </span>
           </p>
         )}
       </div>

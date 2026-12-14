@@ -5,6 +5,8 @@ import { Edit3, KeyRound, Plus, Trash2, Users } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { displayRoleLabel, displayStageLabel } from "@/lib/ui-copy";
 import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
 
 interface StaffUser {
@@ -48,6 +50,7 @@ export default function SettingsUsersPage() {
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [userMsg, setUserMsg] = useState("");
   const [userErr, setUserErr] = useState("");
+  const [loadError, setLoadError] = useState("");
 
   const [showAddUser, setShowAddUser] = useState(false);
   const [newUserForm, setNewUserForm] = useState({
@@ -76,22 +79,54 @@ export default function SettingsUsersPage() {
     mentorProfileId: "",
   });
 
-  const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
-  const [issuing,setIssuing]=useState(false);
-  const [activation,setActivation]=useState<{code:string;expiresAt:number}|null>(null);
-  const closeReset=()=>{if (!issuing) {setResetTarget(null);setActivation(null);setResetPwd("");}};
   const [resetPwd, setResetPwd] = useState("");
+  const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
+  const [keyword, setKeyword] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<StaffUser | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [issuing, setIssuing] = useState(false);
+  const [activation, setActivation] = useState<{ code: string; expiresAt: number } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState("");
+  const closeReset = () => {
+    if (issuing) return;
+    setResetTarget(null);
+    setActivation(null);
+    setResetPwd("");
+    setCopyFeedback("");
+    setUserErr("");
+  };
+
+  const copyInvitation = async (full: boolean) => {
+    if (!resetTarget || !activation) return;
+    const expiry = new Date(activation.expiresAt).toLocaleString("zh-CN");
+    const welcome = [
+      `${resetTarget.name}老师，欢迎加入！`,
+      `请打开 ${window.location.origin}/login 并选择「新师首次激活或重置密码」。`,
+      `登录账号：${resetTarget.username}`,
+      `个人激活码：${activation.code}`,
+      `请在 ${expiry} 前设置个人密码。激活码仅可使用一次，请勿转发。`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(full ? welcome : activation.code);
+      setCopyFeedback(full ? "已复制完整欢迎语，请私发给本人。" : "已复制激活码。");
+    } catch {
+      setCopyFeedback("复制失败，请手动选中并复制激活码。");
+    }
+  };
 
   const loadUsers = useCallback(() => {
     if (!canManageUsers) return;
     setLoadingUsers(true);
+    setLoadError("");
     fetch("/api/users")
       .then((r) => r.json())
       .then((d) => {
-        if (d.users) setStaffUsers(d.users);
+        if (!Array.isArray(d.users)) throw new Error();
+        setStaffUsers(d.users);
         if (d.teacherOptions) setTeacherOptions(d.teacherOptions);
         if (d.mentorOptions) setMentorOptions(d.mentorOptions);
       })
+      .catch(() => setLoadError("暂时无法加载账号，请重试。"))
       .finally(() => setLoadingUsers(false));
   }, [canManageUsers]);
 
@@ -112,7 +147,7 @@ export default function SettingsUsersPage() {
 
   if (user && !canManageUsers) {
     return (
-      <SettingsNoAccess title="当前角色无权访问员工账号管理（请联系系统管理员处理或授权）" />
+      <SettingsNoAccess />
     );
   }
 
@@ -124,7 +159,7 @@ export default function SettingsUsersPage() {
     setUserMsg("");
     setUserErr("");
     if (newUserForm.roles.length === 0) {
-      setUserErr("请至少选择一个系统角色");
+      setUserErr("请至少选择一个岗位角色");
       return;
     }
     const res = await fetch("/api/users", {
@@ -176,7 +211,7 @@ export default function SettingsUsersPage() {
     setUserMsg("");
     setUserErr("");
     if (editForm.roles.length === 0) {
-      setUserErr("请至少保留一个系统角色");
+      setUserErr("请至少保留一个岗位角色");
       return;
     }
     const res = await fetch("/api/users", {
@@ -201,19 +236,21 @@ export default function SettingsUsersPage() {
     e.preventDefault();
     if (!resetTarget || issuing || activation) return;
     if (resetTarget.roles.includes("new_teacher")) {
+      if (!resetTarget.isActive) return;
       setIssuing(true);
       setUserErr("");
       setUserMsg("");
       try {
-        const res=await fetch("/api/users",{
-          method:"PATCH",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({id:resetTarget.id,action:"issue_activation"}),
+        const res = await fetch("/api/users", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: resetTarget.id, action: "issue_activation" }),
         });
-        const data=await res.json();
-        if (!res.ok) return setUserErr(data.error || "签发失败");
+        const data = await res.json();
+        if (!res.ok) return setUserErr(data.error?.replace(/签发/g, "生成") || "生成失败");
         setActivation(data);
       } catch {
-        setUserErr("未收到签发结果，请重新签发并仅使用最新的激活码");
+        setUserErr("未收到生成结果，请重新生成邀请，并仅使用最新的激活码。");
       } finally {
         setIssuing(false);
       }
@@ -239,27 +276,49 @@ export default function SettingsUsersPage() {
   const handleDeleteUser = async (target: StaffUser) => {
     setUserMsg("");
     setUserErr("");
-    const res = await fetch(`/api/users?id=${encodeURIComponent(target.id)}`, {
-      method: "DELETE",
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setUserErr(data.error || "删除账号失败");
-      return;
+    if (deleting || target.id === user?.id) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/users?id=${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUserErr(data.error || "删除账号失败");
+        return;
+      }
+      setDeleteTarget(null);
+      setUserMsg(`已移除账号 ${target.name}（${target.username}）`);
+      loadUsers();
+    } catch {
+      setUserErr("暂时无法确认删除结果，请刷新列表核对。");
+    } finally {
+      setDeleting(false);
     }
-    setUserMsg(`已移除账号 ${target.name}（${target.username}）`);
-    loadUsers();
   };
 
+  const term = keyword.trim().toLowerCase();
+  const filteredUsers = staffUsers.filter(u => {
+    const roles = u.roles?.length ? u.roles : [u.role];
+    return [u.name, u.username, u.department, ...roles, ...roles.map(displayRoleLabel)]
+      .some(value => value?.toLowerCase().includes(term));
+  });
+  const closeDelete = () => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setUserErr("");
+  };
+  const formError = userErr && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm">{userErr}</p>;
+
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="space-y-6 text-(--page-text)">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            员工账号管理
+          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
+            员工与新师账号
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            支持一人多角色与多项目管辖配置、SSO 工号/邮箱映射、新师/导师档案绑定及启停用管理。
+          <p className="text-sm text-secondary mt-1">
+            管理同事账号、岗位权限与负责项目，也可以为新教师生成一次性激活邀请。
           </p>
         </div>
         <button
@@ -274,47 +333,52 @@ export default function SettingsUsersPage() {
         </button>
       </div>
 
-      <div className="card-surface p-6 space-y-4">
+      <BentoCard className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-extrabold text-slate-900 flex items-center gap-2">
-            <Users className="w-5 h-5 text-indigo-600" />
-            员工账号与权限配置
+          <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
+            <Users className="w-5 h-5 text-brand" />
+            账号列表
           </h2>
-          <span className="text-xs text-slate-500 font-semibold">
-            共 {staffUsers.length} 个账号
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge tone="neutral" label={`${filteredUsers.length} 个账号`} />
+            <input type="search" value={keyword} onChange={e => setKeyword(e.target.value)}
+              aria-label="搜索姓名、账号、部门或岗位角色" placeholder="搜索姓名、账号、部门或岗位角色"
+              className="input-refined w-full px-3 py-2 text-sm sm:w-72" />
+          </div>
         </div>
 
-        {userErr && (
-          <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">
-            {userErr}
-          </div>
-        )}
+        {!showAddUser && !editTarget && !resetTarget && !deleteTarget && formError}
         {userMsg && (
-          <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold">
+          <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">
             {userMsg}
           </div>
         )}
 
         {loadingUsers ? (
-          <div className="py-10 text-center text-xs text-slate-500">
+          <div className="py-10 text-center text-xs text-secondary">
             正在加载员工账号列表...
           </div>
+        ) : loadError ? (
+          <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm">
+            {loadError} <button type="button" className="underline" onClick={loadUsers}>重试</button>
+          </p>
+        ) : !filteredUsers.length ? (
+          <EmptyState title={term ? "没有找到匹配的账号" : "暂无员工账号"} />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full min-w-[860px] text-left text-xs border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-500 font-bold">
+                <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
                   <th className="py-2.5 px-3">登录账号 / 工号</th>
                   <th className="py-2.5 px-3">姓名与状态</th>
-                  <th className="py-2.5 px-3">系统角色（可多选）</th>
-                  <th className="py-2.5 px-3">管辖项目</th>
+                  <th className="py-2.5 px-3">岗位角色（可多选）</th>
+                  <th className="py-2.5 px-3">负责项目</th>
                   <th className="py-2.5 px-3">部门</th>
                   <th className="py-2.5 px-3 text-right">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {staffUsers.map((u) => {
+              <tbody className="divide-y divide-(--border-subtle)">
+                {filteredUsers.map((u) => {
                   const uRoles = u.roles && u.roles.length > 0 ? u.roles : [u.role];
                   const uProjects =
                     u.projects && u.projects.length > 0
@@ -324,57 +388,37 @@ export default function SettingsUsersPage() {
                         : [];
                   const isSelf = u.id === user?.id;
                   return (
-                    <tr key={u.id} className="hover:bg-slate-50/70">
+                    <tr key={u.id} className="hover:bg-(--surface-hover)">
                       <td className="py-2.5 px-3">
-                        <div className="font-mono font-semibold text-slate-800">{u.username}</div>
+                        <div className="font-mono font-semibold text-(--page-text)">{u.username}</div>
                         {(u.employeeCode || u.email) && (
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-muted">
                             {u.employeeCode} {u.email}
                           </div>
                         )}
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-900">{u.name}</span>
-                          {isSelf && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">
-                              当前登录
-                            </span>
-                          )}
-                          {!u.isActive && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold">
-                              已停用
-                            </span>
-                          )}
+                          <span className="font-bold text-(--page-text)">{u.name}</span>
+                          {isSelf && <StatusBadge label="当前登录" />}
+                          {!u.isActive && <StatusBadge tone="danger" label="已停用" />}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex flex-wrap gap-1">
-                          {uRoles.map((rk) => {
-                            const roleDef = ROLES[rk];
-                            return (
-                              <span
-                                key={rk}
-                                className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                                  roleDef?.badgeColor || "bg-slate-100 text-slate-700 border-slate-200"
-                                }`}
-                              >
-                                {roleDef?.label || rk}
-                              </span>
-                            );
-                          })}
+                          {uRoles.map(rk => <StatusBadge key={rk} label={displayRoleLabel(rk)} />)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-600">
+                      <td className="py-2.5 px-3 text-secondary">
                         {uProjects.length > 0 ? uProjects.join("、") : "跨项目"}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-600">{u.department || "-"}</td>
+                      <td className="py-2.5 px-3 text-secondary">{u.department || "-"}</td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => openEditModal(u)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer"
+                            className="btn-secondary !px-2.5 !py-1 font-semibold"
                           >
                             <Edit3 className="w-3 h-3" /> 编辑
                           </button>
@@ -382,20 +426,21 @@ export default function SettingsUsersPage() {
                             type="button"
                             onClick={() => {
                               setUserErr("");
+                              setCopyFeedback("");
                               setActivation(null);
                               setResetPwd("");
                               setResetTarget(u);
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:border-indigo-300 text-slate-700 font-semibold cursor-pointer"
+                            className="btn-secondary !px-2.5 !py-1 font-semibold"
                           >
-                            <KeyRound className="w-3 h-3" /> {u.roles.includes("new_teacher")?"个人激活码":"重置密码"}
+                            <KeyRound className="w-3 h-3" /> {u.roles.includes("new_teacher") ? "生成激活邀请" : "重置密码"}
                           </button>
                           <button
                             type="button"
                             disabled={isSelf}
-                            onClick={() => handleDeleteUser(u)}
+                            onClick={() => { setUserErr(""); setDeleteTarget(u); }}
                             title={isSelf ? "不能删除当前登录账号" : "删除该账号"}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 hover:border-rose-300 text-slate-500 hover:text-rose-600 disabled:opacity-40 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-(--border-subtle) hover:border-(--danger-border) text-secondary hover:text-(--danger-text) disabled:opacity-40 cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" /> 删除
                           </button>
@@ -408,15 +453,35 @@ export default function SettingsUsersPage() {
             </table>
           </div>
         )}
-      </div>
+      </BentoCard>
+
+      <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
+        {deleteTarget && (
+          <div role="alertdialog" aria-modal="true" aria-labelledby="delete-user-title" className="space-y-4">
+            <h2 id="delete-user-title" className="text-lg font-bold wrap-anywhere">
+              确认删除员工账号「{deleteTarget.name}」吗？
+            </h2>
+            <p className="text-sm text-secondary wrap-anywhere">删除后将无法再使用账号 {deleteTarget.username} 登录。</p>
+            {formError}
+            <div className="flex justify-end gap-2 text-sm">
+              <button type="button" autoFocus className="btn-secondary" disabled={deleting} onClick={closeDelete}>取消</button>
+              <button type="button" disabled={deleting} onClick={() => handleDeleteUser(deleteTarget)}
+                className="surface-danger-soft cursor-pointer rounded-xl border px-4 py-2 font-semibold disabled:opacity-50">
+                {deleting ? "删除中…" : "确认删除"}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
 
       {/* 新增员工账号弹窗 */}
       <ModalPortal open={showAddUser} onClose={() => setShowAddUser(false)} maxWidth="max-w-2xl">
         <form onSubmit={handleCreateUser} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-slate-900">新增员工账号</h2>
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <h2 className="text-lg font-extrabold text-(--page-text) wrap-anywhere">新增员工账号</h2>
+          {formError}
+          <div className="grid sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">登录账号 *</label>
+              <label className="block font-semibold text-secondary mb-1">登录账号 *</label>
               <input
                 required
                 value={newUserForm.username}
@@ -426,7 +491,7 @@ export default function SettingsUsersPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">员工姓名 *</label>
+              <label className="block font-semibold text-secondary mb-1">员工姓名 *</label>
               <input
                 required
                 value={newUserForm.name}
@@ -436,8 +501,8 @@ export default function SettingsUsersPage() {
               />
             </div>
             <div>
-              {newUserForm.roles.includes("new_teacher") ? <p>新师创建后请单独签发个人激活码。</p> : <>
-              <label className="block font-semibold text-slate-600 mb-1">初始密码（至少6位）*</label>
+              {newUserForm.roles.includes("new_teacher") ? <p className="surface-brand-soft rounded-xl border p-3 leading-relaxed">账号开通后，请在账号列表点击「生成激活邀请」，将一次性激活码私发给新师本人。</p> : <>
+              <label className="block font-semibold text-secondary mb-1">初始密码（至少6位）*</label>
               <input
                 required
                 type="password"
@@ -448,7 +513,7 @@ export default function SettingsUsersPage() {
               /></>}
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">所属部门</label>
+              <label className="block font-semibold text-secondary mb-1">所属部门</label>
               <input
                 value={newUserForm.department}
                 onChange={(e) => setNewUserForm({ ...newUserForm, department: e.target.value })}
@@ -456,8 +521,9 @@ export default function SettingsUsersPage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
+            <p className="sm:col-span-2 font-bold">企业账号绑定</p>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">工号（SSO 映射）</label>
+              <label className="block font-semibold text-secondary mb-1">工号（用于企业登录匹配）</label>
               <input
                 value={newUserForm.employeeCode}
                 onChange={(e) => setNewUserForm({ ...newUserForm, employeeCode: e.target.value })}
@@ -466,7 +532,7 @@ export default function SettingsUsersPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">企业邮箱（SSO 映射）</label>
+              <label className="block font-semibold text-secondary mb-1">企业邮箱（用于企业登录匹配）</label>
               <input
                 type="email"
                 value={newUserForm.email}
@@ -478,7 +544,7 @@ export default function SettingsUsersPage() {
           </div>
 
           <div className="space-y-2 text-xs">
-            <label className="block font-semibold text-slate-600">系统角色（可多选，权限取并集）*</label>
+            <label className="block font-semibold text-secondary">岗位角色（可多选，多角色权限会叠加）*</label>
             <div className="flex flex-wrap gap-2">
               {Object.values(ROLES).map((r) => {
                 const checked = newUserForm.roles.includes(r.key);
@@ -489,10 +555,11 @@ export default function SettingsUsersPage() {
                     onClick={() =>
                       setNewUserForm({ ...newUserForm, roles: toggleItem(newUserForm.roles, r.key) })
                     }
+                    aria-pressed={checked}
                     className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
                       checked
-                        ? "bg-indigo-600 text-white border-indigo-600"
-                        : "bg-white text-slate-600 border-slate-200"
+                        ? "surface-brand-soft ring-1 ring-(--brand-color)"
+                        : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                     }`}
                   >
                     {r.label}
@@ -503,7 +570,7 @@ export default function SettingsUsersPage() {
           </div>
 
           <div className="space-y-2 text-xs">
-            <label className="block font-semibold text-slate-600">管辖项目（可多选，不选则跨项目/按角色控制）</label>
+            <label className="block font-semibold text-secondary">负责项目（可多选，不选则跨项目/按角色控制）</label>
             <div className="flex flex-wrap gap-2">
               {projects.map((p) => {
                 const checked = newUserForm.projects.includes(p);
@@ -514,10 +581,11 @@ export default function SettingsUsersPage() {
                     onClick={() =>
                       setNewUserForm({ ...newUserForm, projects: toggleItem(newUserForm.projects, p) })
                     }
+                    aria-pressed={checked}
                     className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
                       checked
-                        ? "bg-teal-600 text-white border-teal-600"
-                        : "bg-white text-slate-600 border-slate-200"
+                        ? "surface-brand-soft ring-1 ring-(--brand-color)"
+                        : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                     }`}
                   >
                     {p}
@@ -527,13 +595,12 @@ export default function SettingsUsersPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid sm:grid-cols-2 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">绑定导师档案（可选）</label>
-              <select
+              <SelectField label="绑定导师档案（可选）"
                 value={newUserForm.mentorProfileId}
                 onChange={(e) => setNewUserForm({ ...newUserForm, mentorProfileId: e.target.value })}
-                className="input-refined w-full px-3 py-2"
+                className="text-xs"
               >
                 <option value="">不绑定 / 自动按姓名匹配</option>
                 {mentorOptions.map((m) => (
@@ -541,22 +608,21 @@ export default function SettingsUsersPage() {
                     {m.name}（{m.project}）
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">绑定新师档案（可选）</label>
-              <select
+              <SelectField label="绑定新师档案（可选）"
                 value={newUserForm.teacherProfileId}
                 onChange={(e) => setNewUserForm({ ...newUserForm, teacherProfileId: e.target.value })}
-                className="input-refined w-full px-3 py-2"
+                className="text-xs"
               >
                 <option value="">不绑定</option>
                 {teacherOptions.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name}（{t.project} · {t.stage}）
+                    {t.name}（{t.project} · {displayStageLabel(t.stage, "staff")}）
                   </option>
                 ))}
-              </select>
+              </SelectField>
             </div>
           </div>
 
@@ -564,7 +630,7 @@ export default function SettingsUsersPage() {
             <button
               type="button"
               onClick={() => setShowAddUser(false)}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+              className="btn-secondary text-sm"
             >
               取消
             </button>
@@ -582,8 +648,8 @@ export default function SettingsUsersPage() {
       <ModalPortal open={Boolean(editTarget)} onClose={() => setEditTarget(null)} maxWidth="max-w-2xl">
         {editTarget && (
           <form onSubmit={handleEditUser} className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-extrabold text-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-(--page-text) wrap-anywhere">
                 编辑员工账号：{editTarget.name}（{editTarget.username}）
               </h2>
               <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
@@ -597,9 +663,10 @@ export default function SettingsUsersPage() {
               </label>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            {formError}
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">员工姓名 *</label>
+                <label className="block font-semibold text-secondary mb-1">员工姓名 *</label>
                 <input
                   required
                   value={editForm.name}
@@ -608,15 +675,16 @@ export default function SettingsUsersPage() {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">所属部门</label>
+                <label className="block font-semibold text-secondary mb-1">所属部门</label>
                 <input
                   value={editForm.department}
                   onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
                   className="input-refined w-full px-3 py-2"
                 />
               </div>
+              <p className="sm:col-span-2 font-bold">企业账号绑定</p>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">工号（SSO 映射）</label>
+                <label className="block font-semibold text-secondary mb-1">工号（用于企业登录匹配）</label>
                 <input
                   value={editForm.employeeCode}
                   onChange={(e) => setEditForm({ ...editForm, employeeCode: e.target.value })}
@@ -624,7 +692,7 @@ export default function SettingsUsersPage() {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">企业邮箱（SSO 映射）</label>
+                <label className="block font-semibold text-secondary mb-1">企业邮箱（用于企业登录匹配）</label>
                 <input
                   type="email"
                   value={editForm.email}
@@ -635,7 +703,7 @@ export default function SettingsUsersPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-semibold text-slate-600">系统角色（可多选，权限取并集）*</label>
+              <label className="block font-semibold text-secondary">岗位角色（可多选，多角色权限会叠加）*</label>
               <div className="flex flex-wrap gap-2">
                 {Object.values(ROLES).map((r) => {
                   const checked = editForm.roles.includes(r.key);
@@ -646,10 +714,11 @@ export default function SettingsUsersPage() {
                       onClick={() =>
                         setEditForm({ ...editForm, roles: toggleItem(editForm.roles, r.key) })
                       }
+                      aria-pressed={checked}
                       className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
                         checked
-                          ? "bg-indigo-600 text-white border-indigo-600"
-                          : "bg-white text-slate-600 border-slate-200"
+                          ? "surface-brand-soft ring-1 ring-(--brand-color)"
+                          : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                       }`}
                     >
                       {r.label}
@@ -660,7 +729,7 @@ export default function SettingsUsersPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-semibold text-slate-600">管辖项目（可多选）</label>
+              <label className="block font-semibold text-secondary">负责项目（可多选）</label>
               <div className="flex flex-wrap gap-2">
                 {projects.map((p) => {
                   const checked = editForm.projects.includes(p);
@@ -671,10 +740,11 @@ export default function SettingsUsersPage() {
                       onClick={() =>
                         setEditForm({ ...editForm, projects: toggleItem(editForm.projects, p) })
                       }
+                      aria-pressed={checked}
                       className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer ${
                         checked
-                          ? "bg-teal-600 text-white border-teal-600"
-                          : "bg-white text-slate-600 border-slate-200"
+                          ? "surface-brand-soft ring-1 ring-(--brand-color)"
+                          : "bg-(--surface-card) text-secondary border-(--border-subtle)"
                       }`}
                     >
                       {p}
@@ -684,13 +754,12 @@ export default function SettingsUsersPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">绑定导师档案</label>
-                <select
+                <SelectField label="绑定导师档案"
                   value={editForm.mentorProfileId}
                   onChange={(e) => setEditForm({ ...editForm, mentorProfileId: e.target.value })}
-                  className="input-refined w-full px-3 py-2"
+                  className="text-xs"
                 >
                   <option value="">不绑定</option>
                   {mentorOptions.map((m) => (
@@ -698,22 +767,21 @@ export default function SettingsUsersPage() {
                       {m.name}（{m.project}）
                     </option>
                   ))}
-                </select>
+                </SelectField>
               </div>
               <div>
-                <label className="block font-semibold text-slate-600 mb-1">绑定新师档案</label>
-                <select
+                <SelectField label="绑定新师档案"
                   value={editForm.teacherProfileId}
                   onChange={(e) => setEditForm({ ...editForm, teacherProfileId: e.target.value })}
-                  className="input-refined w-full px-3 py-2"
+                  className="text-xs"
                 >
                   <option value="">不绑定</option>
                   {teacherOptions.map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.name}（{t.project} · {t.stage}）
+                      {t.name}（{t.project} · {displayStageLabel(t.stage, "staff")}）
                     </option>
                   ))}
-                </select>
+                </SelectField>
               </div>
             </div>
 
@@ -721,7 +789,7 @@ export default function SettingsUsersPage() {
               <button
                 type="button"
                 onClick={() => setEditTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                className="btn-secondary text-sm"
               >
                 取消
               </button>
@@ -744,25 +812,30 @@ export default function SettingsUsersPage() {
       >
         {resetTarget && (
           <form onSubmit={handleResetPassword} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-slate-900">
-              {resetTarget.roles.includes("new_teacher")?"个人激活码":"重置密码"} · {resetTarget.name}（{resetTarget.username}）
+            <h2 className="text-lg font-extrabold text-(--page-text) wrap-anywhere">
+              {resetTarget.roles.includes("new_teacher") ? "生成激活邀请" : "重置密码"} · {resetTarget.name}（{resetTarget.username}）
             </h2>
-            {userErr && <p role="alert" className="text-rose-700 text-sm">{userErr}</p>}
+            {formError}
             {resetTarget.roles.includes("new_teacher") ? <div className="space-y-3 text-sm leading-6">
-              {!resetTarget.isActive ? <p>账号已停用，无法签发。</p> : activation ? <>
+              {!resetTarget.isActive ? <p>账号已停用，无法生成邀请。</p> : activation ? <>
                 <p>请仅私下交给本人。关闭后无法再次查看。</p>
-                <code className="block select-all break-all rounded-lg bg-slate-100 p-3">{activation.code}</code>
+                <code className="block select-all break-all rounded-lg surface-subtle p-3">{activation.code}</code>
                 <p>有效至 {new Date(activation.expiresAt).toLocaleString("zh-CN")}，使用一次后失效。</p>
                 <p>请本人在登录页选择「新师首次激活或重置密码」设置个人密码。</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-secondary" onClick={() => copyInvitation(false)}>复制激活码</button>
+                  <button type="button" className="btn-primary-glow rounded-xl px-4 py-2" onClick={() => copyInvitation(true)}>复制完整欢迎语</button>
+                </div>
+                <p role="status" className="text-secondary">{copyFeedback}</p>
               </> : <>
-                <p>请先核对本人身份。签发后原本地密码、登录会话和旧激活码立即失效。企业登录不受影响。</p>
+                <p>请先核对本人身份。生成邀请后，原密码和旧激活码立即失效，已登录的设备会退出。企业登录不受影响。</p>
                 <p>激活码仅显示一次，有效期 24 小时。</p>
-                <button type="submit" disabled={issuing} className="btn-primary-glow rounded-xl px-4 py-2">{issuing?"签发中…":"确认签发"}</button>
+                <button type="submit" disabled={issuing} className="btn-primary-glow rounded-xl px-4 py-2">{issuing ? "生成中…" : "确认生成邀请"}</button>
               </>}
-              <button type="button" disabled={issuing} onClick={closeReset} className="block text-slate-700 underline">关闭</button>
+              <button type="button" disabled={issuing} onClick={closeReset} className="btn-secondary">关闭</button>
             </div> : <>
             <div className="text-xs">
-              <label className="block font-semibold text-slate-600 mb-1">
+              <label className="block font-semibold text-secondary mb-1">
                 新密码（至少 6 位）*
               </label>
               <input
@@ -778,8 +851,8 @@ export default function SettingsUsersPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setResetTarget(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-sm cursor-pointer"
+                onClick={closeReset}
+                className="btn-secondary text-sm"
               >
                 取消
               </button>
