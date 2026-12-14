@@ -1,4 +1,4 @@
-import { BentoCard, EmptyState, InfoTip, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
 import { AnimatedNumber } from "@/components/ui/MotionPrimitives";
 import { complaintStatus } from "@/lib/quality";
 import { CareerBoard } from "./CareerBoard";
@@ -73,13 +73,23 @@ function Curve({ values, comparison, index, choose }: {
   );
 }
 
-export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
+type ExecutiveExtraProps = {
+  /** 紧急处理队列（审批/求助/亮灯等），仅当非空时传入；跟随 Tab 1 展示在两栏网格下方，锚点直达。 */
+  actionQueuesNode?: React.ReactNode;
+  /** 风险与追踪内容（重点新师/追踪指标/待补全），由调用方拼装，占独立 Tab。 */
+  trackingNode?: React.ReactNode;
+  /** 风险与追踪 Tab 上的角标数量。 */
+  trackingBadge?: number;
+};
+
+export function ExecutiveBoard({ teachers, today, tasks, projects, compact, actionQueuesNode, trackingNode, trackingBadge }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
-}) {
+} & ExecutiveExtraProps) {
   const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], "");
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
   const index = Number(point);
   const [detail, setDetail] = useState<Metric | null>(null);
+  const [boardTab, setBoardTab] = useState<"focus" | "cohorts" | "tracking">("focus");
   const started = teachers.filter(t => hasStarted(t, today));
   const months = [...new Set(started.map(t => t.onboardDate!.slice(0,7)))].sort().reverse();
   const [month, setMonth] = useBoardFilter("month", ["", ...months], "");
@@ -120,6 +130,19 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
           <Link href="/analytics" className="btn-primary-glow flex items-center gap-1 rounded-xl px-4 py-2 text-xs font-bold">人才分析 <ArrowUpRight size={15}/></Link>
         </div>
       </header>
+      <SegmentedTabs<"focus" | "cohorts" | "tracking">
+        ariaLabel="经营驾驶舱分区"
+        value={boardTab}
+        onChange={setBoardTab}
+        options={[
+          { value: "focus", label: "今日聚焦" },
+          { value: "cohorts", label: "批次与项目对比" },
+          ...(trackingNode != null
+            ? [{ value: "tracking" as const, label: "风险与追踪", badge: trackingBadge ? trackingBadge : undefined }]
+            : []),
+        ]}
+      />
+      {boardTab === "focus" && <>
       <section id="outcome-metrics" className="scroll-mt-24 space-y-3">
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-[1.45fr_1fr_1fr_1.15fr]">
           {kpis.map(k => {
@@ -205,15 +228,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
           <Link className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-brand" href="/admissions">进入录用工作台 <ArrowUpRight size={14}/></Link>
         </aside>
       </div>
-      {compact ? (
-        <SmoothDisclosure summary="展开入职批次与分段复盘" className="card-surface p-4">
-          <div className="mt-4">
-            <CareerBoard teachers={teachers} today={today} month={month}/>
-          </div>
-        </SmoothDisclosure>
-      ) : (
-        <CareerBoard teachers={teachers} today={today} month={month}/>
-      )}
+      {actionQueuesNode}
+      </>}
+      {boardTab === "cohorts" && <>
+      <CareerBoard teachers={teachers} today={today} month={month}/>
       <section className="card-surface min-w-0 p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1"><h2 className="font-bold">各项目对比</h2>
@@ -221,7 +239,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
             <p>括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
           </>} />
           </div>
-          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目切换上方视图</span>
+          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目切回今日聚焦视图</span>
         </div>
         {projects.length ? <div className="overflow-x-auto">
           <table className="w-full min-w-[690px] text-right text-sm">
@@ -235,7 +253,9 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
               return <tr key={p} className={`border-t border-(--border-subtle) ${p === project ? "bg-(--brand-soft)" : ""}`}>
                 <th scope="row" className="text-left"><button aria-pressed={p === project} onClick={() => {
                   setProject(project === p ? "" : p);
-                  document.getElementById("retention-curve")?.scrollIntoView({ block: "center" });
+                  // 留存曲线在「今日聚焦」页签内：先切回该页签，待提交后再滚动定位。
+                  setBoardTab("focus");
+                  setTimeout(() => document.getElementById("retention-curve")?.scrollIntoView({ block: "center" }), 0);
                 }}
                   className="cursor-pointer px-2 py-3.5 text-brand hover:underline">{p}</button></th>
                 <td className="px-2">{subset.length}</td>
@@ -248,6 +268,8 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact }: {
           </table>
         </div> : <EmptyState compact illustration="garden" title="暂无可对比的项目" />}
       </section>
+      </>}
+      {boardTab === "tracking" && trackingNode}
     </div>
   );
 }
