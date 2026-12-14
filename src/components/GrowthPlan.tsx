@@ -5,6 +5,7 @@ import type { PracticeData } from "@/lib/practice";
 import { useEffect, useRef, useState } from "react";
 import { CheckCheck, Plus, Target } from "lucide-react";
 import { goalSources, growthStages, openGoals } from "@/lib/growth";
+import { BentoCard, InfoTip, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 type Handoff = {
   mentorName: string; receipt: { actorName: string; createdAt: string } | null;
@@ -29,10 +30,11 @@ type Props = {
   teacherId: string; name: string; stage: string; selfOnly?: boolean;
   refreshKey?: string | number; onChanged?: () => void; className?: string;
 };
-const field = "input-refined mt-1 w-full min-w-0 px-3 py-2 text-sm font-normal text-slate-900";
-const primary = "inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50";
-const secondary = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-indigo-400";
+const field = "input-refined mt-1 w-full min-w-0 px-3 py-2 text-sm font-normal";
+const primary = "btn-primary-glow inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold disabled:opacity-50";
+const secondary = "btn-secondary text-xs font-semibold";
 const day = (iso: string) => new Date(iso).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+const goalTone = (status: string) => status === "待验证" ? "warm" : status === "已达成" ? "success" : "brand";
 
 function HandoffPanel({ handoff: h, write, receive, draft }: {
   handoff: Handoff; write: boolean; receive: () => void; draft?: (d: Draft) => void;
@@ -42,35 +44,35 @@ function HandoffPanel({ handoff: h, write, receive, draft }: {
     { source: "终试反馈", hint: `第 ${h.round} 轮`, focus: h.examFocus, strengths: h.examStrengths },
     { source: "岗前赛课", hint: h.camp ? `${h.camp} · ${h.campStatus}` : "暂无入营记录", focus: h.campFocus, strengths: h.campStrengths },
   ] as const;
-  return <div className="border-b border-slate-200 pb-5">
+  return <div className="border-b border-(--border-subtle) pb-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="flex items-center gap-2 text-base font-bold"><CheckCheck size={18} className="text-teal-600"/>带教交接</h2>
-      {h.receipt ? <span className="text-xs font-medium text-teal-700">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认交接</span>
+      <h2 className="flex items-center gap-2 text-base font-bold"><CheckCheck size={18} className="text-(--growth-text)"/>带教交接</h2>
+      {h.receipt ? <span className="text-xs font-medium text-(--growth-text)">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认交接</span>
         : write ? <button type="button" className={secondary} onClick={receive}>确认交接</button>
-        : <span className="text-xs text-amber-800">{h.mentorName ? `待 ${h.mentorName} 确认` : "待分配导师"}</span>}
+        : <span className="text-xs text-(--warm-text)">{h.mentorName ? `待 ${h.mentorName} 确认` : "待分配导师"}</span>}
     </div>
     <div className="mt-3 grid gap-3 md:grid-cols-3">
-      {sources.map(s => <div key={s.source} className="min-w-0 rounded-xl bg-slate-50 p-3.5 text-xs leading-5">
+      {sources.map(s => <div key={s.source} className="surface-subtle min-w-0 rounded-xl border p-3.5 text-xs leading-5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
-          <strong className="text-sm">{s.source}</strong><span className="text-slate-500">{s.hint}</span>
+          <strong className="text-sm">{s.source}</strong><span className="text-secondary">{s.hint}</span>
         </div>
-        {s.strengths.length > 0 && <p className="mb-2 text-teal-800">优势 · {s.strengths.join(" / ")}</p>}
-        {s.focus.length === 0 && <p className="text-slate-500">暂无改进建议</p>}
+        {s.strengths.length > 0 && <p className="mb-2 text-(--growth-text)">优势 · {s.strengths.join(" / ")}</p>}
+        {s.focus.length === 0 && <p className="text-secondary">暂无改进建议</p>}
         {s.focus.map(title => <div key={title} className="flex items-start justify-between gap-3 py-1">
           <span>{title}</span>
-          {draft && <button type="button" className="shrink-0 font-semibold text-indigo-700 hover:underline"
+          {draft && <button type="button" className="text-brand shrink-0 font-semibold hover:underline"
             onClick={() => draft({ source: s.source, title })}>设为目标</button>}
         </div>)}
       </div>)}
     </div>
-    {write && <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-600">口径说明</summary>
-      <p className="mt-1 leading-5 text-slate-500">交接信息汇总自职前培训、终试反馈与岗前赛课；点击「设为目标」会生成培养目标，发布后新师可见。确认交接后系统会记录确认人与日期。</p>
-    </details>}
-    {(h.background || h.communication) && <details className="mt-3 text-xs leading-6 text-slate-600">
-      <summary className="cursor-pointer font-semibold">内部交接备注 · 新师不可见</summary>
+    {write && <div className="mt-3 text-xs">
+      <InfoTip content="交接信息汇总自职前培训、终试反馈与岗前赛课；点击「设为目标」会生成培养目标，发布后新师可见。确认交接后系统会记录确认人与日期。" label="带教交接口径说明"/>
+    </div>}
+    {(h.background || h.communication) && <SmoothDisclosure className="mt-3 text-xs leading-6 text-secondary"
+      summary="内部交接备注 · 新师不可见" summaryClassName="font-semibold">
       {h.background && <p>过往经历　{h.background}</p>}
       {h.communication && <p>沟通建议　{h.communication}</p>}
-    </details>}
+    </SmoothDisclosure>}
   </div>;
 }
 
@@ -82,50 +84,51 @@ function GoalCard({ goal: g, plan, save }: { goal: Goal; plan: Plan; save: Save 
   const last = g.events[g.events.length - 1];
   const submit = action === "submit";
   const withdraw = action === "withdraw";
-  return <article className="rounded-xl border border-slate-200 p-4">
+  return <article className="rounded-xl border border-(--border-subtle) p-4">
     <div className="flex flex-wrap items-center gap-2">
-      <span className={`rounded-md px-2 py-1 text-xs font-semibold ${g.status === "待验证" ? "bg-amber-50 text-amber-800" :
-        g.status === "已达成" ? "bg-teal-50 text-teal-800" : "bg-indigo-50 text-indigo-800"}`}>{g.status}</span>
+      <StatusBadge label={g.status} tone={goalTone(g.status)}/>
       <h3 className="font-bold">{g.title}</h3>
-      {g.source && <span className="text-xs text-slate-500">{g.source}</span>}
-      {open && <span className={`ml-auto text-xs ${g.dueDate <= plan.today ? "font-bold text-amber-800" : "text-slate-600"}`}>
+      {g.source && <span className="text-xs text-secondary">{g.source}</span>}
+      {open && <span className={`ml-auto text-xs ${g.dueDate <= plan.today ? "font-bold text-(--warm-text)" : "text-secondary"}`}>
         {g.dueDate < plan.today ? "已逾期" : g.dueDate === plan.today ? "今天验证" : "验证日"} · {g.dueDate}</span>}
     </div>
     <dl className="my-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 leading-6">
-      <dt className="text-slate-500">练习任务</dt><dd className="whitespace-pre-wrap">{g.practice}</dd>
-      <dt className="text-slate-500">验证标准</dt><dd className="whitespace-pre-wrap">{g.criterion}</dd>
+      <dt className="text-secondary">练习任务</dt><dd className="whitespace-pre-wrap">{g.practice}</dd>
+      <dt className="text-secondary">验证标准</dt><dd className="whitespace-pre-wrap">{g.criterion}</dd>
     </dl>
-    {last?.note && <p className="mb-3 whitespace-pre-wrap rounded-lg bg-slate-50 px-3 py-2.5 leading-6">
+    {last?.note && <p className="surface-subtle mb-3 whitespace-pre-wrap rounded-lg border px-3 py-2.5 leading-6">
       <strong>{last.actorName} · {last.action}　</strong>{last.note}</p>}
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <details className="min-w-0 flex-1 text-xs leading-6 text-slate-600">
-        <summary className="cursor-pointer py-1 font-medium">成长记录 ({g.events.length})</summary>
-        {g.events.map(e => <div key={e.version} className="my-2 border-l-2 border-indigo-200 pl-3">
+      <SmoothDisclosure className="min-w-0 flex-1 text-xs leading-6 text-secondary"
+        summary={`成长记录 (${g.events.length})`} summaryClassName="font-medium">
+        {g.events.map(e => <div key={e.version} className="my-2 border-l-2 border-(--brand-soft-border) pl-3">
           <p>{day(e.createdAt)}　{e.actorName} · {e.action}{["制定目标","继续练习"].includes(e.action) && ` · 验证日 ${e.dueDate}`}</p>
-          {e.note && <p className="whitespace-pre-wrap text-slate-900">{e.note}</p>}
+          {e.note && <p className="whitespace-pre-wrap text-(--page-text)">{e.note}</p>}
           {e.logLabel && <p>关联带教　{e.logLabel}</p>}
         </div>)}
-      </details>
-      {open && !action && (plan.self ? g.status === "待验证" ? <span className="text-xs text-amber-800">已提交，等待导师反馈</span> :
+      </SmoothDisclosure>
+      {open && !action && (plan.self ? g.status === "待验证" ? <span className="text-xs text-(--warm-text)">已提交，等待导师反馈</span> :
         <button type="button" className={primary} onClick={() => setAction("submit")}>提交练习</button>
         : plan.write && <div className="flex flex-wrap gap-2">
           <button type="button" className={secondary} onClick={() => setAction("withdraw")}>撤回目标</button>
           <button type="button" className={primary} onClick={() => setAction("achieve")}>记录验证</button>
         </div>)}
     </div>
-    {action && <form className="mt-3 space-y-3 border-t border-slate-100 pt-4 text-xs font-semibold" onSubmit={e => {
+    {action && <form className="mt-3 space-y-3 border-t border-(--border-subtle) pt-4 text-xs font-semibold" onSubmit={e => {
       e.preventDefault();
       save({ ...Object.fromEntries(new FormData(e.currentTarget)), action, goalId: g.id, version: g.version });
     }}>
       {!submit && !withdraw && <div className="grid gap-3 md:grid-cols-3">
-        <label>验证结论<select className={field} value={action} onChange={e => setAction(e.target.value)}>
+        <SelectField label="验证结论" value={action} onChange={e => setAction(e.target.value)}>
           <option value="achieve">已达成</option><option value="continue">继续练习</option>
-        </select></label>
-        {action === "continue" && <label>下次验证日期<input type="date" name="dueDate" required min={plan.today} className={field}/></label>}
-        {!!plan.logs?.length && <label>关联带教记录（可选）<select className={field} name="logId">
+        </SelectField>
+        {action === "continue" && <label className="block">下次验证日期
+          <input type="date" name="dueDate" required min={plan.today} className={field}/>
+        </label>}
+        {!!plan.logs?.length && <SelectField label="关联带教记录（可选）" name="logId">
           <option value="">不关联</option>
           {plan.logs.map(l => <option key={l.id} value={l.id}>{l.logDate} · {l.logType} · {l.courseLevel}</option>)}
-        </select></label>}
+        </SelectField>}
       </div>}
       <label className="block">{submit ? "练习过程和结果" : withdraw ? "撤回原因（新师可见）" : "观察到的变化和下一步建议（新师可见）"}
         <textarea name="note" required maxLength={500} rows={3} className={field}
@@ -193,28 +196,29 @@ export function GrowthPlan({ teacherId, name, stage, selfOnly, refreshKey, onCha
   const ongoing = plan?.goals.filter(g => openGoals.includes(g.status)) ?? [];
   const closed = plan?.goals.filter(g => !openGoals.includes(g.status)) ?? [];
   const card = (g: Goal) => plan && <GoalCard key={g.id + ":" + g.version} goal={g} plan={plan} save={save}/>;
-  return <section aria-label="个人培养计划" className={`card-surface min-w-0 p-4 text-sm text-slate-900 [overflow-wrap:anywhere] sm:p-5 ${className ?? ""}`}>
-    {error && <div ref={message} role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-rose-800">{error}
-      <button type="button" className="ml-3 underline" onClick={() => setReload(v => v + 1)}>刷新计划</button>
+  return <BentoCard as="section" ariaLabel="个人培养计划" padding="md"
+    className={`min-w-0 text-sm [overflow-wrap:anywhere] ${className ?? ""}`}>
+    {error && <div ref={message} role="alert" className="surface-danger-soft mb-3 rounded-lg border p-3">{error}
+      <button type="button" className="text-brand ml-3 underline" onClick={() => setReload(v => v + 1)}>刷新计划</button>
     </div>}
     {plan && <fieldset disabled={busy} aria-busy={busy} className="min-w-0 space-y-4 disabled:opacity-70">
       {plan.handoff && <HandoffPanel handoff={plan.handoff} write={plan.write}
         receive={() => save({ action: "receive" })} draft={plan.write && !draft ? setDraft : undefined}/>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <Target className="text-indigo-600" size={18}/>
+          <Target className="text-brand" size={18}/>
           <h2 className="text-base font-bold">{plan.self ? "我的培养计划" : `${name} · 培养计划`}</h2>
-          <span className="text-xs text-slate-500">进行中 {ongoing.length}　已达成 {closed.filter(g => g.status === "已达成").length}</span>
+          <span className="text-xs text-secondary">进行中 {ongoing.length}　已达成 {closed.filter(g => g.status === "已达成").length}</span>
         </div>
         {plan.write && !draft && <button type="button" className={primary}
           onClick={() => setDraft({ source: "导师观察", title: "" })}><Plus size={15}/>新增目标</button>}
       </div>
-      {draft && plan.write && <form className="space-y-3 rounded-xl bg-indigo-50/60 p-4 text-xs font-semibold"
+      {draft && plan.write && <form className="surface-brand-soft space-y-3 rounded-xl border p-4 text-xs font-semibold"
         onSubmit={e => {
           e.preventDefault();
           save({ action: "create", source: draft.source, ...Object.fromEntries(new FormData(e.currentTarget)) });
         }}>
-        <p className="text-indigo-800">来自{draft.source} · 发布后新师可见，请将建议改写为具体行动。</p>
+        <p className="text-(--brand-text)">来自{draft.source} · 发布后新师可见，请将建议改写为具体行动。</p>
         <div className="grid gap-3 sm:grid-cols-[1fr_180px]">
           <label>培养目标<input ref={title} name="title" required maxLength={100} defaultValue={draft.title} className={field}
             placeholder="例如，给学生留出独立思考的时间"/></label>
@@ -230,13 +234,13 @@ export function GrowthPlan({ teacherId, name, stage, selfOnly, refreshKey, onCha
           <button className={primary}>发布目标</button></div>
       </form>}
       {ongoing.map(card)}
-      {!ongoing.length && !draft && <p className="text-sm text-slate-500">{plan.self ?
+      {!ongoing.length && !draft && <p className="text-sm text-secondary">{plan.self ?
         "暂无进行中的目标。导师发布后，你可以在这里提交练习、查看反馈。" : "暂无进行中的目标。"}</p>}
-      {!!closed.length && <details className="space-y-3">
-        <summary className="cursor-pointer text-xs font-semibold text-slate-600">已结束的目标 ({closed.length})</summary>
+      {!!closed.length && <SmoothDisclosure className="space-y-3"
+        summary={`已结束的目标 (${closed.length})`} summaryClassName="text-xs font-semibold text-secondary">
         {closed.map(card)}
-      </details>}
+      </SmoothDisclosure>}
       <PracticePanel teacherId={teacherId} data={plan.practice} save={save}/>
     </fieldset>}
-  </section>;
+  </BentoCard>;
 }
