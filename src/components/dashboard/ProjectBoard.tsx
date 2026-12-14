@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
 import { useState } from "react";
 import { ArrowUpRight, BookOpenCheck, ClipboardCheck, Search, UsersRound } from "lucide-react";
-import { buildQueue, queueLabels, type QueueKey } from "@/lib/workbench";
+import { buildQueue, matchesQueueFilter, PRIMARY_QUEUE_GROUPS, queueLabels, type QueueKey } from "@/lib/workbench";
 import { meanConversion } from "@/lib/analytics-engine";
 import type { DashboardTeacher } from "@/lib/workbench";
 
@@ -17,16 +17,22 @@ type Props = Parameters<typeof buildQueue>[1] & {
 
 export function ProjectBoard({ teachers, examCount, analytics, ...options }: Props) {
   const [mode,setMode] = useBoardFilter("projectView",modes,"跟进清单");
-  const [filter, setFilter] = useBoardFilter("queue", Object.keys(queueLabels) as QueueKey[], "all");
+  const [filter, setFilter] = useBoardFilter("queue",
+    [...PRIMARY_QUEUE_GROUPS.map(g => g.key), ...(Object.keys(queueLabels) as QueueKey[])], "all");
   const [project, setProject] = useBoardFilter("scope", ["", ...options.projects], "");
+  const [showDetailKeys, setShowDetailKeys] = useState(false);
   const [search, setSearch] = useState("");
   const rows = buildQueue(teachers, options).filter(r => !project || r.project === project);
   const pool = teachers.filter(t => options.projects.includes(t.project) && (!project || project === t.project));
+  const campuses = Array.from(new Set(pool.map(t => t.targetCampus?.trim() || "").filter(Boolean))).sort();
+  const [campus, setCampus] = useBoardFilter("campus", ["", ...campuses], "");
   const avg = meanConversion(pool);
   const q = search.trim().toLowerCase();
-  const matches = rows.filter(({ teacher: t }) => !q || [t.name, t.mentorName].some(v => v?.toLowerCase().includes(q)));
+  const matches = rows.filter(({ teacher: t }) => (!q || [t.name, t.mentorName].some(v => v?.toLowerCase().includes(q)))
+    && (!campus || (t.targetCampus?.trim() || "") === campus));
   const count = (key: QueueKey) => matches.filter(row => row.keys.has(key)).length;
-  const list = matches.filter(row => row.keys.has(filter));
+  const countFilter = (value: string) => matches.filter(row => matchesQueueFilter(row.keys, value)).length;
+  const list = matches.filter(row => matchesQueueFilter(row.keys, filter));
   const cards = [
     { label: "待我处理", key: "mine", icon: ClipboardCheck },
     { label: "需协助", key: "assist", icon: UsersRound },
@@ -57,6 +63,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
               <option value="">全部负责项目</option>
               {options.projects.map(p => <option key={p}>{p}</option>)}
             </select>}
+        {campuses.length >= 1 && <select aria-label="按校区筛选" value={campus}
+              onChange={e => setCampus(e.target.value)} className="input-refined rounded-lg px-2 py-2 text-xs">
+              <option value="">全部校区</option>
+              {campuses.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>}
       </div>
       {analytics && mode === "培养成效" ? <DevelopmentBoard project={project} pool={pool} today={options.today}/> : <>
       <section className="card-surface overflow-hidden">
@@ -83,14 +94,26 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
             </label>
           </div>
         </div>
-        <div className="flex flex-wrap gap-1.5 px-4 pb-4 sm:px-6">
+        <div className="flex flex-wrap items-center gap-1.5 px-4 pb-4 sm:px-6">
+          {PRIMARY_QUEUE_GROUPS.map(g => (
+            <button key={g.key} onClick={() => setFilter(g.key)} aria-pressed={filter === g.key}
+              className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-slate-900 aria-pressed:text-white">
+              {g.label} <span className="ml-0.5 opacity-80">{countFilter(g.key)}</span>
+            </button>
+          ))}
+          <button onClick={() => setShowDetailKeys(v => !v)} aria-expanded={showDetailKeys}
+            className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-semibold text-indigo-700 underline decoration-dotted underline-offset-2">
+            按具体事项细分 {showDetailKeys ? "▲" : "▼"}
+          </button>
+        </div>
+        {showDetailKeys && <div className="flex flex-wrap gap-1.5 border-t border-slate-100 px-4 py-3 sm:px-6">
           {(Object.keys(queueLabels) as QueueKey[]).map(key => (
             <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
-              className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-slate-900 aria-pressed:text-white">
+              className="cursor-pointer rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 aria-pressed:bg-indigo-600 aria-pressed:text-white">
               {queueLabels[key]} <span className="ml-0.5 opacity-80">{count(key)}</span>
             </button>
           ))}
-        </div>
+        </div>}
         <div className="hidden grid-cols-[1.1fr_1fr_1fr_1.45fr_1fr] gap-4 border-y border-slate-100 bg-slate-50 px-6 py-3 text-xs font-semibold text-slate-600 lg:grid">
           <span>新师 / 项目</span><span>当前阶段</span><span>导师 / 最近带教</span><span>跟进重点</span><span className="text-right">下一步</span>
         </div>
@@ -122,7 +145,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
             </article>
           ))}
           {!list.length && <div className="p-10 text-center text-sm text-slate-500">
-            {q || project || filter !== "all" ? <>当前条件下没有新师。<button className="font-semibold text-indigo-700" onClick={() => {setFilter("all"); setSearch(""); setProject("");}}>清除筛选</button></> : "当前项目暂无在途新师或待接收人员"}
+            {q || project || campus || filter !== "all" ? <>当前条件下没有新师。<button className="font-semibold text-indigo-700" onClick={() => {setFilter("all"); setSearch(""); setProject(""); setCampus("");}}>清除筛选</button></> : "当前项目暂无在途新师或待接收人员"}
           </div>}
         </div>
         <p className="border-t border-slate-100 px-5 py-3 text-xs leading-5 text-slate-500">按人去重，同一人可有多件事。离职遗留单列未结协助，不计入在途和当前待办。仅统计导师记录，前四周超过 {options.early} 天、其后超过 {options.late} 天未跟进或仍未首次带教时提示。</p>

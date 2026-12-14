@@ -14,10 +14,13 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
         <h2 className="text-base font-bold text-slate-900">各入职月份留存率</h2>
         <span className="text-xs text-slate-500">截至 {asOf} 零点 · 北京时间</span>
       </div>
-      <p className="text-xs leading-5 text-slate-600">
-        分数为期末在职人数 / 已满观察期且结果可核实的人数。入职当天算第 1 天，次日更新。
-        同一行各列的样本量可能不同，点击单元格查看构成。
-      </p>
+      <details className="text-xs text-slate-500">
+        <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">口径与样本说明</summary>
+        <p className="mt-1 leading-5">
+          分数为期末在职人数 / 已满观察期且结果可核实的人数。入职当天算第 1 天，次日更新。
+          同一行各列的样本量可能不同，点击单元格查看构成。
+        </p>
+      </details>
       {!rows.length ? <p className="py-4 text-center text-sm text-slate-500">暂无已确认入职的档案</p> : (
         <div className="max-h-96 overflow-auto rounded-xl border border-slate-200">
           <table className="w-full min-w-[620px] text-center text-xs tabular-nums">

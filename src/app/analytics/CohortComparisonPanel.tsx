@@ -16,11 +16,14 @@ export function CohortComparisonPanel({data}:{data:CohortComparison}) {
           onClick={()=>setTarget(k)}>{k==="exits"?"90 天内离开":"转正时获评优秀"}</button>)}
       </div>
     </div>
-    <p className="text-xs leading-5 text-slate-600">
-      {exits ? "以走满 90 天且去向可核对的入职者为分母，含主动离开和试用期淘汰。"
-        : "以有有效锁定转正审批的人为分母，使用审批时的优秀标记。包含后来离职者，不能代表转正后持续表现。"}
-      沿用上方日期、期次和项目筛选。指定项目时要求入职和当前项目均匹配，另排除 {data.unmatched} 人。只使用入职时确认的资料。
-    </p>
+    <details className="text-xs text-slate-500">
+      <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">口径与样本说明</summary>
+      <p className="mt-1 leading-5">
+        {exits ? "以走满 90 天且去向可核对的入职者为分母，含主动离开和试用期淘汰。"
+          : "以有有效锁定转正审批的人为分母，使用审批时的优秀标记。包含后来离职者，不能代表转正后持续表现。"}
+        沿用上方日期、期次和项目筛选。指定项目时要求入职和当前项目均匹配，另排除 {data.unmatched} 人。只使用入职时确认的资料。
+      </p>
+    </details>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <select aria-label="入职背景分组" className="input-refined max-w-full px-3 py-2 text-sm"
         value={axis} onChange={e=>setAxis(Number(e.target.value))}>
@@ -61,10 +64,13 @@ export function CohortComparisonPanel({data}:{data:CohortComparison}) {
     </div></> : <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600">
       {group.known===0 ? "暂无符合口径且已核实该项背景的记录。" : "暂无人数足够的对照组。"}
     </p>}
-    <p className="text-xs leading-5 text-slate-500">
-      入职 {data.started} 人，其中 {data.noHire} 人缺首次入职记录。
-      {exits && <>观察中 {data.pending} 人，离职日期待核对 {data.unknown} 人。</>}
-      本组和其余资料齐全者各满 {data.minimum} 人才展示。差值按原始人数计算。差异仅描述当前样本，未校正岗位、批次等因素，不能用于个人预测。
-    </p>
+    <details className="text-xs text-slate-500">
+      <summary className="cursor-pointer font-semibold text-teal-800 hover:underline">口径与样本说明</summary>
+      <p className="mt-1 leading-5">
+        入职 {data.started} 人，其中 {data.noHire} 人缺首次入职记录。
+        {exits && <>观察中 {data.pending} 人，离职日期待核对 {data.unknown} 人。</>}
+        本组和其余资料齐全者各满 {data.minimum} 人才展示。差值按原始人数计算。差异仅描述当前样本，未校正岗位、批次等因素，不能用于个人预测。
+      </p>
+    </details>
   </section>;
 }
