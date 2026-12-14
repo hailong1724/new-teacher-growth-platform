@@ -201,6 +201,8 @@ export function ScopeFilterBar({
   onGroupByChange,
   allowCohortGroup = true,
   onResetAll,
+  extraFiltered,
+  extraActiveBadges,
   extraRight,
   className = "",
 }: {
