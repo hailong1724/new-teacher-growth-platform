@@ -332,3 +332,18 @@ npm run db:provider:sqlite     # 切回本地 sqlite
 - **Track C（新师档案与岗前训练营 · `feat/polish-profile-camp` -> `452fc13`）**：替换 `teachers/[id]`（转正解锁、删除未入职档案）与 `onboarding-camp`（删营期/积分/赛课评分，并补齐撤销兑换确认）全部原生浏览器弹窗为自定义 `ModalPortal`；将「删除营期」移出 Hero 主按钮栏；清光「留痕」「锁定」「亮灯」「幂等发放」「P1–P5」「day1/day2」与硬编码财年标题，并标明档案卡片可见性及职前 3 日分项标签。
 - **Track D（人才分析降噪 + 设置中心 6 页双主题重塑 · `feat/polish-analytics-settings` -> `3614a63`）**：`analytics/*` 去除总览重复卡片、移除 `①②③` 序号倒置、`ResearchCenter` 默认折叠并隐藏独立筛选视图下的全局筛选/导出误导、替换移除指标的 `window.confirm`、翻译 `归因/口径/闭环/产能/短离/反写档案` 为日常经营语言并保持用户输入原样；`/settings` 改建为按权限渲染的 5 卡「设置中心总览」，`settings/users`、`rules`、`rbac`、`import`、`audit` 与 `SettingsNoAccess` 全面迁入 `sprout`/`ink` 双主题，补齐删号与重置权限二次确认、`import` 模板上传置顶并修复失败却亮绿勾的反馈 bug、清理 `Webhook/JSON/HTTP/RBAC/SSO/签发/字典`。
 - **验证状态**：修复审查指出的受控输入改写、专题页导出入口、留存矩阵副标题与 V1 零星「留痕」用语（`3d4b252`）后，全站静态自检（0 原生弹窗、0 `/settings` 硬编码 `bg-white`/`slate-`、0 `oklch`）与全量四重门禁全部通过：`node_modules/.bin/tsx --test tests/*.test.ts` **78/78** 通过、`node_modules/.bin/tsc --noEmit` 0 错误、`npm run build`（51 路由）成功、`node tests/dashboard-flow.mjs` **25/25** 全流程 `PASS`。重启 `http://localhost:3099` 后完成 6 类账号视角桌面 `1440×900` 与手机 `390×844` 只读实机走查，含设置页双主题切换、确认弹窗与移动端 0 横向溢出；已清理全部临时 worktree 与功能分支，`3099` 端口服务持续保持运行供随时预览。
+
+### 7.20 全站项目色标徽章、三层批次区分与轻量跨页筛选联动（2026-12-14）
+
+依据[项目色标与三层批次区分升级方案](./PROJECT_COHORT_UX_PLAN.md)（`5afc6d2`），在不修改数据库结构的前提下，分公共底座与三轨隔离 Worktree 并发落地全站「**项目色标 + 三层批次体系 + 分组切换 + 轻量跨页筛选记忆**」并完成全部审查修复（`4d13393` / `afc7490` / `4ddf3a7` -> `2956629` -> `ab087dc`），同时固化了[AGENTS.md](../AGENTS.md) 与[FRONTEND_UX_RULES.md](./FRONTEND_UX_RULES.md)（`46d0fc4`）：
+
+- **公共底座（Stage 0 · `5afc6d2`）**：
+  - `src/app/globals.css`：新增 6 套兼容 `sprout` / `ink` 双主题的项目色板（`.project-chip-0..5` / `.project-dot-0..5` / `.project-group-0..5`）与 3 类批次语义胶囊（`.cohort-chip-pre` / `.cohort-chip-camp` / `.cohort-chip-month`）。
+  - `src/lib/project-cohort.ts` & `src/components/ui/ScopeBadges.tsx`：提供固定+确定性哈希配色 `getProjectToneIndex`、`formatCohortMeta`（明确 `专班` / `联办`）、`groupByProject` / `groupByCohort`，以及 `ProjectBadge`、`CohortBadge`、`ProjectCohortTags`、`GroupHeader`、`ScopeFilterBar`（带活跃筛选状态提示条与一键 `恢复查看全部`）与 `useScopedFilters`（`useEffect` 内读取 `sessionStorage` 与 URL 参数并自动校验用户权限/可选批次列表，零 SSR 水合风险）。
+  - `src/app/api/mentors/route.ts`：在 `unassignedTeachers` 上补充只读 `cohort` 字段。
+  - `tests/project-cohort.test.ts`：新增 4 项单元测试校验色板稳定性、专班/联办格式化与项目/批次分组顺序。
+- **三轨业务页面全量贯通（`4d13393` / `afc7490` / `4ddf3a7`）**：
+  - **新师档案与录用审批（`/teachers`、`/teachers/[id]`、`/admissions`）**：`/teachers` 与 `/admissions` 补齐缺失的 `职前批次` 下拉筛选、项目快捷胶囊、`不分组 / 按项目分组 / 按批次分组` 切换；档案详情与录用卡片并排展示 `[ProjectBadge]` + `[CohortBadge]` 及跨项目转岗双色标（待接收列表在按目标项目筛选时同时匹配 `pendingTransferProject`）。
+  - **职前营、终试考核与岗前营（`/preservice`、`/final-exam`、`/onboarding-camp`）**：`/preservice` 与 `/final-exam` 接入项目胶囊、跨页同步的 `职前批次` 筛选及分组视图（终试保留必选批次兜底并适配自定义模板）；`/onboarding-camp` 明确标注 `岗前营期` 徽章区别于 `职前批次`，并补齐项目胶囊与 `/api/config` 自定义项目保留。
+  - **导师配对、带教台、首页看板、人才分析与成长页**：`/mentors` 待配对新师与导师卡片并排呈现项目与批次徽章、配对弹窗展示双色标对比；`/mentor` 多项目导师支持胶囊过滤；首页多角色、`ProjectBoard`、`ExecutiveBoard`、`CareerBoard`、`analytics/page.tsx` 与 `my-growth/page.tsx` 统一引入 `<ProjectBadge>` 并明确区分 `职前批次` 与 `入职月份`（注：`analytics` 筛选下拉数据源尚未返 `mode`，暂显示名称与状态）。
+- **验证状态**：修复代码审查指出的跨项目转岗目标项目筛选、终试空态判定、营期自定义项目、隐藏表单校验及 `ScopeFilterBar` 参数解构（`ab087dc`）后，全站静态规范扫描通过，四重自动化门禁通过：`node_modules/.bin/tsx --test tests/*.test.ts` **82/82** 通过、`node_modules/.bin/tsc --noEmit` 0 错误、`npm run build`（51 路由）通过、`node tests/dashboard-flow.mjs` **25/25** 全流程 `PASS`。重启 `http://localhost:3099` 完成桌面 `1440×900` 与移动端 `390×844` 实机浏览器验收（涵盖双主题色标对比、`/teachers → /admissions → /preservice` 跨页项目与批次记忆及 `恢复查看全部`、三层批次展示与零控制台报错/零根视图横向溢出），已清理全部临时 worktree 与功能分支，服务继续运行供体验。
