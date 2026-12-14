@@ -136,11 +136,14 @@ export function MentorDraft({ teacherId, course, apply }: {
       <span className="min-w-0 flex-1"><Sparkles className="mr-1 inline" size={14}/>AI 整理课堂口述 · 选填</span>
       <ChevronDown aria-hidden="true" className="disclosure-chevron size-4 shrink-0"/>
     </summary>
-    <label className="text-secondary mt-2 block">仅发送下方文字用于整理草稿；若使用浏览器语音口述，音频将由浏览器语音识别服务处理，请勿包含学生或家长个人信息。
-      <textarea className="input-refined mt-2 block w-full p-2 text-sm" rows={3} maxLength={1200}
-        aria-label="课堂口述" placeholder="例如，今天共同授课，分组时我提醒她先示范再请学生复述，随后各组都开始活动了。"
-        value={note} onChange={e => { clear(); setNote(e.target.value); }}/>
-    </label>
+    <div className="mt-2 space-y-1">
+      <label className="text-secondary block">随手记几句或用语音口述今天的带教感受
+        <textarea className="input-refined mt-2 block w-full p-2 text-sm" rows={3} maxLength={1200}
+          aria-label="课堂口述" placeholder="例如，今天共同授课，分组时我提醒她先示范再请学生复述，随后各组都开始活动了。"
+          value={note} onChange={e => { clear(); setNote(e.target.value); }}/>
+      </label>
+      <p className="text-muted text-[11px]">仅发送以上文字用于整理草稿；语音口述由浏览器语音识别服务处理，请勿包含学生或家长个人信息。</p>
+    </div>
     {speechSupported && <div className="mt-2 flex flex-wrap items-center gap-2">
       <button type="button" onClick={toggleSpeech} aria-pressed={listening}
         className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-semibold ${
@@ -160,14 +163,14 @@ export function MentorDraft({ teacherId, course, apply }: {
     </div>
     {error && <p role="alert" className="surface-danger-soft mt-2 rounded-lg border px-2 py-1">{error}</p>}
     {draft && <div className="card-surface mt-3 space-y-2 rounded-lg p-3 text-(--page-text) [overflow-wrap:anywhere]">
-      <p className="font-semibold">请核对草稿 · {result.model}</p>
+      <p className="font-semibold">草稿已整理好，请核对后再保存</p>
       {o && <p><strong>{o.dimension} · {o.setting} · {o.level}</strong><br/>{o.evidence}</p>}
       {draft.strengths && <p><b>亮点　</b>{draft.strengths}</p>}
       {draft.improvements && <p><b>待改进　</b>{draft.improvements}</p>}
-      <p className="text-secondary">仅填空白项，已勾选的观察保留。评分和协助由你选择。核对后再保存，新师可见。</p>
+      <p className="text-secondary">只填进空白栏目，已勾选的观察保留。评分和协助由你选择。确认保存后，反馈内容会同步给新师查看。</p>
       <div className="flex flex-wrap gap-3">
-        <button className={action} type="button" onClick={() => { apply(draft); clear(); }}>填入空白项</button>
-        <button className={secondary} type="button" onClick={clear}>丢弃草稿</button>
+        <button className={action} type="button" onClick={() => { apply(draft); clear(); }}>填进空白栏目</button>
+        <button className={secondary} type="button" onClick={clear}>暂不使用</button>
       </div>
     </div>}
   </details>;
@@ -182,7 +185,7 @@ export function GrowthBrief({ scope, course, evidence, onMetric }: {
   if (!evidence.length) {
     if (scope.kind !== "personal") return null;
     return <EmptyState illustration="compass" compact
-      title="暂无可依据的记录"
+      title="暂未找到可用于生成建议的带教记录"
       description="导师或主管记录能力观察与支持安排后，这里会生成下次练习重点建议。"/>;
   }
   const title = scope.kind === "personal" ? "成长小结" : "项目周会提要";
@@ -204,7 +207,7 @@ export function GrowthBrief({ scope, course, evidence, onMetric }: {
         <p className="mt-1 text-(--page-text)">{item.suggestion}</p>
       </div>)}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
-        <span>依据来自系统记录 · 建议由 {result.model} 生成</span>
+        <span>根据近阶段带教与观察记录整理</span>
         <button type="button" className="text-brand hover:underline" onClick={clear}>收起</button>
       </div>
     </div>}

@@ -30,10 +30,11 @@ export function ObservationFields({ value, change, role, course }: {
           <option value="">请选择</option>{items.map(v => <option key={v}>{v}</option>)}
         </SelectField>)}
       </div>
-      <p className="leading-5">{role} · {course}　{group ? guidance(group.name,role,course) : "每次选一项实际观察。没有机会时可以留空。"}</p>
-      <label className="block">具体表现或待观察原因
+      <p className="leading-5">{role} · {course}　{group ? guidance(group.name,role,course) : "每次选一项实际观察。"}</p>
+      <p className="text-secondary leading-5">想跳过这项观察时，取消勾选上方开关即可保存；勾选记录时请补充完整这 4 项（避免填学生或家长姓名）。</p>
+      <label className="block">课堂表现细节或暂待继续观察的原因
         <textarea required name="evidence" maxLength={400} rows={3} className="input-refined mt-1 w-full p-2"
-          placeholder="写下当时的任务、教师采取的动作和实际反馈，避免填写学员或家长姓名。"
+          placeholder="写下当时的任务、老师当时是怎么处理的、课堂反馈如何，避免填写学员或家长姓名。"
           value={value.evidence} onChange={e => change({ ...value, evidence: e.target.value })}/>
       </label>
     </>}

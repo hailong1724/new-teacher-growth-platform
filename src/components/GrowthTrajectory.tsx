@@ -21,8 +21,8 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
   const durations = [
     ["入职到独立授课", elapsed(onboard, dates.solo)],
     ["建议试教到独立授课", elapsed(dates.ready, dates.solo)],
-    ["独立授课到稳定履职", elapsed(dates.solo, dates.stable)],
-    ["入职到稳定履职", elapsed(onboard, dates.stable)],
+    ["开始独立授课 → 稳定带班", elapsed(dates.solo, dates.stable)],
+    ["入职 → 稳定带班", elapsed(onboard, dates.stable)],
   ] as const;
   if (!groups.length && !comparisons.length && !durations.some(([,d]) => d !== null)) return null;
   return <div className="card-surface space-y-3 p-3.5 text-sm">
@@ -34,7 +34,7 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
       {monthly.length > 0 && <section className="surface-subtle space-y-3 rounded-xl border p-3" aria-label="跨月观察">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary">
           <strong>跨月观察</strong>
-          <InfoTip content="每月取最后一次记录，跳过缺记录的月份。待观察不判断进退。" label="跨月观察口径说明"/>
+          <InfoTip content="每个月看最近一次记录；还没记录的月份先空着，待观察不代表退步，只是还需要再看一看。" label="跨月观察说明"/>
         </div>
         {monthly.map(({ key, months, assisted }) => <div key={key}>
           <div className="mb-2 flex flex-wrap justify-between gap-1 text-xs">
@@ -84,10 +84,10 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
       {comparisons.map(({ title, pairs }, i) => <div key={i} className="space-y-1 border-l-2 border-(--brand-soft-border) pl-3">
         <p className="font-semibold">{title}</p>
         {pairs.length ? pairs.map(pair => <p key={pair}>{pair}</p>) :
-          <p className="text-secondary">暂无可对照的同场景观察。</p>}
+          <p className="text-secondary">最近还没有可以对照的同场景观察，之后有了会自动出现在这里。</p>}
       </div>)}
       <div className="text-secondary">
-        <InfoTip content="取最近三项安排，对照安排日前和下次安排前的最近表现，排除安排当天。变化原因需结合实际带教核实。" label="支持安排对照口径说明"/>
+        <InfoTip content="对照最近几次支持安排前后的课堂表现，看看安排有没有帮到新师；变化原因还需结合日常带教一起判断。" label="支持安排对照说明"/>
       </div>
     </section>}
     <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-secondary">
