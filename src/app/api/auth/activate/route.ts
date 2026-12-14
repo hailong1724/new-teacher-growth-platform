@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { validActivation, retiredPassword } from "@/lib/activation";
+import { validActivation } from "@/lib/activation";
+import { TEACHER_PASSWORD_ERROR, validTeacherPassword } from "@/lib/auth";
 import { normalizeRoles } from "@/lib/domain";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/security";
@@ -10,9 +11,8 @@ export async function POST(req:NextRequest) {
   try {
     const {username,code,password}=await req.json();
     if (typeof username!=="string" || typeof code!=="string") return invalid();
-    if (typeof password!=="string" || password.trim().length<12 || password.length>128 ||
-        password===code.trim() || retiredPassword(password))
-      return NextResponse.json({error:"请使用 12 至 128 位个人密码，不可使用激活码或旧统一口令"}, {status:400});
+    if (!validTeacherPassword(password, code))
+      return NextResponse.json({ error: TEACHER_PASSWORD_ERROR }, { status: 400 });
     const user=await prisma.user.findUnique({where:{username:username.trim()}});
     if (!user?.isActive || !normalizeRoles(user.rolesJson,user.role).includes("new_teacher") ||
         !validActivation(user.id,user.password,code.trim())) return invalid();

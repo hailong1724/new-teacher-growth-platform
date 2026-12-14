@@ -12,7 +12,8 @@ import {
   evaluateFinalExamRule,
   isGraduationYearUngraduated,
 } from "@/lib/domain";
-import { canAccessTeacher, getSessionUser, userHasPermission } from "@/lib/auth";
+import { canAccessTeacher, canImportType, getScopedProjects, getSessionUser, userHasPermission } from "@/lib/auth";
+import { isImportKind } from "@/lib/rbac";
 import { ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
 
@@ -66,15 +67,22 @@ async function resolveTeacherUnique(row: Record<string, unknown>) {
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!user || !userHasPermission(user, "import_data")) {
+    if (!user) {
       return NextResponse.json({ error: "无权执行批量数据导入" }, { status: 403 });
     }
 
     const body = await req.json();
-    const { importType, rows } = body as {
-      importType: "candidates" | "churn" | "draw" | "judge" | "metrics";
+    const { importType, rows } = (body ?? {}) as {
+      importType: unknown;
       rows: Array<Record<string, unknown>>;
     };
+
+    if (!isImportKind(importType)) {
+      return NextResponse.json({ error: "未知的导入类型" }, { status: 400 });
+    }
+    if (!canImportType(user, importType)) {
+      return NextResponse.json({ error: "当前账号无权导入该类型数据" }, { status: 403 });
+    }
 
     if (!Array.isArray(rows) || rows.length === 0) {
       return NextResponse.json({ error: "导入数据为空" }, { status: 400 });
@@ -342,6 +350,7 @@ export async function POST(req: NextRequest) {
         inserted++;
       }
     } else if (importType === "metrics") {
+      const projects = getScopedProjects(user);
       for (const r of rows) {
         const { teacher, ambiguous } = await resolveTeacherUnique(r);
         if (!teacher) {
@@ -349,7 +358,11 @@ export async function POST(req: NextRequest) {
           else skipped++;
           continue;
         }
-        if (!canAccessTeacher(user,teacher)) {skippedInvalid++;continue;}
+        // 跨项目待接收档案可见，但接收方还不能导入原项目的月报。
+        if (!canAccessTeacher(user, teacher) || (projects && !projects.includes(teacher.project))) {
+          skippedInvalid++;
+          continue;
+        }
         const parsed=parseReport(r,true);
         if(!parsed.data){skippedInvalid++;continue;}
         const {period,data}=parsed;

@@ -7,8 +7,15 @@ import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
 import { ROLES } from "@/lib/domain";
+import { allowedImportKinds, type ImportKind } from "@/lib/rbac";
 
-type ImportKind = "candidates" | "churn" | "metrics" | "draw" | "judge";
+const IMPORT_LABELS: Record<ImportKind, string> = {
+  candidates: "候选人 + GPI",
+  metrics: "带班转化月报",
+  churn: "离职名单",
+  draw: "终试抽签表",
+  judge: "评委打分表",
+};
 
 const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; rows: Array<Record<string, unknown>> }> = {
   candidates: {
@@ -143,19 +150,18 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
 
 export default function SettingsImportPage() {
   const { user, can } = useAuth();
-  const canImportData = can("import_data");
+  const allowedKinds = allowedImportKinds(can);
+  if (!allowedKinds.length) return <SettingsNoAccess />;
+  return <ImportForm key={[user?.id, ...allowedKinds].join(",")} allowedKinds={allowedKinds} />;
+}
 
-  const [importType, setImportType] = useState<ImportKind>("candidates");
+function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
+  const { user } = useAuth();
+  const [importType, setImportType] = useState<ImportKind>(allowedKinds[0]);
   const [previewRows, setPreviewRows] = useState<Array<Record<string, unknown>>>([]);
   const [fileName, setFileName] = useState("");
   const [importMsg, setImportMsg] = useState("");
   const [importing, setImporting] = useState(false);
-
-  if (user && !canImportData) {
-    return (
-      <SettingsNoAccess title="当前角色无权访问数据接入与导入（请联系系统管理员处理或授权）" />
-    );
-  }
 
   const handleDownloadTemplate = () => {
     const meta = TEMPLATE_EXAMPLES[importType];
@@ -166,11 +172,14 @@ export default function SettingsImportPage() {
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     setFileName(file.name);
+    setPreviewRows([]);
     setImportMsg("");
     const buf = await file.arrayBuffer();
+    if (!input.isConnected || input.files?.[0] !== file) return;
     const wb = XLSX.read(buf, { type: "array" });
     const firstSheet = wb.Sheets[wb.SheetNames[0]];
     const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
@@ -268,27 +277,26 @@ export default function SettingsImportPage() {
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-          {[
-            { k: "candidates", label: "候选人 + GPI" },
-            { k: "metrics", label: "带班转化月报" },
-            { k: "churn", label: "离职名单" },
-            { k: "draw", label: "终试抽签表" },
-            { k: "judge", label: "评委打分表" },
-          ].map((item) => (
+          {allowedKinds.map(kind => (
             <button
-              key={item.k}
+              key={kind}
               type="button"
+              aria-pressed={importType === kind}
+              disabled={importing}
               onClick={() => {
-                setImportType(item.k as ImportKind);
+                if (kind === importType) return;
+                setImportType(kind);
+                setFileName("");
+                setPreviewRows([]);
                 setImportMsg("");
               }}
               className={`p-3 rounded-xl border font-bold cursor-pointer transition-colors ${
-                importType === item.k
+                importType === kind
                   ? "bg-indigo-50 border-indigo-400 text-indigo-950"
                   : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
               }`}
             >
-              {item.label}
+              {IMPORT_LABELS[kind]}
             </button>
           ))}
         </div>
@@ -304,6 +312,7 @@ export default function SettingsImportPage() {
               : "支持 .xlsx / .xls / .csv 格式 · 优先按「候选人编号」精确匹配防重名误覆盖"}
           </div>
           <input
+            key={importType}
             type="file"
             accept=".xlsx,.xls,.csv"
             onChange={handleFileChange}

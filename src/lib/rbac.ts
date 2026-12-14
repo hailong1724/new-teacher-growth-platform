@@ -249,7 +249,6 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "decide_final_exam",
     "approve_admission_director",
     "manage_mentors",
-    "record_mentorship",
     "manage_metrics",
     "submit_probation",
     "approve_probation",
@@ -347,6 +346,39 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
   ],
   new_teacher: [],
 };
+
+export const IMPORT_PERMISSIONS = {
+  candidates: "manage_teachers",
+  metrics: "manage_metrics",
+  churn: "manage_teachers",
+  draw: "draw_final_exam",
+  judge: "draw_final_exam",
+} as const satisfies Record<string, PermissionKey>;
+
+export type ImportKind = keyof typeof IMPORT_PERMISSIONS;
+
+export function isImportKind(value: unknown): value is ImportKind {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(IMPORT_PERMISSIONS, value);
+}
+
+export function allowedImportKinds(can: (permission: PermissionKey) => boolean): ImportKind[] {
+  return (Object.keys(IMPORT_PERMISSIONS) as ImportKind[]).filter(
+    kind => can("import_data") || can(IMPORT_PERMISSIONS[kind])
+  );
+}
+
+export function canRequestActivation(can: (permission: PermissionKey) => boolean): boolean {
+  return can("manage_users") || can("manage_teachers") || can("manage_cohorts");
+}
+
+export function canIssueActivation(
+  user: { permissions: PermissionKey[] },
+  targetRoles: string[]
+): boolean {
+  return canRequestActivation(permission => user.permissions.includes(permission)) &&
+    targetRoles.includes("new_teacher") &&
+    (user.permissions.includes("manage_users") || targetRoles.length === 1);
+}
 
 const ALL_PERMISSION_KEYS: PermissionKey[] = PERMISSIONS.map((p) => p.key);
 

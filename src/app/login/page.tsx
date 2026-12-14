@@ -120,11 +120,11 @@ export default function LoginPage() {
                 placeholder="粘贴个人激活码" className="input-refined mt-1.5 w-full px-3.5 py-2.5 text-sm"/>
             </label>}
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">{activating?"个人新密码（12 至 128 位）":"密码"}</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1.5">{activating ? "个人新密码（8 至 128 位，需含字母与数字）" : "密码"}</label>
               <input
                 required
                 type="password"
-                autoComplete={activating?"new-password":"current-password"} minLength={activating?12:undefined} maxLength={activating?128:undefined}
+                autoComplete={activating?"new-password":"current-password"} minLength={activating ? 8 : undefined} maxLength={activating?128:undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="请输入密码"

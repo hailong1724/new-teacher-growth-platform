@@ -9,11 +9,14 @@ import {
   parseStringListJson,
 } from "@/lib/domain";
 import {
+  allowedImportKinds,
+  isImportKind,
   PermissionKey,
   computeEffectivePermissions,
   parseRolePermissions,
 } from "@/lib/rbac";
 import { credentialTag, verifySessionToken } from "@/lib/security";
+import { retiredPassword } from "@/lib/activation";
 
 export const SESSION_COOKIE = "kt_session";
 
@@ -30,12 +33,13 @@ export interface SessionUser {
   isActive: boolean;
   department: string;
   teacherProfileId: string | null;
+  teacherStage?: string | null;
   mentorProfileId: string | null;
   permissions: PermissionKey[];
   authSource: "sso" | "password";
 }
 
-function hydrateSessionUser(
+async function hydrateSessionUser(
   user: {
     id: string;
     username: string;
@@ -53,7 +57,13 @@ function hydrateSessionUser(
   },
   rolePermissionsJson: string | null | undefined,
   authSource: "sso" | "password"
-): SessionUser {
+): Promise<SessionUser> {
+  const teacher = user.teacherProfileId
+    ? await prisma.teacherProfile.findUnique({
+        where: { id: user.teacherProfileId },
+        select: { stage: true },
+      })
+    : null;
   const roles = normalizeRoles(user.rolesJson, user.role);
   const projects = parseStringListJson(user.projectsJson, user.project);
   const matrix = parseRolePermissions(rolePermissionsJson);
@@ -71,6 +81,7 @@ function hydrateSessionUser(
     isActive: user.isActive,
     department: user.department,
     teacherProfileId: user.teacherProfileId,
+    teacherStage: teacher?.stage ?? null,
     mentorProfileId: user.mentorProfileId,
     permissions,
     authSource,
@@ -93,7 +104,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
         const user = await prisma.user.findUnique({ where: { id: parsed.uid } });
         if (user && user.isActive && (!normalizeRoles(user.rolesJson,user.role).includes("new_teacher") ||
             (user.password.startsWith("scrypt$") && parsed.tag===credentialTag(user.password)))) {
-          return hydrateSessionUser(user, config?.rolePermissionsJson, "password");
+          return await hydrateSessionUser(user, config?.rolePermissionsJson, "password");
         }
       }
     }
@@ -123,7 +134,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
           take: 1,
         });
         if (candidates[0]) {
-          return hydrateSessionUser(candidates[0], config?.rolePermissionsJson, "sso");
+          return await hydrateSessionUser(candidates[0], config?.rolePermissionsJson, "sso");
         }
       }
     }
@@ -139,6 +150,25 @@ export function userHasPermission(
   perm: PermissionKey
 ): boolean {
   return Boolean(user?.permissions?.includes(perm));
+}
+
+export function canImportType(user: SessionUser, importType: string): boolean {
+  return isImportKind(importType) &&
+    allowedImportKinds(permission => userHasPermission(user, permission)).includes(importType);
+}
+
+export const TEACHER_PASSWORD_ERROR =
+  "请使用 8 至 128 位个人密码（12 位以下需包含字母和数字），不可使用激活码或旧统一口令";
+
+export function validTeacherPassword(
+  password: unknown,
+  code?: string,
+  isRetired = retiredPassword
+): password is string {
+  return typeof password === "string" && password.trim() === password &&
+    password.length >= 8 && password.length <= 128 &&
+    (password.length >= 12 || (/[A-Za-z]/.test(password) && /\d/.test(password))) &&
+    password !== code?.trim() && !isRetired(password);
 }
 
 export function userHasRole(
