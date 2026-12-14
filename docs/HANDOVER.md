@@ -295,3 +295,16 @@ npm run db:provider:sqlite     # 切回本地 sqlite
   - **管理工作台与人才分析（`feat/ui-dashboards`）**：`ExecutiveBoard` 重构为非对称 Bento KPI 布局、平滑贝塞尔 SVG 留存曲线与梯度填充；`ProjectBoard` / `DevelopmentBoard` / `CareerBoard` / `page.tsx` 统一采用 `SegmentedTabs`、`SelectField`、`InfoTip` 与 `EmptyState`；`/analytics` 三栏图表、`RetentionMatrix`（`oklab` 热力色阶）、`CohortComparisonPanel` 与 `ResearchCenter` 全面响应双主题。
   - **职前与岗前训练营（`feat/ui-camps`）**：`/onboarding-camp` 为「FY27 笃行·蓄力」打造「播种 · 破土 · 含苞 · 绽放」四日成长步进条与兑换/积分 Bento 卡片；`/preservice` 重塑评分矩阵、分班与心得请假审批交互（保留 `<IssueActivationButton />` 与全部业务校验）。
 - **验证状态**：修复代码审查发现的悬停态过深、`my-growth` Hero 对比度与列表 DOM 结构问题（`eaee22c`）后，复跑全量门禁：`node_modules/.bin/tsx --test tests/*.test.ts` **78/78** 通过、`npx tsc --noEmit` 0 错误、`npm run build`（51 路由）通过、`node tests/dashboard-flow.mjs` **25/25** E2E 回归全部通过；临时演示服务（`ENABLE_DEMO_ACCOUNTS=true PORT=3099`）实机浏览器验收 `/login`、`/`（`peiweisen` / `lisiqi`）、`/analytics`、`/my-growth`、`/onboarding-camp`、`mentor`、`/preservice` 在桌面 (`1440×900`) 与手机 (`390×844`) 切换「温润萌芽」与「青墨专注」双主题均渲染正常、零控制台报错与零横向溢出，已清理全部临时工作树与功能分支。
+
+### 7.17 界面结构瘦身、角色菜单收敛与打分大抽屉升级（2026-12-14）
+
+针对实时预览反馈的“信息铺陈过多显得杂乱、行内打分框偏小、各角色导航给得太满”问题，依据[界面瘦身与打分升级方案](./FRONTEND_DECLUTTER_PLAN.md)（`7593343`）分两阶段完成结构减法与录分交互升级（保留全部业务接口、RBAC 权限与双主题变量）：
+
+- **Stage 1（通用滑出抽屉与打分器 + 侧边栏按角色收敛 · `965efde`）**：
+  - `src/components/ui/Primitives.tsx` 新增 `SlideDrawer`（支持 Esc/遮罩关闭、锁定背景滚动与平滑进出动画）与 `ScoreStepper`（`h-11` 44px 大号 `−`/`+` 步进器与快捷满分胶囊）。
+  - `src/components/AppShell.tsx` 新增 `ROLE_PRIMARY_NAV` 角色主次分层：各角色侧栏仅直出 3~5 项本职高频入口，其余跨部门抽查入口收至默认折叠的「更多视角」（同时默认折叠「系统管理」，访问对应路由时自动展开）。
+- **Stage 2（三路并发结构减负与录分重构 · `dc0ed88` / `7fc6606` / `b5bc5a8`）**：
+  - **首页 `/` 拆分（`feat/declutter-home`）**：`ExecutiveBoard.tsx` 与 `page.tsx`（总监/校长）拆分为「今日聚焦」「批次与项目对比」「风险与追踪」3 栏 `SegmentedTabs`；HR、师训与导师主管首页各收拢为 2 栏聚焦 Tab；`ProjectBoard.tsx` 行内信息做文本截断与视觉减噪。
+  - **打分体验重构（`feat/declutter-scoring`）**：`/preservice` 主评分矩阵由 14 列收敛为 6 列无横向滚动扫视表，点击「打分与评价」弹出右侧宽敞 `SlideDrawer`（全套 `ScoreStepper` + 一键全满分 + 完整标签与多行评语 + 「保存并切下一位」）；同步将 `/onboarding-camp` 赛课分与积分框、`/final-exam` 评分按钮与签号框、`/teachers/[id]` 转正及月报数字框放大至 ≥ 40px 舒适尺寸。
+  - **新师与导师端减负（`feat/declutter-frontline`）**：`/my-growth` 已入职阶段拆分为「今日聚焦」「备课与求助」「成长档案」3 栏，将 6 项清单、教学资源与私密求助移出首屏；`/mentor` 压平嵌套边框、收敛学员列表徽章为至多 2 项核心提示，并将带教评分升级为 `ScoreStepper`。
+- **验证状态**：`node_modules/.bin/tsx --test tests/*.test.ts` **78/78** 通过、`npx tsc --noEmit` 0 错误、`npm run build`（51 路由）成功、`node tests/dashboard-flow.mjs` **25/25** E2E 回归全部 `PASS`；已重启 `http://localhost:3099` 演示服务并经实机浏览器多角色双端验收（总监 4 主菜单+折叠抽屉、`/preservice` 6 列表零溢出+抽屉 `ScoreStepper` 实测高度 `44px`、`Esc` 关闭无误、`/my-growth` 三栏切换、0 控制台错误、0 横向溢出），已清理全部临时工作树与分支。当前 `3099` 端口服务继续保持运行以便用户随时体验。
