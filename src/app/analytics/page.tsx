@@ -819,16 +819,18 @@ export default function AnalyticsPage() {
           </h1>
           <p className="mt-1 text-sm leading-relaxed text-secondary">经营总览看整体留存与转正进展；重点关注与规律对比看重点新师与背景差异；自由分析与专题探索按条件找规律。</p>
         </div>
-        {can("export_reports") && (
+        {can("export_reports") && view !== "research" ? (
           <button
             type="button"
             disabled={refreshing}
             onClick={handleExportReport}
             className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-4 h-4" /> {view === "research" ? "导出分析报表（不含专题）" : "导出分析报表 (.xlsx)"}
+            <Download className="w-4 h-4" /> 导出当前视图报表 (.xlsx)
           </button>
-        )}
+        ) : view === "research" ? (
+          <StatusBadge tone="neutral" label="本页使用下方独立筛选，导出报表请切回前三个页签" />
+        ) : null}
       </div>
 
       <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
@@ -2291,7 +2293,7 @@ export default function AnalyticsPage() {
                 <label className="block font-semibold text-secondary mb-1">指标名称 *</label>
                 <input
                   required
-                  value={displayText(saveModal.name)}
+                  value={saveModal.name}
                   onChange={(e) => setSaveModal({ ...saveModal, name: e.target.value })}
                   className="input-refined w-full px-3 py-2 text-sm font-bold"
                 />
@@ -2353,7 +2355,7 @@ export default function AnalyticsPage() {
                 <label className="block font-semibold text-secondary mb-1">业务观察备注</label>
                 <textarea
                   rows={2}
-                  value={displayText(saveModal.note)}
+                  value={saveModal.note}
                   onChange={(e) => setSaveModal({ ...saveModal, note: e.target.value })}
                   placeholder="例如：这类新师入职前 4 周，请导师每周了解一次适应情况。"
                   className="input-refined w-full px-3 py-2"
@@ -2406,7 +2408,7 @@ export default function AnalyticsPage() {
                 <label className="block font-semibold text-secondary mb-1">指标名称 *</label>
                 <input
                   required
-                  value={displayText(editMetricForm.name)}
+                  value={editMetricForm.name}
                   onChange={(e) => setEditMetricForm({ ...editMetricForm, name: e.target.value })}
                   className="input-refined w-full px-3 py-2 text-sm font-bold"
                 />
@@ -2528,7 +2530,7 @@ export default function AnalyticsPage() {
                 <label className="block font-semibold text-secondary mb-1">业务观察备注</label>
                 <textarea
                   rows={2}
-                  value={displayText(editMetricForm.note)}
+                  value={editMetricForm.note}
                   onChange={(e) => setEditMetricForm({ ...editMetricForm, note: e.target.value })}
                   placeholder="例如：这类新师入职前 4 周，请导师每周了解一次适应情况。"
                   className="input-refined w-full px-3 py-2"

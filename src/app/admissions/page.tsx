@@ -819,7 +819,7 @@ export default function AdmissionsPage() {
 
                   <div className="surface-subtle p-3 rounded-xl border space-y-1">
                     <div className="font-bold text-secondary flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-brand" /> 四步审批留痕（{t.admissionApprovals.length} 条）
+                      <Clock className="w-3.5 h-3.5 text-brand" /> 四步审批记录（{t.admissionApprovals.length} 条）
                     </div>
                     {t.admissionApprovals.length === 0 ? (
                       <div className="text-muted">尚未进入录用审批流转</div>

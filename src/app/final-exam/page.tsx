@@ -301,7 +301,7 @@ export default function FinalExamPage() {
       setError(data.error || "微调失败");
       return;
     }
-    setMessage(`已留痕微调「${adjustTarget.name}」的组别与签号`);
+    setMessage(`已微调「${adjustTarget.name}」的组别与签号`);
     setAdjustTarget(null);
     setAdjustReason("");
     load(cohortId);
@@ -1057,7 +1057,7 @@ export default function FinalExamPage() {
                 type="submit"
                 className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
               >
-                确认调整并留痕
+                确认调整
               </button>
             </div>
           </form>

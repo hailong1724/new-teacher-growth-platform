@@ -26,7 +26,7 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
         </div>
         <span className="text-xs text-muted">数据统计截至 {asOf} 零点</span>
       </div>
-      <p className="text-sm text-secondary">看看不同月份入职的新师留下来多少；点击表格中的任意比例，可在下方查看具体名单。</p>
+      <p className="text-sm text-secondary">看看不同月份入职的新师留下来多少；点击表格中的任意比例，可在下方查看人数构成与离职情况。</p>
       {!rows.length ? <EmptyState illustration="compass" title="暂无已确认入职的档案" /> : (
         <div className="max-h-96 overflow-auto rounded-xl border border-(--border-subtle)">
           <table className="w-full min-w-[620px] text-center text-xs tabular-nums">

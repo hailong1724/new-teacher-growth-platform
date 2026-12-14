@@ -330,7 +330,7 @@ export default function MentorManagementPage() {
     }
     setReassignTarget(null);
     setReassignForm({ mentorId: "", reason: "" });
-    setMsg(`已将 ${reassignTarget.teacherName} 改派给 ${data.mentorName} 并记录留痕`);
+    setMsg(`已将 ${reassignTarget.teacherName} 改派给 ${data.mentorName} 并记入配对记录`);
     load();
   };
 
@@ -723,7 +723,7 @@ export default function MentorManagementPage() {
                 illustration="garden"
                 compact
                 title="暂无配对与调整记录"
-                description="完成首次配对或改派后，留痕会汇总在这里。"
+                description="完成首次配对或改派后，变更记录会汇总在这里。"
                 className="surface-subtle rounded-xl"
               />
             ) : (

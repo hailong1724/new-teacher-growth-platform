@@ -1112,7 +1112,7 @@ export default function MentorWorkbenchPage() {
             <h2 className="text-lg font-extrabold">确认删除该带教记录？</h2>
             <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
               即将删除 {deleteLogTarget.teacherName} 的「{deleteLogTarget.log.logType}」
-              （{deleteLogTarget.log.logDate} · 提交人：{deleteLogTarget.log.authorName}），删除后将写入操作审计留痕，且不可恢复。
+              （{deleteLogTarget.log.logDate} · 提交人：{deleteLogTarget.log.authorName}），删除后将记入操作记录，且不可恢复。
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
