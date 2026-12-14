@@ -31,6 +31,7 @@ import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
+  ScoreStepper,
   SegmentedTabs,
   SelectField,
   StatusBadge,
@@ -1408,34 +1409,30 @@ export default function OnboardingCampPage() {
                         <label className="text-secondary mb-1 block text-sm font-medium">
                           8 分钟展课分 (0-100)
                         </label>
-                        <input
-                          type="number"
+                        <ScoreStepper
+                          value={contestForm.demoScore}
+                          onChange={(v) =>
+                            setContestForm({ ...contestForm, demoScore: v === "" ? 0 : v })
+                          }
                           min={0}
                           max={100}
                           step={0.5}
-                          required
-                          value={contestForm.demoScore}
-                          onChange={(e) =>
-                            setContestForm({ ...contestForm, demoScore: Number(e.target.value) })
-                          }
-                          className="input-refined w-full px-3 py-2 font-bold"
+                          quickValues={[{ label: "80", value: 80 }, { label: "90", value: 90 }, { label: "95", value: 95 }]}
                         />
                       </div>
                       <div>
                         <label className="text-secondary mb-1 block text-sm font-medium">
                           7 分钟磨服分 (0-100)
                         </label>
-                        <input
-                          type="number"
+                        <ScoreStepper
+                          value={contestForm.serviceScore}
+                          onChange={(v) =>
+                            setContestForm({ ...contestForm, serviceScore: v === "" ? 0 : v })
+                          }
                           min={0}
                           max={100}
                           step={0.5}
-                          required
-                          value={contestForm.serviceScore}
-                          onChange={(e) =>
-                            setContestForm({ ...contestForm, serviceScore: Number(e.target.value) })
-                          }
-                          className="input-refined w-full px-3 py-2 font-bold"
+                          quickValues={[{ label: "80", value: 80 }, { label: "90", value: 90 }, { label: "95", value: 95 }]}
                         />
                       </div>
                     </div>
@@ -1680,7 +1677,7 @@ export default function OnboardingCampPage() {
                 required
                 value={pointForm.points}
                 onChange={(e) => setPointForm({ ...pointForm, points: Number(e.target.value) })}
-                className="input-refined w-full px-3 py-2 font-bold"
+                className="input-refined w-full h-11 px-3.5 text-base font-bold"
               />
             </div>
           </div>
@@ -1928,7 +1925,7 @@ export default function OnboardingCampPage() {
                 onChange={(e) =>
                   setRedeemForm({ ...redeemForm, quantity: Math.max(1, Number(e.target.value) || 1) })
                 }
-                className="input-refined w-full px-3 py-2 font-bold disabled:bg-(--surface-subtle)"
+                className="input-refined w-full h-11 px-3.5 text-base font-bold disabled:bg-(--surface-subtle)"
               />
             </div>
             <SelectField
