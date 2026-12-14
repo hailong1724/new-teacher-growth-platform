@@ -11,7 +11,9 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Eye,
   HeartHandshake,
+  Lock,
   MessageSquareReply,
   Pencil,
   Plus,
@@ -643,6 +645,15 @@ export default function MentorWorkbenchPage() {
                   </div>
                 )}
 
+                <div className="surface-brand-soft space-y-3.5 rounded-xl border p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold">写给新师的反馈与鼓励</h3>
+                    <StatusBadge
+                      tone="brand"
+                      icon={<Eye className="size-3" aria-hidden="true" />}
+                      label="新师将在成长页直接看到"
+                    />
+                  </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <SelectField
                     label="类型"
@@ -763,15 +774,28 @@ export default function MentorWorkbenchPage() {
                   />
                 </div>
 
-                <div className="space-y-2 text-xs">
                   <TactileCheckbox
                     checked={logForm.scenarioSimulated}
                     onChange={(checked) => setLogForm({ ...logForm, scenarioSimulated: checked })}
                     label="已演练课堂突发情景模拟"
                   />
-                  <div className="pt-1">
+                </div>
+
+                <div className="surface-warm-soft space-y-2.5 rounded-xl border p-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold">需要团队一起帮忙？</h3>
+                    <StatusBadge
+                      tone="warm"
+                      icon={<Lock className="size-3" aria-hidden="true" />}
+                      label="仅导师主管与项目可见，新师不可见"
+                    />
+                  </div>
+                  <p className="leading-5 text-secondary">
+                    遇到排班压力、教研难点或情绪波动时选一项，主管与项目会收到协同提醒。
+                  </p>
+                  <div>
                     <SelectField
-                      label="需要跨角色协助？（选填，默认无需协助）"
+                      label="需要哪类协同支持？（选填，默认无需协助）"
                       value={logForm.assistType}
                       onChange={(e) => setLogForm({ ...logForm, assistType: e.target.value })}
                       className="text-xs"
@@ -788,8 +812,8 @@ export default function MentorWorkbenchPage() {
                     </p>
                     <div className="mt-1">
                       <InfoTip
-                        content="若连续 2 次“仍需跟进”或评分 < 75 / 骤降 ≥ 10 分，系统会自动亮灯提醒主管协助，无需导师手动点红。"
-                        label="带教协助口径说明"
+                        content="若连续 2 次“仍需跟进”或评分 < 75 / 骤降 ≥ 10 分，系统会自动提醒主管协同支持，无需导师手动点红。"
+                        label="带教协同口径说明"
                       />
                     </div>
                   </div>
@@ -859,13 +883,13 @@ export default function MentorWorkbenchPage() {
                           )}
                           {l.autoAlertReason && (
                             <span className="surface-warm-soft px-2 py-0.5 rounded-full border text-[11px] font-semibold">
-                              自动亮灯：{l.autoAlertReason}
+                              系统提醒：{l.autoAlertReason}
                             </span>
                           )}
                           {l.isAlert && (
                             <span className="text-(--warm-text) inline-flex items-center gap-1 font-bold">
                               <AlertTriangle className="size-3.5" aria-hidden="true" />{" "}
-                              {l.alertStatus === "已解除" ? "已协助跟进" : "需协助/亮灯跟进中"}
+                              {l.alertStatus === "已解除" ? "已协助跟进" : "需协同支持跟进中"}
                             </span>
                           )}
                         </div>
@@ -902,9 +926,20 @@ export default function MentorWorkbenchPage() {
                       {l.strengths && <p>{l.strengths}</p>}
                       {l.improvements && <p>{l.improvements}</p>}
                       {l.mentorReply && (
-                        <div className="surface-brand-soft rounded-lg p-2">
-                          <strong>我的回复（{l.mentorReplyAt || ""}）：</strong>
-                          {l.mentorReply}
+                        <div className="space-y-1.5">
+                          {l.logType === "新师自打卡" && (
+                            <div className="surface-subtle max-w-[85%] rounded-2xl rounded-tl-sm border p-2.5">
+                              <strong className="text-secondary">{l.authorName}：</strong>
+                              <span>{[l.strengths, l.improvements].filter(Boolean).join("；") || "今日打卡"}</span>
+                            </div>
+                          )}
+                          <div className="surface-warm-soft ml-auto max-w-[85%] rounded-2xl rounded-tr-sm border border-(--warm-border) p-2.5">
+                            <strong className="flex items-center gap-1 text-(--warm-text)">
+                              <HeartHandshake className="size-3.5 shrink-0" aria-hidden="true" />
+                              我的暖心回应{l.mentorReplyAt ? `（${l.mentorReplyAt}）` : ""}：
+                            </strong>
+                            <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-(--page-text)">{l.mentorReply}</p>
+                          </div>
                         </div>
                       )}
                       {l.logType === "新师自打卡" && (

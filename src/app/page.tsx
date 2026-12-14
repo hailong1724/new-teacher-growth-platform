@@ -19,8 +19,11 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
+  HeartHandshake,
+  Lock,
   MessageCircleHeart,
   Plus,
+  Sparkles,
   TrendingUp,
   UserCog,
   UserPlus,
@@ -126,6 +129,13 @@ interface SupportTicketItem {
     onboardWeeks: number;
   };
 }
+
+/** 私密求助暖心回复话术：一键填入给新师的回复，先共情、再给出具体行动 */
+const TICKET_REPLY_STARTERS = [
+  "收到你的反馈啦，我们先一起梳理下排班和备课节奏，方便的话今天约个 15 分钟一对一聊聊。",
+  "你已经很努力了，遇到卡点很正常！我已经帮你联动教研/导师一起备一节示范课支持你。",
+  "感谢你愿意坦诚说出来，这个问题我们已经安排跟进，有进展会第一时间在这里同步你。",
+] as const;
 
 interface PendingAlertItem {
   id: string;
@@ -554,39 +564,77 @@ export default function DashboardPage() {
             <strong>新师原话：</strong>
             {activeTicket.content}
           </div>
-          <div className="text-xs">
-            <SelectField label="跟进状态"
-              value={ticketReplyForm.status}
-              onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
-            >
-              <option value="待跟进">待跟进</option>
-              <option value="跟进中">跟进中</option>
-              <option value="已解决">已解决</option>
-            </SelectField>
+          <div className="space-y-2.5 rounded-xl border border-(--border-subtle) surface-subtle p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                <Lock className="w-4 h-4 text-secondary" aria-hidden="true" /> 内部协同备忘
+              </h3>
+              <StatusBadge tone="neutral" label="仅支持团队可见，新师不可见" />
+            </div>
+            <div className="text-xs">
+              <SelectField label="跟进状态"
+                value={ticketReplyForm.status}
+                onChange={(e) => setTicketReplyForm({ ...ticketReplyForm, status: e.target.value })}
+              >
+                <option value="待跟进">待跟进</option>
+                <option value="跟进中">跟进中</option>
+                <option value="已解决">已解决</option>
+              </SelectField>
+            </div>
+            <div className="text-xs">
+              <label className="block font-semibold text-secondary mb-1">内部跟进记录</label>
+              <textarea
+                rows={2}
+                value={ticketReplyForm.handlerNote}
+                onChange={(e) =>
+                  setTicketReplyForm({ ...ticketReplyForm, handlerNote: e.target.value })
+                }
+                placeholder="记录协调过程与风险判断，仅 HR 与导师主管/管理者可见..."
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
           </div>
-          <div className="text-xs">
-            <label className="block font-semibold text-secondary mb-1">回复新师（新师本人可见）</label>
-            <textarea
-              rows={2}
-              value={ticketReplyForm.replyToTeacher}
-              onChange={(e) =>
-                setTicketReplyForm({ ...ticketReplyForm, replyToTeacher: e.target.value })
-              }
-              placeholder="给出共情支持或已协调调整的明确反馈..."
-              className="input-refined w-full px-3 py-2"
-            />
-          </div>
-          <div className="text-xs">
-            <label className="block font-semibold text-secondary mb-1">内部跟进记录（新师不可见）</label>
-            <textarea
-              rows={2}
-              value={ticketReplyForm.handlerNote}
-              onChange={(e) =>
-                setTicketReplyForm({ ...ticketReplyForm, handlerNote: e.target.value })
-              }
-              placeholder="记录协调过程与风险判断，仅 HR 与导师主管/管理者可见..."
-              className="input-refined w-full px-3 py-2"
-            />
+          <div className="space-y-2.5 rounded-xl border border-(--warm-border) surface-warm-soft p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                <HeartHandshake className="w-4 h-4 text-(--warm-text)" aria-hidden="true" /> 给新师的暖心回复
+              </h3>
+              <StatusBadge
+                tone="warm"
+                icon={<HeartHandshake className="w-3 h-3" aria-hidden="true" />}
+                label="提交后新师将在「我的成长」直接看到"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {TICKET_REPLY_STARTERS.map((tip) => (
+                <button
+                  key={tip}
+                  type="button"
+                  onClick={() =>
+                    setTicketReplyForm((prev) => {
+                      const cur = prev.replyToTeacher.trim();
+                      return { ...prev, replyToTeacher: cur ? `${cur}\n${tip}` : tip };
+                    })
+                  }
+                  className="surface-brand-soft inline-flex cursor-pointer items-start gap-1 rounded-full border px-2.5 py-1 text-left text-[11px] font-semibold leading-4 hover:border-(--brand-soft-border)"
+                >
+                  <Sparkles className="w-3 h-3 shrink-0 translate-y-0.5" aria-hidden="true" />
+                  {tip}
+                </button>
+              ))}
+            </div>
+            <div className="text-xs">
+              <label className="block font-semibold text-secondary mb-1">回复内容（新师本人可见）</label>
+              <textarea
+                rows={3}
+                value={ticketReplyForm.replyToTeacher}
+                onChange={(e) =>
+                  setTicketReplyForm({ ...ticketReplyForm, replyToTeacher: e.target.value })
+                }
+                placeholder="给出共情支持或已协调调整的明确反馈，可点击上方话术一键填入..."
+                className="input-refined w-full px-3 py-2"
+              />
+            </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -668,7 +716,7 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
             <BellRing className="w-4 h-4 text-(--warm-text)" />
-            需协助与自动亮灯提醒
+            带教协同与关注提醒
           </h2>
           <Link href="/mentors" className="text-xs text-(--warm-text) font-bold hover:underline">
             {pendingAlerts.length} 条待协同 →
@@ -693,7 +741,7 @@ export default function DashboardPage() {
                     <StatusBadge label={`需协助：${al.assistType}`} />
                   )}
                   {al.autoAlertReason && (
-                    <StatusBadge tone="warm" label={`自动亮灯：${al.autoAlertReason}`} />
+                    <StatusBadge tone="warm" label={`系统提醒：${al.autoAlertReason}`} />
                   )}
                 </div>
               )}
