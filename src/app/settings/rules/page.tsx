@@ -1,14 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { History, Plus, Send, Sliders, MessageCircle, X } from "lucide-react";
+import { History, Layers, Plus, Send, Sliders, MessageCircle, X } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, SelectField, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
 import { displayRoleLabel } from "@/lib/ui-copy";
 import { PROJECTS, CAMPUSES, DRAW_GROUPS, WEBHOOK_EVENT_LABELS } from "@/lib/domain";
 import type { TeachingResourceItem } from "@/app/api/config/route";
+import {
+  applyModuleMode,
+  DEFAULT_MODULE_FLAGS,
+  normalizeModuleFlags,
+  type ModuleFlags,
+  type PlatformMode,
+} from "@/lib/module-flags";
 
 const TEACHING_RESOURCE_CATEGORIES = ["示范课", "备课包", "家长沟通", "入职指引"] as const;
 
@@ -79,6 +86,14 @@ export default function SettingsRulesPage() {
   const [resourceMsg, setResourceMsg] = useState("");
   const [resourceErr, setResourceErr] = useState("");
   const [savingResources, setSavingResources] = useState(false);
+  const [moduleFlags, setModuleFlags] = useState<ModuleFlags>({ ...DEFAULT_MODULE_FLAGS });
+  const [savedModuleFlags, setSavedModuleFlags] = useState<ModuleFlags | null>(null);
+  const [savingModuleFlags, setSavingModuleFlags] = useState(false);
+  const [moduleFlagsMsg, setModuleFlagsMsg] = useState("");
+  const [moduleFlagsErr, setModuleFlagsErr] = useState("");
+  const moduleFlagsDirty =
+    savedModuleFlags !== null &&
+    JSON.stringify(moduleFlags) !== JSON.stringify(savedModuleFlags);
 
   const loadConfig = useCallback((scope: "all" | "config" | "resources" | "logs" = "all") => {
     return fetch("/api/config")
@@ -119,6 +134,9 @@ export default function SettingsRulesPage() {
           };
           setConfig(loaded);
           setSavedConfig(loaded);
+          const loadedFlags = normalizeModuleFlags(d.moduleFlags);
+          setModuleFlags(loadedFlags);
+          setSavedModuleFlags(loadedFlags);
         }
         if (scope === "all" || scope === "resources") {
           const list = d.config?.teachingResources ?? d.teachingResources;
@@ -233,6 +251,38 @@ export default function SettingsRulesPage() {
       setCfgErr("暂时无法确认保存结果，请刷新页面核对。");
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleSelectModuleMode = (mode: PlatformMode) => {
+    setModuleFlags(applyModuleMode(mode));
+    setModuleFlagsMsg("");
+    setModuleFlagsErr("");
+  };
+
+  const handleSaveModuleFlags = async () => {
+    setModuleFlagsMsg("");
+    setModuleFlagsErr("");
+    setSavingModuleFlags(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ moduleFlags }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setModuleFlagsErr(data.error || "保存失败，请稍后再试。");
+        return;
+      }
+      const savedFlags = normalizeModuleFlags(data.moduleFlags);
+      setModuleFlags(savedFlags);
+      setSavedModuleFlags(savedFlags);
+      setModuleFlagsMsg("平台运行模式与模块开关已保存，刷新页面后即可看到导航变化。");
+    } catch {
+      setModuleFlagsErr("暂时无法确认保存结果，请刷新页面核对。");
+    } finally {
+      setSavingModuleFlags(false);
     }
   };
 
@@ -807,6 +857,120 @@ export default function SettingsRulesPage() {
           </BentoCard>
         </div>
       </div>
+
+      {/* 平台运行模式与模块开关 */}
+      <BentoCard className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
+            <Layers className="w-5 h-5 text-brand" />
+            平台运行模式与模块开关
+          </h2>
+          <StatusBadge
+            tone={moduleFlags.mode === "lightweight" ? "warm" : "success"}
+            label={moduleFlags.mode === "lightweight" ? "轻量成长看板模式" : "全流程完整模式"}
+          />
+        </div>
+        <p className="text-xs text-secondary">
+          先选一种运行模式，再按需微调模块。保存后刷新页面即可看到导航与入口变化。
+        </p>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            aria-pressed={moduleFlags.mode === "full"}
+            onClick={() => handleSelectModuleMode("full")}
+            className={`rounded-xl border p-3 text-left motion-safe:transition-colors ${
+              moduleFlags.mode === "full"
+                ? "surface-brand-soft border-(--brand-color)"
+                : "surface-subtle border-(--border-subtle)"
+            }`}
+          >
+            <span className="block text-sm font-bold text-(--page-text)">
+              全流程完整模式（默认）
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-secondary">
+              保留岗前训练营、求助处理台与全部过程管控，适合按完整流程运行的团队。
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={moduleFlags.mode === "lightweight"}
+            onClick={() => handleSelectModuleMode("lightweight")}
+            className={`rounded-xl border p-3 text-left motion-safe:transition-colors ${
+              moduleFlags.mode === "lightweight"
+                ? "surface-brand-soft border-(--brand-color)"
+                : "surface-subtle border-(--border-subtle)"
+            }`}
+          >
+            <span className="block text-sm font-bold text-(--page-text)">
+              轻量成长看板模式（推荐先试跑）
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-secondary">
+              先收起岗前训练营等重流程，让新师聚焦成长看板，跑顺后再按需逐步开启。
+            </span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 border-t border-(--border-subtle) pt-4 sm:grid-cols-2">
+          <TactileCheckbox
+            checked={moduleFlags.onboardingCamp}
+            onChange={(checked) => setModuleFlags((prev) => ({ ...prev, onboardingCamp: checked }))}
+            label="岗前训练营与积分"
+            description="新师入职后的岗前训练营、积分与结营赛课。关闭后入口会收起，历史记录仍保留。"
+          />
+          <TactileCheckbox
+            checked={moduleFlags.supportDesk}
+            onChange={(checked) => setModuleFlags((prev) => ({ ...prev, supportDesk: checked }))}
+            label="保密求助处理台"
+            description="新师可匿名提交适应求助，由处理台统一跟进。"
+          />
+          <TactileCheckbox
+            checked={moduleFlags.adaptationCheck}
+            onChange={(checked) => setModuleFlags((prev) => ({ ...prev, adaptationCheck: checked }))}
+            label="入职初期关怀卡"
+            description="入职初期主动关怀提醒，帮助新师尽快适应。"
+          />
+          <TactileCheckbox
+            checked={moduleFlags.advancedGovernance}
+            onChange={(checked) => setModuleFlags((prev) => ({ ...prev, advancedGovernance: checked }))}
+            label="终试初判指定等进阶管控"
+            description="终试初判、指定评委等更严格的过程管控。"
+          />
+          <TactileCheckbox
+            checked={moduleFlags.focusedNewTeacherMode}
+            onChange={(checked) =>
+              setModuleFlags((prev) => ({ ...prev, focusedNewTeacherMode: checked }))
+            }
+            label="新师端聚焦成长看板"
+            description="新师首页只保留成长看板，减少无关入口。"
+          />
+        </div>
+
+        {moduleFlagsErr && (
+          <div role="alert" className="surface-danger-soft rounded-xl border p-2.5 text-xs font-semibold">
+            {moduleFlagsErr}
+          </div>
+        )}
+        {moduleFlagsMsg && !moduleFlagsDirty && !moduleFlagsErr && (
+          <div role="status" className="surface-growth-soft rounded-xl border p-2.5 text-xs font-semibold">
+            {moduleFlagsMsg}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted">
+            {moduleFlagsDirty ? "模块开关有修改，保存后生效。" : "当前配置已是最新。"}
+          </span>
+          <button
+            type="button"
+            onClick={handleSaveModuleFlags}
+            disabled={savingModuleFlags || !moduleFlagsDirty}
+            className="btn-primary-glow rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-50 cursor-pointer"
+          >
+            {savingModuleFlags ? "保存中…" : "保存模块开关"}
+          </button>
+        </div>
+      </BentoCard>
 
       {/* 新师教学资源快捷链接 */}
       <BentoCard className="space-y-4">

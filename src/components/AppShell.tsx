@@ -33,6 +33,7 @@ import {
   Lock,
   ShieldCheck,
   Layers,
+  LifeBuoy,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ListVisits } from "./dashboard/ListVisit";
@@ -43,6 +44,7 @@ import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
 import { CampusMark } from "./ui/Illustrations";
 import { EmptyState, StatusBadge } from "./ui/Primitives";
 import { ModalPortal } from "./ui/MotionPrimitives";
+import { DEFAULT_MODULE_FLAGS, normalizeModuleFlags, type ModuleFlags } from "@/lib/module-flags";
 
 interface NavItem {
   href: string;
@@ -51,7 +53,8 @@ interface NavItem {
   isVisible: (
     user: AuthUser,
     can: (perm: PermissionKey) => boolean,
-    hasRole: (...roles: RoleKey[]) => boolean
+    hasRole: (...roles: RoleKey[]) => boolean,
+    moduleFlags: ModuleFlags
   ) => boolean;
 }
 
@@ -100,16 +103,16 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
 /** 各角色默认聚焦的核心导航（主导航区），其余可见项折叠进「更多视角」。 */
 const ROLE_PRIMARY_NAV: Record<RoleKey, readonly string[]> = {
   principal: ["/", "/admissions", "/analytics"],
-  director: ["/", "/admissions", "/analytics", "/teachers"],
-  teaching_center_mgr: ["/", "/admissions", "/analytics", "/teachers", "/mentors"],
+  director: ["/", "/admissions", "/analytics", "/teachers", "/support"],
+  teaching_center_mgr: ["/", "/admissions", "/analytics", "/teachers", "/mentors", "/support"],
   project_manager: ["/", "/admissions", "/final-exam", "/mentors"],
   project_supervisor: ["/", "/admissions", "/final-exam", "/mentors"],
-  hr_lead: ["/", "/admissions", "/teachers", "/analytics"],
+  hr_lead: ["/", "/admissions", "/teachers", "/analytics", "/support"],
   hr_specialist: ["/", "/admissions", "/teachers"],
   training_lead: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
   training_specialist: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
   trainer: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
-  mentor_supervisor: ["/", "/mentors", "/teachers"],
+  mentor_supervisor: ["/", "/mentors", "/teachers", "/support"],
   mentor: ["/mentor", "/onboarding-camp"],
   new_teacher: ["/my-growth", "/onboarding-camp"],
   sys_admin: ["/", "/teachers", "/analytics"],
@@ -183,11 +186,19 @@ const NAV_ITEMS: NavItem[] = [
     href: "/onboarding-camp",
     label: "岗前训练营",
     icon: Flame,
-    isVisible: (user, can, hasRole) => {
+    isVisible: (user, can, hasRole, moduleFlags) => {
+      if (!moduleFlags.onboardingCamp) return false;
       const onlyTeacher = hasRole("new_teacher") && !hasRole(...WORKBENCH_ROLES) && !hasRole("mentor");
       if (onlyTeacher && user.teacherStage && PRE_ONBOARD_STAGES.has(user.teacherStage)) return false;
       return hasRole(...CAMP_ROLES, "mentor", "new_teacher") || can("manage_onboarding_camp");
     },
+  },
+  {
+    href: "/support",
+    label: "求助处理台",
+    icon: LifeBuoy,
+    isVisible: (_u, can, _hasRole, moduleFlags) =>
+      can("handle_support_tickets") && moduleFlags.supportDesk,
   },
   {
     href: "/my-growth",
@@ -211,6 +222,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isSettingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
   const [settingsOpen, setSettingsOpen] = useState(isSettingsActive);
+  const [moduleFlags, setModuleFlags] = useState<ModuleFlags>({ ...DEFAULT_MODULE_FLAGS });
 
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -288,6 +300,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (isSettingsActive) setSettingsOpen(true);
   }, [pathname, isSettingsActive]);
 
+  // 每个登录会话只加载一次模块开关；加载完成前保持完整模式，避免导航闪烁。
+  useEffect(() => {
+    const userId = user?.id;
+    if (!userId) {
+      setModuleFlags({ ...DEFAULT_MODULE_FLAGS });
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/config", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setModuleFlags(normalizeModuleFlags(data.moduleFlags));
+      })
+      .catch(() => {
+        // 保留默认完整模式，避免设置接口暂时不可用时影响导航。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
   useEffect(() => {
     if (!user || pathname === "/login") return;
     void fetchNotifications();
@@ -331,7 +364,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ? [user.project]
         : [];
   const visibleNav = user
-    ? NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole))
+    ? NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole, moduleFlags))
     : [];
   const visibleSettingsItems = user
     ? SETTINGS_SUB_ITEMS.filter((item) => item.isVisible?.(can) ?? can(item.permission))

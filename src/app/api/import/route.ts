@@ -720,13 +720,24 @@ export async function POST(req: NextRequest) {
       for (const [index,r] of rows.entries()) {
         const { teacher, ambiguous } = await resolveTeacherUnique(r);
         if (!teacher) {
-          if (ambiguous) skippedInvalid++;
-          else skipped++;
+          if (ambiguous) {
+            skippedInvalid++;
+            reviewRows.push(index + 1);
+            reviewDetails.push({
+              row: index + 1,
+              reason: "重名或无法唯一核对新师，请补充工号或核对姓名后重试。",
+            });
+          } else skipped++;
           continue;
         }
         // 跨项目待接收档案可见，但接收方还不能导入原项目的月报。
         if (!canAccessTeacher(user, teacher, "import_data") || (projects && !projects.includes(teacher.project))) {
           skippedInvalid++;
+          reviewRows.push(index + 1);
+          reviewDetails.push({
+            row: index + 1,
+            reason: "不在可导入范围或项目不一致，这一行没有写入。",
+          });
           continue;
         }
         const parsed=parseReport(r,true);
@@ -746,7 +757,15 @@ export async function POST(req: NextRequest) {
           if(prior && measures.some(m=>prior[m.base]!=null && data[m.base]===null)) return null;
           return tx.teachingMetrics.upsert({where:{uniqueKey},update:data,create:{teacherId:teacher.id,period,uniqueKey,...data}});
         });
-        if(!saved){skippedInvalid++;continue;}
+        if(!saved){
+          skippedInvalid++;
+          reviewRows.push(index+1);
+          reviewDetails.push({
+            row:index+1,
+            reason:"该月份已受评审保护，或只有百分比会覆盖已核实的原始人数，这一行没有写入。",
+          });
+          continue;
+        }
         const teachingComplaints=data.teachingComplaints??0,serviceComplaints=data.serviceComplaints??0;
         const complaintSummary=saved.complaintSummary;
         if (teachingComplaints + serviceComplaints > 0) {
