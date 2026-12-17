@@ -2,12 +2,38 @@
 
 import { useEffect, useState } from "react";
 import { AlertTriangle, Lightbulb, RefreshCw, TrendingUp, Users } from "lucide-react";
-import { BentoCard, EmptyState, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
 import type {
   ChurnBreakdownItem,
   HiringPortraitResult,
   PatternRow,
 } from "@/lib/hiring-portrait";
+import type {
+  HiringStandardsConfig,
+  PreHireExitSummary,
+  ProjectRadarComparison,
+} from "@/lib/hiring-standards";
+import { DEFAULT_HIRING_STANDARDS } from "@/lib/hiring-standards";
+import {
+  HiringStandardsSection,
+  ProjectRadarCompareSection,
+} from "./ProjectRadarCompareSection";
+
+type HiringPortraitPanelData = HiringPortraitResult & {
+  projectRadars?: ProjectRadarComparison[];
+  preHireExitSummary?: PreHireExitSummary;
+  hiringStandards?: HiringStandardsConfig;
+  canEditStandards?: boolean;
+};
+
+type PanelTab = "retention" | "radar" | "standards";
+
+const FALLBACK_EXIT_SUMMARY: PreHireExitSummary = {
+  totalExits: 0,
+  insufficientSample: true,
+  items: [],
+  summaryLine: "当前待入营/职前流失记录少于 5 条，暂不展开分布",
+};
 
 const MIN_GROUP_SIZE = 5;
 
@@ -155,10 +181,11 @@ function BreakdownGroup({
 }
 
 export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }) {
-  const [data, setData] = useState<HiringPortraitResult | null>(null);
+  const [data, setData] = useState<HiringPortraitPanelData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [activeTab, setActiveTab] = useState<PanelTab>("retention");
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +201,7 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
         if (!res.ok || !json || json.error) {
           throw new Error(json?.error || "load_failed");
         }
-        return json as HiringPortraitResult;
+        return json as HiringPortraitPanelData;
       })
       .then((json) => {
         if (!cancelled) setData(json);
@@ -337,6 +364,19 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                   )}
                 </BentoCard>
 
+                <SegmentedTabs
+                  ariaLabel="招人参考画像子页签"
+                  options={[
+                    { value: "retention" as PanelTab, label: "留存与转正规律" },
+                    { value: "radar" as PanelTab, label: "分项目能力对比与流失前因" },
+                    { value: "standards" as PanelTab, label: "选人标准与面试尺子" },
+                  ]}
+                  value={activeTab}
+                  onChange={setActiveTab}
+                />
+
+                {activeTab === "retention" && (
+                <>
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                   <BentoCard className="min-w-0 space-y-3">
                     <div>
@@ -419,6 +459,23 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                     </div>
                   )}
                 </BentoCard>
+                </>
+                )}
+
+                {activeTab === "radar" && (
+                  <ProjectRadarCompareSection
+                    radars={data.projectRadars ?? []}
+                    exitSummary={data.preHireExitSummary ?? FALLBACK_EXIT_SUMMARY}
+                  />
+                )}
+
+                {activeTab === "standards" && (
+                  <HiringStandardsSection
+                    standards={data.hiringStandards ?? DEFAULT_HIRING_STANDARDS}
+                    canEdit={data.canEditStandards === true}
+                    onUpdated={() => setReloadKey((key) => key + 1)}
+                  />
+                )}
               </>
             );
           })()}
