@@ -9,6 +9,7 @@ import { AdaptationCheck } from "@/components/AdaptationCheck";
 import { primaryLabel, reflectionDay, useTrainerRead, type PrimaryContact } from "@/app/preservice/useTrainerRead";
 import { useAuth } from "@/components/AuthContext";
 import { GrowthPlan } from "@/components/GrowthPlan";
+import { TeacherGrowthBoard } from "@/components/TeacherGrowthBoard";
 
 import React, { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -42,6 +43,7 @@ import {
   EmptyState,
   SegmentedTabs,
   SelectField,
+  SmoothDisclosure,
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
@@ -257,16 +259,23 @@ function MyGrowthContent() {
   const [tab, setTab] = useState<"today" | "tools" | "archive">("today");
   const [resources, setResources] = useState<TeachingResourceItem[]>([]);
   const [prepDone, setPrepDone] = useState<boolean[]>([]);
+  const [moduleFlags, setModuleFlags] = useState({
+    onboardingCamp: true,
+    supportDesk: true,
+    adaptationCheck: true,
+    focusedNewTeacherMode: false,
+  });
 
   const { user } = useAuth();
   const openSupport = (id?: string) => {
+    if (!moduleFlags.supportDesk) return;
     setTab("tools");
     router.replace(teacherSupportHref(id), { scroll: false });
     window.setTimeout(() => document.getElementById("my-support-tickets")?.scrollIntoView({ block: "start" }), 80);
   };
   useEffect(() => {
-    if (requestedTicket) setTab("tools");
-  }, [requestedTicket]);
+    if (requestedTicket && moduleFlags.supportDesk) setTab("tools");
+  }, [requestedTicket, moduleFlags.supportDesk]);
   const located = !!requestedReply && me?.id === user?.teacherProfileId &&
     me?.mentorshipLogs.some(l => l.id === requestedReply && l.logType === "新师自打卡" && !!l.mentorReply);
   useEffect(() => {
@@ -349,9 +358,23 @@ function MyGrowthContent() {
       .then((d) => {
         const list = d?.config?.teachingResources ?? d?.teachingResources;
         if (Array.isArray(list)) setResources(list);
+        const flags = d?.moduleFlags ?? d?.config?.moduleFlags;
+        if (flags && typeof flags === "object") {
+          setModuleFlags({
+            onboardingCamp: flags.onboardingCamp !== false,
+            supportDesk: flags.supportDesk !== false,
+            adaptationCheck: flags.adaptationCheck !== false,
+            focusedNewTeacherMode: flags.focusedNewTeacherMode === true,
+          });
+        }
       })
       .catch(() => {});
   }, []);
+
+  const showToolsTab = moduleFlags.supportDesk || !moduleFlags.focusedNewTeacherMode;
+  useEffect(() => {
+    if (tab === "tools" && !showToolsTab) setTab("today");
+  }, [tab, showToolsTab]);
 
   const meId = me?.id;
   useEffect(() => {
@@ -638,9 +661,110 @@ function MyGrowthContent() {
   const heroShowMilestone =
     isOnboardedStage && (scores?.points==null || me.stage === "独立阶段");
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
+  const showCampHighlight = moduleFlags.onboardingCamp;
+  const showAdaptationCheck = moduleFlags.adaptationCheck;
+  const showSupportDesk = moduleFlags.supportDesk;
+  const focusedNewTeacherMode = moduleFlags.focusedNewTeacherMode;
   const prepDoneCount = prepDone.filter(Boolean).length;
   const myResources = resources.filter(
     (r) => r.project === "全部" || r.project === me.project
+  );
+  const visibleGrowthTabs: ReadonlyArray<{
+    value: "today" | "tools" | "archive";
+    label: string;
+    badge?: number;
+  }> = [
+    { value: "today", label: "今日聚焦" },
+    ...(showToolsTab
+      ? [
+          {
+            value: "tools" as const,
+            label: "备课与求助",
+            badge: showSupportDesk
+              ? tickets.filter((ticket) => !isAnsweredClosure(ticket)).length || undefined
+              : undefined,
+          },
+        ]
+      : []),
+    { value: "archive", label: "成长档案" },
+  ];
+  const prepChecklistCard = showPrepChecklist ? (
+    <BentoCard as="section" ariaLabel="首次接班准备清单" className="relative space-y-3">
+      <CelebrateBurst active={justFinishedPrep} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold text-sm flex items-center gap-2">
+          <CheckCircle2 className="size-4 text-(--growth-color)" />
+          首次接班准备清单
+        </h2>
+        <span className="surface-growth-soft rounded-full border px-2.5 py-1 text-xs font-bold tabular-nums">
+          {prepDoneCount} / {PREP_CHECKLIST_ITEMS.length}
+        </span>
+      </div>
+      <div className="h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
+        <div
+          className="h-full rounded-full bg-(--growth-color) transition-all"
+          style={{ width: `${(prepDoneCount / PREP_CHECKLIST_ITEMS.length) * 100}%` }}
+        />
+      </div>
+      <div className="divide-y divide-(--border-subtle)">
+        {PREP_CHECKLIST_ITEMS.map((item, idx) => (
+          <div
+            key={item}
+            className={`py-2.5 text-xs transition-colors ${
+              prepDone[idx] ? "text-secondary" : ""
+            }`}
+          >
+            <TactileCheckbox
+              checked={Boolean(prepDone[idx])}
+              onChange={() => togglePrep(idx)}
+              label={<span className={prepDone[idx] ? "line-through opacity-70" : ""}>{item}</span>}
+            />
+          </div>
+        ))}
+      </div>
+      <p className="text-muted text-[11px]">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
+    </BentoCard>
+  ) : null;
+  const teachingResourcesCard = (
+    <BentoCard as="section" ariaLabel="教学资源快捷入口" className="space-y-3">
+      <h2 className="font-bold text-sm flex items-center gap-2">
+        <BookOpen className="text-brand size-4" />
+        教学资源快捷入口
+      </h2>
+      {myResources.length === 0 ? (
+        <EmptyState
+          illustration="garden"
+          compact
+          title="资源整理中"
+          description="教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。"
+        />
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {myResources.map((r) => (
+            <a
+              key={r.id}
+              href={r.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="surface-subtle card-interactive rounded-xl border border-(--border-subtle) p-3 space-y-1.5 transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                    RESOURCE_CATEGORY_STYLE[r.category] || "surface-subtle text-secondary"
+                  }`}
+                >
+                  {r.category}
+                </span>
+                <span className="text-muted text-[10px]">{r.project === "全部" ? "全部项目" : r.project}</span>
+              </div>
+              <div className="text-xs font-bold leading-5">{r.title}</div>
+              {r.desc && <div className="text-secondary text-[11px] leading-4">{r.desc}</div>}
+            </a>
+          ))}
+        </div>
+      )}
+    </BentoCard>
   );
   const stageWelcome =
     me.stage === PRESERVICE_LOSS
@@ -723,8 +847,12 @@ function MyGrowthContent() {
         </div>
       </div>
 
+      {(isPreServiceStage || tab === "today") && (
+        <TeacherGrowthBoard teacher={me} audience="teacher" />
+      )}
+
       {/* 岗前训练营速览：紧凑强调条，不与 Hero 争夺首屏 */}
-      {campHighlight && (
+      {campHighlight && showCampHighlight && (
         <BentoCard tone="warm" padding="sm" className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="surface-warm-soft flex size-8 shrink-0 items-center justify-center rounded-lg border">
@@ -764,20 +892,12 @@ function MyGrowthContent() {
           ariaLabel="成长看板视图切换"
           value={tab}
           onChange={setTab}
-          options={[
-            { value: "today", label: "今日聚焦" },
-            {
-              value: "tools",
-              label: "备课与求助",
-              badge: tickets.filter(t => !isAnsweredClosure(t)).length || undefined,
-            },
-            { value: "archive", label: "成长档案" },
-          ]}
+          options={visibleGrowthTabs}
         />
       )}
 
       {/* 近况小关怀：今日 Tab（职前阶段隐藏，底部仍有成长小树洞求助通道） */}
-      {!isPreServiceStage && tab === "today" && (
+      {!isPreServiceStage && tab === "today" && showAdaptationCheck && (
         <AdaptationCheck
           key={"adaptation"+me.id}
           changed={load}
@@ -1039,15 +1159,15 @@ function MyGrowthContent() {
           </div>
         </div>
 
-        {!me.selfCheckin.canContact ? <p className="text-secondary text-xs">带教导师安排中。需要了解进展，可在「备课与求助」里留言。</p> : <>
-        <p className="text-secondary text-xs leading-5">小记对导师可见，有回复后可到成长档案查看。如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
+        {!me.selfCheckin.canContact ? <p className="text-secondary text-xs">{showSupportDesk && showToolsTab ? "带教导师安排中。需要了解进展，可在「备课与求助」里留言。" : "带教导师安排中，有需要可以联系师训老师。"}</p> : <>
+        <p className="text-secondary text-xs leading-5">小记对导师可见，有回复后可到成长档案查看。{showSupportDesk && showToolsTab && <>如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
           <button
             type="button"
             onClick={() => setTab("tools")}
             className="text-(--brand-text) cursor-pointer font-semibold underline"
           >
             成长小树洞
-          </button>。
+          </button>。</>}
         </p>
         {/* 手机端 H5 一键状态快捷点选 */}
         <div className="flex flex-wrap gap-1.5">
@@ -1111,10 +1231,12 @@ function MyGrowthContent() {
       )}
 
       {/* Tab 1 底部：轻量提示条，引导前往「备课与求助」 */}
-      {!isPreServiceStage && tab === "today" && (
+      {!isPreServiceStage && tab === "today" && showToolsTab && (
         <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed px-4 py-3 text-xs">
           <span className="text-secondary">
-            需要首次接班自检清单、教学资源入口或私密求助？
+            {showSupportDesk
+              ? "需要首次接班自检清单、教学资源入口或私密求助？"
+              : "需要首次接班自检清单或教学资源？"}
           </span>
           <button
             type="button"
@@ -1128,89 +1250,26 @@ function MyGrowthContent() {
 
       {/* Tab 2 备课与求助：左右两列 Bento 布局 */}
       {!isPreServiceStage && tab === "tools" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className={`grid grid-cols-1 gap-5 ${showSupportDesk ? "lg:grid-cols-2" : ""}`}>
           {/* 左列：接班准备清单 + 教学资源 */}
           <div className="space-y-5">
-            {showPrepChecklist && (
-              <BentoCard as="section" ariaLabel="首次接班准备清单" className="relative space-y-3">
-                <CelebrateBurst active={justFinishedPrep} />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-bold text-sm flex items-center gap-2">
-                    <CheckCircle2 className="size-4 text-(--growth-color)" />
-                    首次接班准备清单
-                  </h2>
-                  <span className="surface-growth-soft rounded-full border px-2.5 py-1 text-xs font-bold tabular-nums">
-                    {prepDoneCount} / {PREP_CHECKLIST_ITEMS.length}
-                  </span>
+            {focusedNewTeacherMode ? (
+              <SmoothDisclosure summary="备课准备与教学资源（按需展开）">
+                <div className="space-y-5 pt-2">
+                  {prepChecklistCard}
+                  {teachingResourcesCard}
                 </div>
-                <div className="h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-(--growth-color) transition-all"
-                    style={{ width: `${(prepDoneCount / PREP_CHECKLIST_ITEMS.length) * 100}%` }}
-                  />
-                </div>
-                <div className="divide-y divide-(--border-subtle)">
-                  {PREP_CHECKLIST_ITEMS.map((item, idx) => (
-                    <div
-                      key={item}
-                      className={`py-2.5 text-xs transition-colors ${
-                        prepDone[idx] ? "text-secondary" : ""
-                      }`}
-                    >
-                      <TactileCheckbox
-                        checked={Boolean(prepDone[idx])}
-                        onChange={() => togglePrep(idx)}
-                        label={<span className={prepDone[idx] ? "line-through opacity-70" : ""}>{item}</span>}
-                      />
-                    </div>
-                  ))}
-                </div>
-                <p className="text-muted text-[11px]">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
-              </BentoCard>
+              </SmoothDisclosure>
+            ) : (
+              <>
+                {prepChecklistCard}
+                {teachingResourcesCard}
+              </>
             )}
-
-            <BentoCard as="section" ariaLabel="教学资源快捷入口" className="space-y-3">
-              <h2 className="font-bold text-sm flex items-center gap-2">
-                <BookOpen className="text-brand size-4" />
-                教学资源快捷入口
-              </h2>
-              {myResources.length === 0 ? (
-                <EmptyState
-                  illustration="garden"
-                  compact
-                  title="资源整理中"
-                  description="教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。"
-                />
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {myResources.map((r) => (
-                    <a
-                      key={r.id}
-                      href={r.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="surface-subtle card-interactive rounded-xl border border-(--border-subtle) p-3 space-y-1.5 transition-colors"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                            RESOURCE_CATEGORY_STYLE[r.category] || "surface-subtle text-secondary"
-                          }`}
-                        >
-                          {r.category}
-                        </span>
-                        <span className="text-muted text-[10px]">{r.project === "全部" ? "全部项目" : r.project}</span>
-                      </div>
-                      <div className="text-xs font-bold leading-5">{r.title}</div>
-                      {r.desc && <div className="text-secondary text-[11px] leading-4">{r.desc}</div>}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </BentoCard>
           </div>
 
           {/* 右列：成长小树洞（适应与求助） + 求助记录 */}
+          {showSupportDesk && (
           <div className="space-y-5">
             <BentoCard as="section" ariaLabel="成长小树洞 · 适应与求助" tone="warm" className="space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1298,6 +1357,7 @@ function MyGrowthContent() {
 
             {supportHistory()}
           </div>
+          )}
         </div>
       )}
 
@@ -1523,7 +1583,7 @@ function MyGrowthContent() {
       )}
 
       {/* Confidential Support Channel：职前阶段常驻底部；已入职阶段移入「备课与求助」Tab */}
-      {isPreServiceStage && (
+      {isPreServiceStage && showSupportDesk && (
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-bold flex items-center gap-2">
