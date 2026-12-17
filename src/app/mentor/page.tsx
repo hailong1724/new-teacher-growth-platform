@@ -3,11 +3,15 @@
 import { MentorDraft } from "@/components/GrowthAssistant";
 import { ObservationFields } from "@/components/ObservationFields";
 import { courses, type Observation, type PracticeQueue } from "@/lib/practice";
+import { displayRate, measures, type MonthData } from "@/lib/month-report";
+import { businessDate } from "@/lib/retention";
+import { isMentorProbationDue, probationSubmissionWindow } from "@/lib/probation-schedule";
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import { GrowthPlan } from "@/components/GrowthPlan";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Check,
@@ -45,6 +49,7 @@ import { growthStages, type GrowthSummary } from "@/lib/growth";
 
 interface MentorTeacher {
   mentorId: string | null;
+  formalRecordReason?: string;
   growthSummary?: GrowthSummary;
   practiceQueue?: PracticeQueue;
   id: string;
@@ -58,13 +63,7 @@ interface MentorTeacher {
   majorCategory: string;
   hasCivilServicePlan: boolean;
   probationReview?: { status: string; extendUntil?: string | null } | null;
-  teachingMetrics: Array<{
-    s1Students: number|null;
-    s2Students: number|null;
-    l1Students: number|null;
-    trialConversionRate: number|null;
-    renewalRate: number|null;
-  }>;
+  teachingMetrics: MonthData[];
   mentorshipLogs: Array<{
     observation?: Observation | null;
     id: string;
@@ -107,6 +106,18 @@ function mentorTodoCount(t: MentorTeacher): number {
   );
 }
 
+const emptyQuick = {
+  observation: null as Observation | null,
+  logType: "磨课记录",
+  courseLevel: "体验课",
+  score: "",
+  strengths: "",
+  improvements: "",
+  prevIssueImproved: "",
+  scenarioSimulated: false,
+  assistType: "",
+};
+
 export default function MentorWorkbenchPage() {
   const { user, can } = useAuth();
   const [teachers, setTeachers] = useState<MentorTeacher[]>([]);
@@ -119,17 +130,12 @@ export default function MentorWorkbenchPage() {
   const [activeId, setActiveId] = useState("");
   const [mentorTab, setMentorTab] = useState<"quick" | "plan">("quick");
   const [editVersion, setEditVersion] = useState(0);
-  const [logForm, setLogForm] = useState({
-    observation: null as Observation | null,
-    logType: "磨课记录",
-    courseLevel: "体验课",
-    score: "",
-    strengths: "",
-    improvements: "",
-    prevIssueImproved: "",
-    scenarioSimulated: false,
-    assistType: "",
-  });
+  const quickSending = useRef(false);
+  const pendingQuickAttempts = useRef(new Map<string, string>());
+  const [savingQuick, setSavingQuick] = useState(false);
+  const router = useRouter();
+  const [draft, setDraft] = useState<{ owner: string; form: typeof emptyQuick } | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<{ from: string; proceed: () => void } | null>(null);
   const [replyDraftMap, setReplyDraftMap] = useState<Record<string, string>>({});
   const [toast, setToast] = useState("");
   const [err, setErr] = useState("");
@@ -168,7 +174,8 @@ export default function MentorWorkbenchPage() {
       fetch("/api/config").then((r) => r.json()),
     ]).then(([tRes, cRes]) => {
       const list = ((tRes.teachers || []) as MentorTeacher[]).filter((t) =>
-        growthStages.includes(t.stage) && !!user?.mentorProfileId && t.mentorId === user.mentorProfileId
+        growthStages.includes(t.stage) && !!user?.mentorProfileId && t.mentorId === user.mentorProfileId &&
+        (!user.roleProjects || user.roleProjects.mentor.includes(t.project))
       );
       setTeachers(list);
       if ((!activeId || !list.some((t) => t.id === activeId)) && list[0]) {
@@ -196,11 +203,48 @@ export default function MentorWorkbenchPage() {
     : projectTeachers.filter((t) => t.stage === stageGroup);
   const activeTeacher = visibleTeachers.find((t) => t.id === activeId) || visibleTeachers[0];
 
+  // Bind every draft to its teacher, even if a refreshed list changes the
+  // active row before effects run. Nothing is written to browser storage.
+  const owner = activeTeacher?.id ?? "";
+  const logForm = draft?.owner === owner ? draft.form : emptyQuick;
+  const setLogForm = (next: React.SetStateAction<typeof emptyQuick>) => {
+    setDraft(prev => {
+      const form = prev?.owner === owner ? prev.form : emptyQuick;
+      const changed = typeof next === "function" ? next(form) : next;
+      return { owner, form: changed };
+    });
+  };
+  const dirty = (Object.keys(emptyQuick) as (keyof typeof emptyQuick)[]).some(k => logForm[k] !== emptyQuick[k]);
+  const requestSwitch = (nextId: string | undefined, proceed: () => void) => {
+    if (quickSending.current) return;
+    if (!dirty || nextId === owner) return proceed();
+    setPendingSwitch({ from: activeTeacher.name, proceed });
+  };
+  const filterTeachers = (nextProject: string, nextStage: typeof stageGroup) => {
+    const matches = teachers.filter(t =>
+      (!nextProject || t.project === nextProject) && (nextStage === "全部" || t.stage === nextStage));
+    const next = matches.find(t => t.id === owner) ?? matches[0];
+    requestSwitch(next?.id, () => {
+      setProjectFilter(nextProject);
+      setStageGroup(nextStage);
+      setActiveId(next?.id ?? "");
+    });
+  };
+  const openProfile = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    event.stopPropagation();
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!dirty && !quickSending.current) return;
+    event.preventDefault();
+    const href = event.currentTarget.getAttribute("href");
+    if (href) requestSwitch(undefined, () => router.push(href));
+  };
+
   useEffect(() => {
-    setLogForm(prev => ({ ...prev, observation: null, strengths: "", improvements: "", prevIssueImproved: "", assistType: "", scenarioSimulated: false, score: "" }));
+    setDraft(prev => prev?.owner === owner ? prev : null);
+    setPendingSwitch(null);
     setToast("");
     setErr("");
-  }, [activeTeacher?.id]);
+  }, [owner]);
 
   const nowMs = Date.now();
   const probationTeachers = projectTeachers.filter((t) => t.stage === "项目试用期");
@@ -215,11 +259,11 @@ export default function MentorWorkbenchPage() {
     const diffDays = (nowMs - new Date(latest.logDate).getTime()) / (1000 * 86400);
     return diffDays > threshold;
   }).length;
-  const pendingEvalCount = probationTeachers.filter(
-    (t) =>
-      !t.probationReview ||
-      ["草稿", "已退回重评", "延期观察中"].includes(t.probationReview.status)
-  ).length;
+  const today = businessDate();
+  const needsProbationEval = (t: MentorTeacher) =>
+    t.stage === "项目试用期" && isMentorProbationDue(t.probationReview, today);
+  const pendingEvalCount = can("submit_probation") ? probationTeachers.filter(needsProbationEval).length : 0;
+  const activeWindow = probationSubmissionWindow(activeTeacher?.probationReview, today);
   // 待办动作 = 未交接 + 待验证目标 + 导师负责的上岗复查任务（按名下在途新师实时汇总）
   const todoActionCount = projectTeachers.reduce(
     (sum, t) => sum + mentorTodoCount(t),
@@ -331,31 +375,45 @@ export default function MentorWorkbenchPage() {
       setErr("请至少填写一项观察、亮点或待改进项。");
       return;
     }
+    if (quickSending.current) return;
+    quickSending.current = true;
+    setSavingQuick(true);
     setErr("");
-    const res = await fetch("/api/mentorship", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        teacherId: targetId,
-        ...logForm,
-      }),
-    });
-    if (res.ok) {
-      setToast(`已保存 ${activeTeacher?.name} 的「${logForm.logType}」`);
-      setLogForm({
-        ...logForm,
-        score: "",
-        scenarioSimulated: false,
-        observation: null,
-        strengths: "",
-        improvements: "",
-        prevIssueImproved: "",
-        assistType: "",
+    const payload = JSON.stringify({ teacherId: targetId, ...logForm });
+    try {
+      let attempt = pendingQuickAttempts.current.get(payload);
+      if (!attempt) {
+        if (!globalThis.crypto?.subtle) {
+          setErr("这次还没有发送。请通过安全连接打开平台，再保存这份草稿。");
+          return;
+        }
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+        const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+        attempt = crypto.randomUUID() + "." + hex;
+        pendingQuickAttempts.current.set(payload, attempt);
+      }
+      const res = await fetch("/api/mentorship", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Mentorship-Attempt": attempt },
+        body: payload,
+        signal: AbortSignal.timeout(15000),
       });
-      load();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setErr((data as { error?: string }).error || "保存带教记录失败");
+      if (res.ok) {
+        pendingQuickAttempts.current.delete(payload);
+        setToast(`已保存 ${activeTeacher?.name} 的「${logForm.logType}」`);
+        setDraft(prev => prev?.owner === targetId && prev.form === logForm ? null : prev);
+        load();
+      } else if (res.status >= 500) {
+        setErr("还没有收到保存确认，草稿仍在。请保持原内容再点一次保存，不会重复记入。");
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setErr((data as { error?: string }).error || "没有保存这条记录。草稿仍在，请核对后重试。");
+      }
+    } catch {
+      setErr("还没有收到保存确认，草稿仍在。请保持原内容再点一次保存，不会重复记入。");
+    } finally {
+      quickSending.current = false;
+      setSavingQuick(false);
     }
   };
 
@@ -385,7 +443,7 @@ export default function MentorWorkbenchPage() {
             <button
               type="button"
               aria-pressed={!project}
-              onClick={() => setProjectFilter("")}
+              onClick={() => filterTeachers("", stageGroup)}
               className="btn-secondary rounded-full px-3 py-1 text-xs font-semibold aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
             >
               全部
@@ -395,7 +453,7 @@ export default function MentorWorkbenchPage() {
                 key={p}
                 type="button"
                 aria-pressed={project === p}
-                onClick={() => setProjectFilter(project === p ? "" : p)}
+                onClick={() => filterTeachers(project === p ? "" : p, stageGroup)}
                 className="cursor-pointer rounded-full hover:shadow-sm aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
               >
                 <ProjectBadge project={p} size="sm" />
@@ -407,7 +465,7 @@ export default function MentorWorkbenchPage() {
           ariaLabel="按阶段筛选带教新师"
           size="sm"
           value={stageGroup}
-          onChange={setStageGroup}
+          onChange={value => filterTeachers(project, value)}
           options={[
             { value: "全部", label: "全部", badge: projectTeachers.length },
             {
@@ -488,7 +546,7 @@ export default function MentorWorkbenchPage() {
                 <button
                   key={`m-${t.id}`}
                   type="button"
-                  onClick={() => setActiveId(t.id)}
+                  onClick={() => requestSwitch(t.id, () => setActiveId(t.id))}
                   aria-pressed={selected}
                   className={`w-44 cursor-pointer rounded-xl border p-3 text-left transition-colors ${
                     selected
@@ -534,7 +592,14 @@ export default function MentorWorkbenchPage() {
               return (
                 <div
                   key={t.id}
-                  onClick={() => setActiveId(t.id)}
+                  tabIndex={0}
+                  onKeyDown={e => {
+                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      requestSwitch(t.id, () => setActiveId(t.id));
+                    }
+                  }}
+                  onClick={() => requestSwitch(t.id, () => setActiveId(t.id))}
                   className={`card-surface card-interactive p-4 cursor-pointer transition-all ${
                     selected ? "border-(--brand-color) ring-2 ring-(--brand-color)" : ""
                   }`}
@@ -552,15 +617,10 @@ export default function MentorWorkbenchPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {can("submit_probation") &&
-                        t.stage === "项目试用期" &&
-                        (!t.probationReview ||
-                          ["草稿", "已退回重评", "延期观察中"].includes(
-                            t.probationReview.status
-                          )) && (
+                      {can("submit_probation") && needsProbationEval(t) && (
                         <Link
                           href={`/teachers/${t.id}?tab=probation`}
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={openProfile}
                           className="surface-warm-soft hover:border-(--warm-color) text-[11px] px-2 py-1 rounded-md border font-semibold whitespace-nowrap"
                         >
                           {t.probationReview?.status === "已退回重评" ? "退回待改" : "去填转正评估"}
@@ -568,7 +628,7 @@ export default function MentorWorkbenchPage() {
                       )}
                       <Link
                         href={`/teachers/${t.id}?tab=mentor`}
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={openProfile}
                         className="surface-subtle hover:bg-(--brand-color) hover:text-white text-[11px] px-2.5 py-1 rounded-md border font-semibold whitespace-nowrap transition-colors"
                       >
                         详情
@@ -577,6 +637,7 @@ export default function MentorWorkbenchPage() {
                   </div>
 
                   <div className="mt-2"><MenteeBadges teacher={t} /></div>
+                  {m && <p className="mt-2 text-xs text-secondary">{m.period} 月报{m.period===today.slice(0,7) && " · 截至 "+today+"，当月待结算"}</p>}
                   <div className="grid grid-cols-3 gap-1.5 mt-3 text-center text-[11px]">
                     <div className="surface-subtle rounded-lg border p-2">
                       <div className="text-muted">学员量</div>
@@ -587,13 +648,13 @@ export default function MentorWorkbenchPage() {
                     <div className="surface-brand-soft rounded-lg border p-2">
                       <div>体验转化</div>
                       <div className="font-bold">
-                        {m?.trialConversionRate!=null ? `${m.trialConversionRate}%` : "-"}
+                        {m ? displayRate(m,measures[0]) : "暂无月报"}
                       </div>
                     </div>
                     <div className="surface-growth-soft rounded-lg border p-2">
                       <div>续班率</div>
                       <div className="font-bold">
-                        {m?.renewalRate!=null ? `${m.renewalRate}%` : "-"}
+                        {m ? displayRate(m,measures[1]) : "暂无月报"}
                       </div>
                     </div>
                   </div>
@@ -627,6 +688,16 @@ export default function MentorWorkbenchPage() {
                 {activeTeacher.name}
                 <MenteeBadges teacher={activeTeacher} />
               </h2>
+              {can("submit_probation") && activeTeacher.stage === "项目试用期" && (
+                activeWindow.state !== "open" ? (
+                  <p className="surface-warm-soft rounded-xl border p-3 text-xs leading-relaxed">{activeWindow.message}</p>
+                ) : needsProbationEval(activeTeacher) && (
+                  <Link href={`/teachers/${activeTeacher.id}?tab=probation`} onClick={openProfile}
+                    className="btn-secondary inline-flex rounded-xl px-3 py-2 text-xs font-semibold md:hidden">
+                    {activeTeacher.probationReview?.status === "已退回重评" ? "退回待改" : "去填转正评估"}
+                  </Link>
+                )
+              )}
               {/* 2 Tab 切换：切换徒弟时保留当前 Tab */}
               <SegmentedTabs
                 ariaLabel="带教工作模式切换"
@@ -677,7 +748,12 @@ export default function MentorWorkbenchPage() {
                   name={activeTeacher.name} className="lg:col-span-5" onChanged={load}
                   refreshKey={activeTeacher.mentorshipLogs.length + ":" + editVersion}/>
               )}
-              {mentorTab === "quick" && (
+              {mentorTab === "quick" && activeTeacher.formalRecordReason && (
+                <div className="lg:col-span-2 surface-warm-soft rounded-xl border p-4 text-sm">
+                  {activeTeacher.formalRecordReason}
+                </div>
+              )}
+              {mentorTab === "quick" && !activeTeacher.formalRecordReason && (
               <form onSubmit={handleSubmit} className="lg:col-span-2 card-surface p-5 space-y-4">
                 <h2 className="font-extrabold flex items-center gap-2">
                   <PlusCircle className="size-4 text-(--brand-color)" />
@@ -690,11 +766,12 @@ export default function MentorWorkbenchPage() {
                   </div>
                 )}
                 {err && (
-                  <div className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold flex items-center gap-2">
+                  <div role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold flex items-center gap-2">
                     <AlertTriangle className="size-4 shrink-0" /> {err}
                   </div>
                 )}
 
+                <fieldset disabled={savingQuick} className="min-w-0 space-y-3.5">
                 <div className="surface-brand-soft space-y-3.5 rounded-xl border p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold">写给新师的反馈与鼓励</h3>
@@ -886,9 +963,10 @@ export default function MentorWorkbenchPage() {
                     type="submit"
                     className="btn-primary-glow w-full py-3 md:py-2.5 rounded-xl text-sm font-semibold cursor-pointer shadow-lg md:shadow-none"
                   >
-                    保存记录
+                    {savingQuick ? "正在保存…" : "保存记录"}
                   </button>
                 </div>
+                </fieldset>
               </form>
               )}
 
@@ -1008,7 +1086,7 @@ export default function MentorWorkbenchPage() {
                           </div>
                         </div>
                       )}
-                      {l.logType === "新师自打卡" && (
+                      {l.logType === "新师自打卡" && !!l.improvements?.trim() && !activeTeacher.formalRecordReason && (
                         <div className="flex items-center gap-2 pt-1">
                           <input
                             value={replyDraftMap[l.id] || ""}
@@ -1148,6 +1226,30 @@ export default function MentorWorkbenchPage() {
               </button>
             </div>
           </form>
+        )}
+      </ModalPortal>
+
+      <ModalPortal open={Boolean(pendingSwitch)} onClose={() => setPendingSwitch(null)} maxWidth="max-w-md">
+        {pendingSwitch && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-bold">给{pendingSwitch.from}的快录还没保存</h2>
+            <p className="text-sm text-secondary">现在切换会丢弃这份草稿。你可以先留下来写完并保存。</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" autoFocus className="btn-secondary rounded-xl px-4 py-2 text-sm"
+                onClick={() => { setPendingSwitch(null); setMentorTab("quick"); }}>
+                继续填写
+              </button>
+              <button type="button" className="surface-danger-soft rounded-xl border px-4 py-2 text-sm"
+                onClick={() => {
+                  if (quickSending.current) return;
+                  setDraft(null);
+                  setPendingSwitch(null);
+                  pendingSwitch.proceed();
+                }}>
+                放弃草稿并切换
+              </button>
+            </div>
+          </div>
         )}
       </ModalPortal>
 

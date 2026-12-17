@@ -103,7 +103,7 @@ model TeacherProfile {
   phone               String   @default("")
   email               String   @default("")
   hometown                  String
-  isLocal                   Boolean  @default(true)
+  isLocal                   Boolean?
   residenceArea             String   @default("")
   targetCampus              String   @default("")
   university                String
@@ -117,7 +117,7 @@ model TeacherProfile {
   certStatus          String // 已持证 | 笔试已通过 | 无教资
   channel             String // BOSS直聘 | 智联 | 校招 | 内推 | 公众号
   expectedSalary      String   @default("8K-10K")
-  hasCivilServicePlan Boolean  @default(false)
+  hasCivilServicePlan Boolean?
   priorBackground     String   @default("")
   commStyleSummary    String   @default("")
 
@@ -194,31 +194,31 @@ model AssessmentRecord {
 
   firstInterviewer      String
   firstInterviewDate    String
-  firstSubjectPass      Boolean        @default(true)
-  firstLearningPass     Boolean        @default(true)
-  firstPersonalityPass  Boolean        @default(true)
-  firstExpressionPass   Boolean        @default(true)
-  firstCulturePass      Boolean        @default(true)
-  firstServicePass      Boolean        @default(true)
+  firstSubjectPass      Boolean?
+  firstLearningPass     Boolean?
+  firstPersonalityPass  Boolean?
+  firstExpressionPass   Boolean?
+  firstCulturePass      Boolean?
+  firstServicePass      Boolean?
   firstInterviewNotes   String         @default("")
   interviewPdfName      String         @default("")
   interviewPdfKey       String         @default("")
 
   secondInterviewer     String
   secondInterviewDate   String
-  secondContent         String         @default("合格")
-  secondForm            String         @default("合格")
-  secondState           String         @default("合格")
+  secondContent         String         @default("")
+  secondForm            String         @default("")
+  secondState           String         @default("")
 
   gpiPdfName            String         @default("")
   gpiPdfKey             String         @default("")
   gpiRecommendation     String
   gpiRiskLevel          String
-  gpiBaseScore          Float
-  gpiStressScore        Float
-  gpiWillpowerScore     Float
-  gpiEmpathyScore       Float
-  gpiLearningScore      Float
+  gpiBaseScore          Float?
+  gpiStressScore        Float?
+  gpiWillpowerScore     Float?
+  gpiEmpathyScore       Float?
+  gpiLearningScore      Float?
   gpiRiskDetailsJson    String
   gpiCompetencyJson     String
   gpiValuesJson         String
@@ -339,7 +339,9 @@ model FinalExamRecord {
   round               Int            @default(1)
   drawGroup           String         @default("素养综合组")
   drawOrder           Int            @default(1)
-  judgeName           String
+  judgeName           String         // 提交时姓名快照，不能用于判定本人
+  judgeId             String?        // 旧记录及表格导入不按姓名认领
+  cohortId            String?        // 新记录固定批次，旧记录保留原来的报名时间校验
   examRole            String         @default("主班")
   teachingContent     String
   teachingForm        String
@@ -352,6 +354,8 @@ model FinalExamRecord {
   strengths           String         @default("")
   improvements        String         @default("")
   createdAt           DateTime       @default(now())
+
+  @@unique([teacherId, cohortId, round, judgeId])
 }
 
 model MentorshipLog {
@@ -648,6 +652,7 @@ model ContestScore {
   teacher      TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
   lessonTopic  String         @default("暑假课前3讲")
   judgeName    String
+  judgeId      String?        // 旧记录不自动认领
   demoScore    Float // 8分钟展课 0-100
   serviceScore Float // 7分钟家长/服务磨服模拟 0-100
   totalScore   Float // demoScore * 0.6 + serviceScore * 0.4
@@ -656,7 +661,7 @@ model ContestScore {
   improvements String         @default("")
   createdAt    DateTime       @default(now())
 
-  @@unique([campId, teacherId, judgeName])
+  @@unique([campId, teacherId, judgeId])
 }
 
 model WebhookDeliveryLog {
@@ -803,4 +808,83 @@ model ResearchPlan {
   config    String
   createdAt DateTime @default(now())
   @@index([ownerId, createdAt])
+}
+
+// 按报名追加责任版本。报名被撤销、员工账号被删除时仍须保留原始事实，故快照标识不建级联外键。
+// 每份报名只认最高 revision；trainerUserId 为空表示解除。旧的姓名字段不参与任何关联。
+model PreServiceTrainerChange {
+  enrollmentId          String
+  revision              Int
+  teacherId             String
+  cohortId              String
+  round                 Int
+  project               String
+  classRole             String
+  previousTrainerUserId String?
+  previousTrainerName   String?
+  trainerUserId         String?
+  trainerName           String?
+  actorUserId           String
+  actorName             String
+  reason                String
+  createdAt             DateTime @default(now())
+
+  @@id([enrollmentId, revision])
+  @@index([trainerUserId, enrollmentId])
+}
+
+// 公司身份只关联已有员工。当前绑定独占账号和公司主体，停用时只释放独占列并追加一条历史。
+// 不保存凭据或明文主体，不因员工删除级联丢失经办记录。
+model StaffIdentityBinding {
+  userId       String
+  revision     Int
+  activeUserId String?  @unique
+  activeDigest String?  @unique
+  event        String
+  actorUserId  String
+  actorName    String
+  createdAt    DateTime @default(now())
+
+  @@id([userId, revision])
+}
+
+// 一人一份显式确认的岗位范围。没有记录时沿用原范围，不改已有员工表或复制账号。
+model RoleProjectPolicy {
+  userId           String @id
+  roleProjectsJson String
+}
+
+// 终试初判按期次、项目和轮次自愿启用。开关及改派都保留变更记录，不回填历史。
+model TrainerGatePolicy {
+  cohortId    String
+  project     String
+  round       Int
+  revision    Int
+  enabled     Boolean
+  actorUserId String
+  actorName   String
+  reason      String
+  createdAt   DateTime @default(now())
+
+  @@id([cohortId, project, round, revision])
+}
+
+// 与主带培训师、评委、最终录用人分开；报名删除或账号停用后仍能核对历史。
+model TrainerGateChange {
+  enrollmentId   String
+  revision       Int
+  teacherId      String
+  cohortId       String
+  project        String
+  round          Int
+  policyRevision Int
+  ownerId        String?
+  ownerName      String?
+  actorUserId    String
+  actorName      String
+  reason         String
+  createdAt      DateTime @default(now())
+
+  @@id([enrollmentId, revision])
+  @@index([ownerId, enrollmentId])
 }

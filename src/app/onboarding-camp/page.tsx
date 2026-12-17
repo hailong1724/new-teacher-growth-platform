@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CohortBadge, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import Link from "next/link";
 import {
@@ -48,6 +48,9 @@ import {
   OnboardingRedemptionItem,
 } from "@/lib/domain";
 
+import { attendanceDate } from "@/lib/camp-attendance";
+import { businessDate } from "@/lib/retention";
+
 interface Camp {
   id: string;
   name: string;
@@ -70,6 +73,7 @@ interface Enrollment {
   teacherName: string;
   teacherProject: string;
   teacherStage: string;
+  participation: string;
   mentorName: string;
   attendance: Record<string, string>;
   totalEarned: number;
@@ -129,6 +133,8 @@ interface ContestScoreRow {
   teacherName: string;
   lessonTopic: string;
   judgeName: string;
+  isMine: boolean;
+  judgeUnverified: boolean;
   demoScore: number;
   serviceScore: number;
   totalScore: number;
@@ -137,7 +143,10 @@ interface ContestScoreRow {
   improvements: string;
 }
 
+type CampReceipt = { enrolled?: number; unchanged?: number; skipped?: number; recipient?: string };
+
 interface CampData {
+  ownOnly: boolean;
   camps: Camp[];
   activeCamp: Camp | null;
   enrollments: Enrollment[];
@@ -173,6 +182,14 @@ interface CampData {
   contestScores: ContestScoreRow[];
   redemptionCatalog: OnboardingRedemptionItem[];
   redemptionWindows: string[];
+}
+
+function contestDraft(teacherId = "", mine?: ContestScoreRow) {
+  return {
+    teacherId, lessonTopic: mine?.lessonTopic ?? "结营试讲展示",
+    demoScore: mine?.demoScore ?? ("" as const), serviceScore: mine?.serviceScore ?? ("" as const),
+    awardTag: mine?.awardTag ?? "", strengths: mine?.strengths ?? "", improvements: mine?.improvements ?? "",
+  };
 }
 
 const TABS = [
@@ -235,17 +252,22 @@ export default function OnboardingCampPage() {
   const [configuredProjects, setConfiguredProjects] = useState<string[]>([]);
   const [campId, setCampId] = useState("");
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("schedule");
-  const [loaded, setLoaded] = useState(false);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "denied" | "failed">("loading");
+  const campRequest = useRef({ version: 0, target: "" });
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [confirmModal, setConfirmModal] = useState<{
     title: string;
     description: string;
     confirmLabel: string;
-    onConfirm: () => Promise<boolean>;
+    reason?:string;
+    onConfirm: (reason?:string) => Promise<boolean>;
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const [correction, setCorrection] = useState<{
+    campId:string; teacherId:string; dayKey:string; name:string; day:string; previousStatus:string; status:string; reason:string;
+  } | null>(null);
   const canManage = can("manage_onboarding_camp");
   const isTrainee = hasRole("new_teacher");
   const myTeacherId = user?.teacherProfileId || "";
@@ -261,8 +283,8 @@ export default function OnboardingCampPage() {
   const [campEditMode, setCampEditMode] = useState<"create" | "edit">("create");
   const [campForm, setCampForm] = useState({
     name: "",
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: new Date().toISOString().slice(0, 10),
+    startDate: businessDate(),
+    endDate: new Date(Date.parse(businessDate()) + 3 * 86400000).toISOString().slice(0,10),
     status: "进行中",
     opsOwnerName: "",
   });
@@ -300,39 +322,41 @@ export default function OnboardingCampPage() {
     note: "",
   });
 
-  const [contestForm, setContestForm] = useState({
-    teacherId: "",
-    lessonTopic: "结营试讲展示",
-    demoScore: 85,
-    serviceScore: 85,
-    awardTag: "",
-    strengths: "",
-    improvements: "",
-  });
+  const [contestForm, setContestForm] = useState(() => contestDraft());
+  useEffect(() => { setContestForm(contestDraft()); }, [campId, user?.id]);
 
   const load = useCallback(
     async (targetCampId?: string) => {
       const qs = targetCampId ? `?campId=${encodeURIComponent(targetCampId)}` : "";
-      const [res, cfgRes] = await Promise.all([
-        fetch(`/api/onboarding-camp${qs}`),
-        fetch("/api/config").catch(() => null),
-      ]);
-      if (cfgRes?.ok) {
-        const cfg = (await cfgRes.json().catch(() => ({}))) as { projects?: string[] };
-        if (Array.isArray(cfg.projects) && cfg.projects.length > 0) {
+      const request = { version: campRequest.current.version + 1, target: targetCampId || "" };
+      campRequest.current = request;
+      setLoadState("loading");
+      try {
+        const [res, cfgRes] = await Promise.all([
+          fetch(`/api/onboarding-camp${qs}`),
+          fetch("/api/config").catch(() => null),
+        ]);
+        if (request !== campRequest.current) return;
+        if (res.status === 401 || res.status === 403) {
+          setLoadState("denied");
+          return;
+        }
+        if (!res.ok) throw new Error("camp");
+        const [d, cfg] = await Promise.all([
+          res.json() as Promise<CampData>,
+          cfgRes?.ok ? cfgRes.json().catch(() => null) as Promise<{ projects?: string[] } | null> : null,
+        ]);
+        if (request !== campRequest.current) return;
+        if (!d || !Array.isArray(d.camps)) throw new Error("camp");
+        if (Array.isArray(cfg?.projects) && cfg.projects.length > 0) {
           setConfiguredProjects(cfg.projects);
         }
+        setData(d);
+        setCampId(d.activeCamp?.id || "");
+        setLoadState("ready");
+      } catch {
+        if (request === campRequest.current) setLoadState("failed");
       }
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        setErr((d as { error?: string }).error || "加载岗前训练营数据失败");
-        setLoaded(true);
-        return;
-      }
-      const d = (await res.json()) as CampData;
-      setData(d);
-      setCampId(d.activeCamp?.id || "");
-      setLoaded(true);
     },
     []
   );
@@ -341,7 +365,7 @@ export default function OnboardingCampPage() {
     load();
   }, [load]);
 
-  const post = async (payload: Record<string, unknown>, okMsg: string): Promise<boolean> => {
+  const post = async (payload: Record<string, unknown>, okMsg: string | ((d: CampReceipt) => string)): Promise<boolean> => {
     setBusy(true);
     setMsg("");
     setErr("");
@@ -356,9 +380,12 @@ export default function OnboardingCampPage() {
         setErr(d.error || "操作失败");
         return false;
       }
-      setMsg(okMsg);
+      setMsg(typeof okMsg === "string" ? okMsg : okMsg(d));
       await load(campId);
       return true;
+    } catch {
+      setErr("未收到操作结果，请先刷新核对，避免重复提交。");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -387,14 +414,14 @@ export default function OnboardingCampPage() {
     }
   };
 
-  const del = async (type: string, id: string, okMsg: string) => {
+  const del = async (type: string, id: string, okMsg: string, reason?:string) => {
     setBusy(true);
     setMsg("");
     setErr("");
     try {
       const res = await fetch(
         `/api/onboarding-camp?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,
-        { method: "DELETE" }
+        { method:"DELETE", ...(reason ? {headers:{"Content-Type":"application/json"},body:JSON.stringify({reason})} : {}) }
       );
       const d = await res.json();
       if (!res.ok) {
@@ -415,7 +442,8 @@ export default function OnboardingCampPage() {
       title: `确认删除${label}？`,
       description: `将删除${label}「${target}」。删除后不可恢复。`,
       confirmLabel: "确认删除",
-      onConfirm: () => del(type, id, label),
+      reason: type !== "camp" && data?.activeCamp?.status === "已结营" ? "" : undefined,
+      onConfirm: reason => del(type, id, label, reason),
     });
   };
 
@@ -428,7 +456,8 @@ export default function OnboardingCampPage() {
   const submitConfirmation = async () => {
     if (!confirmModal || busy) return;
     try {
-      if (await confirmModal.onConfirm()) setConfirmModal(null);
+      if (confirmModal.reason != null && !confirmModal.reason.trim()) {setErr("请填写更正原因。");return;}
+      if (await confirmModal.onConfirm(confirmModal.reason)) setConfirmModal(null);
     } catch {
       setErr("无法确认操作结果，请刷新页面后查看。");
     }
@@ -446,22 +475,35 @@ export default function OnboardingCampPage() {
     allProjectValue: "全部",
   });
 
-  if (!loaded) {
-    return <div className="py-12 text-center text-sm text-secondary">加载岗前训练营工作台中...</div>;
+  if (loadState === "loading") {
+    return <div role="status" className="py-12 text-center text-sm text-secondary">正在加载岗前训练营工作台…</div>;
+  }
+  if (loadState !== "ready") {
+    return (
+      <PageWrapper>
+        <div className="rounded-xl p-4 surface-danger-soft">
+          <p role="alert">{loadState === "denied" ? "目前无法查看岗前训练营，请检查登录状态或访问权限。" : "没能加载岗前训练营。已保留你选择的营期。"}</p>
+          <button type="button" onClick={() => void load(campRequest.current.target)} className="btn-secondary mt-2 px-3 py-2">重新加载训练营</button>
+        </div>
+      </PageWrapper>
+    );
   }
 
   const camp = data?.activeCamp || null;
   const schedule = parseSchedule(camp);
+  const openCamp = camp?.status === "进行中";
+  const today = businessDate();
   const windows = parseWindows(camp, data?.redemptionWindows || []);
   const campBadge = camp && (
     <CohortBadge kind="onboarding" name={camp.name} status={camp.status} showPrefix size="md"
       className="max-w-full !whitespace-normal break-all" />
   );
+  const ownOnly = data?.ownOnly === true;
   const projectByTeacher = new Map(campers.map((e) => [e.teacherId, e.teacherProject]));
   const projectCounts = Object.fromEntries(availableProjects.map((p) => [p, 0]));
   for (const e of campers) projectCounts[e.teacherProject] = (projectCounts[e.teacherProject] ?? 0) + 1;
   const inProject = ({ teacherId }: { teacherId: string }) =>
-    project === "全部" || projectByTeacher.get(teacherId) === project;
+    ownOnly || project === "全部" || projectByTeacher.get(teacherId) === project;
   const enrollments = campers.filter(inProject);
   const observations = data?.observations.filter(inProject) ?? [];
   const personalLeaderboard = data?.personalLeaderboard.filter(inProject) ?? [];
@@ -469,7 +511,7 @@ export default function OnboardingCampPage() {
   const redemptions = data?.redemptions.filter(inProject) ?? [];
   const contestScores = data?.contestScores.filter(inProject) ?? [];
   const teams = new Map<string, { totalEarned: number; memberCount: number }>();
-  for (const e of enrollments) {
+  for (const e of ownOnly ? [] : enrollments) {
     const team = teams.get(e.teamName) ?? { totalEarned: 0, memberCount: 0 };
     team.totalEarned += e.totalEarned;
     team.memberCount++;
@@ -512,7 +554,10 @@ export default function OnboardingCampPage() {
         teacherIds: enrollIds,
         teamName: enrollTeam,
       },
-      `已入营 ${enrollIds.length} 位新师`
+      ({ enrolled, unchanged, skipped }) =>
+        [enrolled, unchanged, skipped].every(n => Number.isSafeInteger(n))
+          ? `新增入营 ${enrolled} 人，已在本期 ${unchanged} 人，未处理 ${skipped} 人。${skipped ? "请刷新核对名单和权限。" : ""}`
+          : "已收到入营回复，请核对本期名单。"
     );
     if (ok) {
       setShowEnroll(false);
@@ -522,8 +567,8 @@ export default function OnboardingCampPage() {
 
   const handleCheckin = async (teacherId: string, dayKey: string) => {
     await post(
-      { action: "mark_attendance", campId, teacherId, dayKey, status: "已签到" },
-      "签到成功，已自动记入 +5 出勤成长积分"
+      { action: "mark_attendance", campId, teacherId, dayKey, status: "已签到", previousStatus:"待签到" },
+      "签到已确认，同一天只计一次出勤积分。"
     );
   };
 
@@ -568,7 +613,9 @@ export default function OnboardingCampPage() {
         taskId: reflectionTask.id,
         reflection: reflectionText,
       },
-      "听课心得已提交，已通知带教导师确认"
+      ({ recipient }) => recipient === "mentor" ? "听课心得已提交，已发到带教导师的站内待办。"
+        : recipient === "mentor_supervisor" ? "听课心得已提交，已转到导师主管的站内待办。"
+        : "听课心得已提交，等待确认。"
     );
     if (ok) {
       setReflectionTask(null);
@@ -615,27 +662,27 @@ export default function OnboardingCampPage() {
     }
   };
 
+  const { demoScore, serviceScore } = contestForm;
+  const contestTotal = demoScore === "" || serviceScore === "" ||
+    demoScore < 0 || demoScore > 100 || serviceScore < 0 || serviceScore > 100
+    ? null : Number((demoScore * 0.6 + serviceScore * 0.4).toFixed(1));
+  const myScore = (id: string) => contestScores.find(s => s.teacherId === id && s.isMine);
   const handleContestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!enrollments.some((e) => e.teacherId === contestForm.teacherId)) {
       setErr("请在当前项目中选择营员");
       return;
     }
+    if (contestTotal === null) {
+      setErr("请分别填写展课和磨课服务分，分数须在 0–100 之间，可以填 0。");
+      return;
+    }
     const ok = await post(
       { action: "submit_contest_score", campId, ...contestForm },
-      "赛课评分已提交，如需调整，可再次提交更新评分。"
+      "已保存你的赛课评分。重新选择这位营员，可修改自己的评分。"
     );
-    if (ok) {
-      setContestForm({
-        teacherId: "",
-        lessonTopic: "结营试讲展示",
-        demoScore: 85,
-        serviceScore: 85,
-        awardTag: "",
-        strengths: "",
-        improvements: "",
-      });
-    }
+    if (ok) setContestForm(contestDraft());
   };
 
   const contestRanking = enrollments
@@ -646,8 +693,8 @@ export default function OnboardingCampPage() {
     setCampEditMode("create");
     setCampForm({
       name: "",
-      startDate: new Date().toISOString().slice(0, 10),
-      endDate: new Date().toISOString().slice(0, 10),
+      startDate: businessDate(),
+      endDate: new Date(Date.parse(businessDate()) + 3 * 86400000).toISOString().slice(0,10),
       status: "进行中",
       opsOwnerName: user?.name || "",
     });
@@ -664,7 +711,8 @@ export default function OnboardingCampPage() {
               <Flame className="w-6 h-6" aria-hidden="true" /> 岗前成长训练营
             </h1>
             <p className="text-sm text-white/85 mt-1">
-              选择岗前营期，切换下方标签查看签到、积分兑换和结营赛课成绩。
+              {camp && !openCamp ? "本期已结营。可以查看记录，不再安排新活动、提交听课、加分或兑换。" :
+                "选择岗前营期，查看课表、签到、兑换和赛课成绩。入营和参训不会代办入职。"}
             </p>
           </div>
           {camp && (
@@ -688,9 +736,11 @@ export default function OnboardingCampPage() {
 
         <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[
-            { icon: Users, label: "在营营员", value: `${enrollments.length} 人` },
+            ownOnly ? { icon: Users, label: "我的战队", value: myEnrollment?.teamName || "待安排" }
+              : { icon: Users, label: "可见营员", value: `${enrollments.length} 人` },
             { icon: Coins, label: "累计获得", value: `${totalEarnedAll} 分` },
-            { icon: Ticket, label: "PASS 卡持有", value: `${passCardHolders} 人` },
+            ownOnly ? { icon: Ticket, label: "我的 PASS 卡", value: myEnrollment?.hasPassCard ? "已持有" : "暂无" }
+              : { icon: Ticket, label: "PASS 卡持有", value: `${passCardHolders} 人` },
             { icon: CheckCircle2, label: "已确认听课", value: `${confirmedObservations} 次` },
           ].map((m) => (
             <div key={m.label} className="rounded-xl border border-white/20 bg-(--surface-card)/10 px-3.5 py-2.5">
@@ -781,7 +831,7 @@ export default function OnboardingCampPage() {
                       <div className="text-sm font-extrabold leading-tight">
                         {idx + 1}. {step.title}
                         <span className="ml-1.5 text-[10px] font-semibold text-white/70">
-                          {day?.dateLabel || `第 ${idx + 1} 天`}
+                          {`第 ${idx + 1} 天`}
                         </span>
                       </div>
                       <div className="text-[11px] leading-snug text-white/85 mt-0.5">
@@ -828,17 +878,21 @@ export default function OnboardingCampPage() {
         </BentoCard>
       ) : (
         <>
-          <ScopeFilterBar
-            projects={availableProjects} projectValue={project} projectCounts={projectCounts}
-            onProjectChange={setProject} onResetAll={resetScope} allowCohortGroup={false}
-          />
+          {ownOnly ? (
+            <p className="text-sm text-secondary">这里仅显示你自己的记录，积分和赛课成绩不作全营排名。</p>
+          ) : (
+            <ScopeFilterBar
+              projects={availableProjects} projectValue={project} projectCounts={projectCounts}
+              onProjectChange={setProject} onResetAll={resetScope} allowCohortGroup={false}
+            />
+          )}
           {/* Tabs */}
           <SegmentedTabs
             id="onboarding-camp-tabs"
             ariaLabel="岗前训练营模块"
             value={tab}
             onChange={setTab}
-            options={TABS.map((t) => ({
+            options={TABS.filter(t => !ownOnly || t.key !== "overview").map((t) => ({
               value: t.key,
               label: t.label,
               icon: <t.icon className="w-3.5 h-3.5" aria-hidden="true" />,
@@ -856,7 +910,7 @@ export default function OnboardingCampPage() {
                     <BentoCard key={d.dayKey} padding="sm" className="space-y-2.5">
                       <div className="flex items-center justify-between">
                         <StatusBadge
-                          label={d.dateLabel || `第 ${idx + 1} 天`}
+                          label={attendanceDate(camp,schedule,d.dayKey) || "日期待核对"}
                           tone="brand"
                           icon={<JourneyIcon className="w-3 h-3" aria-hidden="true" />}
                         />
@@ -879,10 +933,10 @@ export default function OnboardingCampPage() {
               <BentoCard className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <CalendarCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 每日签到板（点一下即 +5 分）
+                    <CalendarCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 每日出勤
                   </h2>
                   <span className="text-[11px] text-muted">
-                    共 {enrollments.length} 位学员 · 首次签到自动记入 +5 出勤积分（每人每天不重复发放）
+                    {!ownOnly && `共 ${enrollments.length} 位学员 · `}{openCamp ? "北京时间当天可自签，每天计 5 分。补签或更正请找营期统筹。" : "已结营。原出勤有误请找营期统筹核对。"}
                   </span>
                 </div>
                 {enrollments.length === 0 ? (
@@ -901,7 +955,7 @@ export default function OnboardingCampPage() {
                           <th className="py-2 pr-3 font-bold">战队</th>
                           {schedule.map((d, idx) => (
                             <th key={d.dayKey} className="py-2 pr-3 font-bold text-center">
-                              {d.dateLabel || `第 ${idx + 1} 天`}
+                              {attendanceDate(camp,schedule,d.dayKey) || "日期待核对"}
                             </th>
                           ))}
                           <th className="py-2 font-bold text-center">PASS 卡</th>
@@ -909,19 +963,22 @@ export default function OnboardingCampPage() {
                       </thead>
                       <tbody>
                         {enrollments.map((e) => {
-                          const canCheck = canManage || e.teacherId === myTeacherId;
+                          const self = isTrainee && e.teacherId === myTeacherId;
+                          const canCheck = openCamp && e.status === "在营" && (canManage || self);
                           return (
                             <tr key={e.id} className="border-b border-(--border-subtle)">
                               <td className="py-2.5 pr-3">
                                 <div className="font-bold">{e.teacherName}</div>
                                 <div className="text-[10px] text-muted">
-                                  <ProjectBadge project={e.teacherProject} size="xs" /> {displayStageLabel(e.teacherStage)}
+                                  <ProjectBadge project={e.teacherProject} size="xs" /> {e.participation || displayStageLabel(e.teacherStage)}
                                 </div>
                               </td>
                               <td className="py-2.5 pr-3 font-semibold text-secondary">{e.teamName}</td>
                               {schedule.map((d) => {
                                 const st = e.attendance[d.dayKey] || "待签到";
                                 const checked = st === "已签到";
+                                const date = attendanceDate(camp,schedule,d.dayKey);
+                                const correctable = canManage && !self && (st !== "待签到" || (openCamp && date && date <= today));
                                 return (
                                   <td key={d.dayKey} className="py-2.5 pr-3 text-center">
                                     {checked ? (
@@ -930,17 +987,26 @@ export default function OnboardingCampPage() {
                                         label="已签到"
                                         icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
                                       />
-                                    ) : canCheck ? (
+                                    ) : canCheck && st === "待签到" && date === today ? (
                                       <button
                                         type="button"
                                         disabled={busy}
                                         onClick={() => handleCheckin(e.teacherId, d.dayKey)}
                                         className="btn-secondary px-2.5 py-1 text-xs font-bold rounded-lg"
                                       >
-                                        {st === "待签到" ? "签到" : st}
+                                        签到
                                       </button>
                                     ) : (
-                                      <span className="text-muted">{st}</span>
+                                      <span className="text-muted">{st === "待签到" && !openCamp ? "未签到" : st}</span>
+                                    )}
+                                    {correctable && (
+                                      <button type="button" className="block mx-auto mt-1 text-brand text-xs underline"
+                                        disabled={busy} onClick={() => { setErr(""); setCorrection({
+                                          campId, teacherId:e.teacherId, dayKey:d.dayKey, name:e.teacherName,
+                                          day:date || d.title, previousStatus:st, status:checked ? "缺勤" : "已签到", reason:"",
+                                        }); }}>
+                                        {st === "待签到" ? date === today ? "登记" : "补记" : "更正"}
+                                      </button>
                                     )}
                                   </td>
                                 );
@@ -968,9 +1034,9 @@ export default function OnboardingCampPage() {
             <BentoCard className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-bold text-sm flex items-center gap-1.5">
-                  <BookOpenCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 周末入班听课任务（心得 → 导师确认 → +5 分）
+                  <BookOpenCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 周末入班听课任务（提交心得 → 等待确认）
                 </h2>
-                {(canManage || isMentorRole) && enrollments.length > 0 && (
+                {openCamp && (canManage || isMentorRole) && enrollments.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowObsForm(true)}
@@ -1003,7 +1069,7 @@ export default function OnboardingCampPage() {
                             </span>
                           </div>
                           <StatusBadge
-                            label={o.status}
+                            label={o.status === "待导师确认" ? "等待确认" : o.status}
                             tone={
                               o.status === "已确认" ? "success" : o.status === "待导师确认" ? "warm" : "neutral"
                             }
@@ -1023,14 +1089,15 @@ export default function OnboardingCampPage() {
                         )}
                         {o.mentorComment && (
                           <div className="surface-brand-soft p-2 rounded-lg">
-                            导师确认（{o.confirmedBy} · {o.confirmedAt}）：{o.mentorComment}
+                            已确认（{o.confirmedBy} · {o.confirmedAt}）：{o.mentorComment}
                           </div>
                         )}
                         <div className="flex justify-end gap-2 pt-1">
-                          {o.status === "待完成" && (mine || canManage) && (
+                          {openCamp && o.status === "待完成" && (mine || canManage) && (
                             <button
                               type="button"
                               onClick={() => {
+                                setErr("");
                                 setReflectionTask(o);
                                 setReflectionText(o.reflection || "");
                               }}
@@ -1039,7 +1106,7 @@ export default function OnboardingCampPage() {
                               提交听课心得
                             </button>
                           )}
-                          {o.status === "待导师确认" && canConfirm && (
+                          {openCamp && o.status === "待导师确认" && canConfirm && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1048,7 +1115,7 @@ export default function OnboardingCampPage() {
                               }}
                               className="btn-primary-glow px-3 py-1.5 rounded-lg font-bold cursor-pointer"
                             >
-                              导师确认
+                              确认听课
                             </button>
                           )}
                         </div>
@@ -1075,7 +1142,7 @@ export default function OnboardingCampPage() {
           )}
 
           {/* 总览统计 */}
-          {tab === "overview" && (
+          {tab === "overview" && !ownOnly && (
             <div className="space-y-5">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {teamLeaderboard.length === 0 ? (
@@ -1120,9 +1187,9 @@ export default function OnboardingCampPage() {
               <BentoCard className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <Trophy className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> 个人积分榜
+                    <Trophy className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> 个人积分榜（当前可见范围）
                   </h2>
-                  {(canManage || (isMentorRole && can("record_mentorship"))) &&
+                  {openCamp && (canManage || (isMentorRole && can("record_mentorship"))) &&
                     enrollments.length > 0 && (
                       <button
                         type="button"
@@ -1258,13 +1325,13 @@ export default function OnboardingCampPage() {
                           });
                         }}
                         disabled={
-                          enrollments.length === 0 ||
+                          !openCamp || enrollments.length === 0 ||
                           (!canManage && !myEnrollment) ||
                           (!canManage && redeemBlocked(item.key, myTeacherId))
                         }
                         className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40"
                       >
-                        {blocked ? "已持有" : canManage ? "帮 TA 兑换" : "兑换"}
+                        {!openCamp ? "已结营" : blocked ? "已持有" : canManage ? "帮 TA 兑换" : "兑换"}
                       </button>
                     </BentoCard>
                   );
@@ -1293,14 +1360,14 @@ export default function OnboardingCampPage() {
                           <span className="font-bold">{l.teacherName}</span>
                           <ProjectBadge project={projectByTeacher.get(l.teacherId)} size="xs" className="ml-1.5" />
                           <StatusBadge tone="brand" label={l.category} className="ml-2" />
-                          <span className="ml-2 font-extrabold text-(--growth-text)">+{l.points}</span>
+                          <span className="ml-2 font-extrabold text-(--growth-text)">{l.points > 0 ? "+" : ""}{l.points}</span>
                           {l.reason && <span className="ml-2 text-secondary">{l.reason}</span>}
                         </div>
                         <div className="flex items-center gap-2 text-[11px] text-muted shrink-0">
                           <span>
                             {l.logDate} · {l.operatorName}
                           </span>
-                          {canManage && (
+                          {canManage && l.category !== "出勤打卡" && (
                             <button
                               type="button"
                               disabled={busy}
@@ -1378,8 +1445,9 @@ export default function OnboardingCampPage() {
                                   title: "确认撤销兑换？",
                                   description: `将撤销${r.teacherName} 的「${r.itemName} × ${r.quantity}」兑换，并返还 ${r.totalCost} 积分。`,
                                   confirmLabel: "确认撤销",
-                                  onConfirm: () => patch(
-                                    { action: "revoke_redemption", redemptionId: r.id },
+                                  reason: openCamp ? undefined : "",
+                                  onConfirm: reason => patch(
+                                    { action: "revoke_redemption", redemptionId: r.id, reason },
                                     "兑换已撤销，积分已返还"
                                   ),
                                 });
@@ -1404,21 +1472,21 @@ export default function OnboardingCampPage() {
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <BentoCard className="space-y-3">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <Award className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> 结营赛课排行榜（评委均分）
+                    <Award className="w-4 h-4 text-(--warm-color)" aria-hidden="true" /> {ownOnly ? "我的赛课成绩（评委均分）" : "结营赛课成绩（当前可见范围）"}
                   </h2>
                   {contestRanking.length === 0 ? (
                     <EmptyState
                       compact
                       illustration="garden"
                       title="暂无赛课成绩"
-                      description="评委在第 4 天提交展课与磨课服务评分后，排行榜将在此生成。"
+                      description="评委提交展课与磨课服务评分后，成绩会显示在这里。"
                     />
                   ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
                           <tr className="text-left text-secondary border-b border-(--border-subtle)">
-                            <th className="py-2 pr-3 font-bold">名次</th>
+                            {!ownOnly && <th className="py-2 pr-3 font-bold">名次</th>}
                             <th className="py-2 pr-3 font-bold">营员</th>
                             <th className="py-2 pr-3 font-bold text-right">均分</th>
                             <th className="py-2 font-bold">奖项</th>
@@ -1427,9 +1495,7 @@ export default function OnboardingCampPage() {
                         <tbody>
                           {contestRanking.map((e, idx) => (
                             <tr key={e.id} className="border-b border-(--border-subtle)">
-                              <td className="py-2.5 pr-3 font-extrabold">
-                                {idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : idx + 1}
-                              </td>
+                              {!ownOnly && <td className="py-2.5 pr-3 font-extrabold">{idx + 1}</td>}
                               <td className="py-2.5 pr-3">
                                 <span className="font-bold">{e.teacherName}</span>
                                 <ProjectBadge project={e.teacherProject} size="xs" className="ml-1.5" />
@@ -1470,7 +1536,7 @@ export default function OnboardingCampPage() {
                             </span>
                             <div className="flex items-center gap-2">
                               <span className="font-extrabold text-brand tabular-nums">{s.totalScore}</span>
-                              {(s.judgeName === user?.name || canManage) && (
+                              {((s.isMine && canJudgeContest) || canManage) && (
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -1484,7 +1550,7 @@ export default function OnboardingCampPage() {
                             </div>
                           </div>
                           <div className="text-secondary">
-                            评委 {s.judgeName} · 8分钟展课 {s.demoScore} × 60% + 7分钟磨课服务{" "}
+                            评委 {s.judgeName}{s.isMine ? "（本人）" : canJudgeContest && s.judgeUnverified ? "（账号待核对）" : ""} · 8分钟展课 {s.demoScore} × 60% + 7分钟磨课服务{" "}
                             {s.serviceScore} × 40%
                             {s.awardTag && (
                               <StatusBadge tone="warm" label={s.awardTag} className="ml-2" />
@@ -1500,7 +1566,10 @@ export default function OnboardingCampPage() {
                   )}
                 </BentoCard>
 
-                {canJudgeContest && enrollments.length > 0 && (
+                {canJudgeContest && camp.status === "已结营" && (
+                  <p className="text-xs text-secondary">本期已结营，不能再提交评分。如需更正，请联系营期统筹核对。</p>
+                )}
+                {canJudgeContest && camp.status === "进行中" && enrollments.length > 0 && (
                   <form onSubmit={handleContestSubmit} className="card-surface p-4 sm:p-5 space-y-3 text-xs">
                     <h2 className="font-bold text-sm">
                       评委打分（{user?.name}）· 新师可见 · 总分 = 展课 × 60% + 磨课服务 × 40%
@@ -1510,7 +1579,7 @@ export default function OnboardingCampPage() {
                         label="营员"
                         required
                         value={enrollments.some((e) => e.teacherId === contestForm.teacherId) ? contestForm.teacherId : ""}
-                        onChange={(e) => setContestForm({ ...contestForm, teacherId: e.target.value })}
+                        onChange={(e) => setContestForm(contestDraft(e.target.value, myScore(e.target.value)))}
                       >
                         <option value="">请选择营员</option>
                         {enrollments.map((e) => (
@@ -1528,14 +1597,13 @@ export default function OnboardingCampPage() {
                         />
                       </div>
                       <div>
-                        <label className="text-secondary mb-1 block text-sm font-medium">
-                          8 分钟展课分 (0-100)
-                        </label>
                         <ScoreStepper
+                          label="8 分钟展课分 (0-100)"
+                          allowEmpty
+                          preserveInput
+                          placeholder="请填写"
                           value={contestForm.demoScore}
-                          onChange={(v) =>
-                            setContestForm({ ...contestForm, demoScore: v === "" ? 0 : v })
-                          }
+                          onChange={(v) => setContestForm({ ...contestForm, demoScore: v })}
                           min={0}
                           max={100}
                           step={0.5}
@@ -1543,14 +1611,13 @@ export default function OnboardingCampPage() {
                         />
                       </div>
                       <div>
-                        <label className="text-secondary mb-1 block text-sm font-medium">
-                          7 分钟磨课服务分 (0-100)
-                        </label>
                         <ScoreStepper
+                          label="7 分钟磨课服务分 (0-100)"
+                          allowEmpty
+                          preserveInput
+                          placeholder="请填写"
                           value={contestForm.serviceScore}
-                          onChange={(v) =>
-                            setContestForm({ ...contestForm, serviceScore: v === "" ? 0 : v })
-                          }
+                          onChange={(v) => setContestForm({ ...contestForm, serviceScore: v })}
                           min={0}
                           max={100}
                           step={0.5}
@@ -1559,8 +1626,7 @@ export default function OnboardingCampPage() {
                       </div>
                     </div>
                     <div className="surface-brand-soft p-2.5 rounded-lg font-bold">
-                      预计总分：
-                      {Number((contestForm.demoScore * 0.6 + contestForm.serviceScore * 0.4).toFixed(1))}
+                      {contestTotal === null ? "请分别填写两项成绩，范围 0–100，0 分也要填写。" : "预计总分：" + contestTotal}
                     </div>
                     <SelectField
                       label="奖项评定（选填）"
@@ -1591,10 +1657,10 @@ export default function OnboardingCampPage() {
                     <div className="flex justify-end">
                       <button
                         type="submit"
-                        disabled={busy}
+                        disabled={busy || contestTotal === null || !contestForm.teacherId}
                         className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
                       >
-                        {busy ? "提交中..." : "提交赛课评分"}
+                        {busy ? "提交中..." : myScore(contestForm.teacherId) ? "更新本人评分" : "提交赛课评分"}
                       </button>
                     </div>
                   </form>
@@ -1610,6 +1676,10 @@ export default function OnboardingCampPage() {
           <div role="alertdialog" aria-modal="true" aria-labelledby="camp-confirm-title" className="space-y-4">
             <h2 id="camp-confirm-title" className="text-lg font-extrabold">{confirmModal.title}</h2>
             <p className="text-sm text-secondary">{confirmModal.description}</p>
+            {confirmModal.reason != null && <label className="block text-sm">结营后更正原因（请勿填写个人隐私）
+              <textarea className="input-refined w-full" value={confirmModal.reason} maxLength={300}
+                disabled={busy} onChange={e => setConfirmModal({...confirmModal,reason:e.target.value})}/>
+            </label>}
             {err && <p role="alert" className="text-sm text-(--danger-text)">{err}</p>}
             <div className="flex justify-end gap-2 text-sm">
               <button type="button" autoFocus disabled={busy} className="btn-secondary rounded-xl px-4 py-2" onClick={closeConfirmation}>
@@ -1621,6 +1691,33 @@ export default function OnboardingCampPage() {
             </div>
           </div>
         )}
+      </ModalPortal>
+
+      <ModalPortal open={!!correction} onClose={() => !busy && setCorrection(null)} maxWidth="max-w-md">
+        {correction && <form className="space-y-4" onSubmit={async event => {
+          event.preventDefault();
+          if (busy || correction.campId !== campId || !correction.reason.trim()) return;
+          const {teacherId,dayKey,previousStatus,status,reason} = correction;
+          if (await post({action:"mark_attendance",campId,teacherId,dayKey,previousStatus,status,reason},
+            "出勤已更新，本次积分变化已核对。")) setCorrection(null);
+        }}>
+          <h2 className="font-bold">核对出勤 · {correction.name}</h2>
+          <p className="text-xs text-secondary">{correction.day} · 原记录：{correction.previousStatus}。只调整本次出勤分，原流水保留。</p>
+          <SelectField label="更正为" value={correction.status}
+            onChange={e => setCorrection({...correction,status:e.target.value})}>
+            {["已签到","请假","缺勤"].filter(v => v !== correction.previousStatus).map(v => <option key={v}>{v}</option>)}
+          </SelectField>
+          <label className="text-sm block">补记或更正原因
+            <textarea className="input-refined w-full" required maxLength={300} value={correction.reason}
+              onChange={e => setCorrection({...correction,reason:e.target.value})}/>
+          </label>
+          <p className="text-xs text-secondary">积分变化：{correction.status === "已签到" ? "+5" : correction.previousStatus === "已签到" ? "−5" : "0"}。积分明细新师可见，请勿填写隐私。</p>
+          {err && <p role="alert" className="surface-danger-soft p-2 rounded-xl">{err}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={busy} className="btn-secondary" onClick={() => setCorrection(null)}>取消</button>
+            <button type="submit" disabled={busy || !correction.reason.trim() || correction.campId !== campId} className="btn-primary-glow">确认更新</button>
+          </div>
+        </form>}
       </ModalPortal>
 
       {/* 新建 / 编辑岗前营期 */}
@@ -1713,6 +1810,7 @@ export default function OnboardingCampPage() {
       <ModalPortal open={showEnroll} onClose={() => setShowEnroll(false)} maxWidth="max-w-lg">
         <form onSubmit={handleEnroll} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">批量添加新师</h2>
+          {err && <p className="surface-danger-soft rounded-xl p-3" role="alert">{err}</p>}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <SelectField
               label="分配战队"
@@ -1810,7 +1908,7 @@ export default function OnboardingCampPage() {
               value={pointForm.category}
               onChange={(e) => setPointForm({ ...pointForm, category: e.target.value })}
             >
-              {ONBOARDING_POINT_CATEGORIES.map((c) => (
+              {ONBOARDING_POINT_CATEGORIES.filter(c => c !== "出勤打卡").map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -1953,6 +2051,8 @@ export default function OnboardingCampPage() {
       >
         <form onSubmit={handleSubmitReflection} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">提交听课心得</h2>
+          <p className="text-secondary">提交后由带教导师确认。暂时没有可接收的导师时，会转给导师主管。</p>
+          {err && <p className="surface-danger-soft rounded-xl p-3" role="alert">{err}</p>}
           {reflectionTask && (
             <p className="text-secondary">
               {reflectionTask.observeDate} · 听 {reflectionTask.observedTeacher}（
@@ -1980,7 +2080,7 @@ export default function OnboardingCampPage() {
               disabled={busy}
               className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50"
             >
-              {busy ? "提交中..." : "提交给导师确认"}
+              {busy ? "提交中..." : "提交心得"}
             </button>
           </div>
         </form>
@@ -1993,7 +2093,7 @@ export default function OnboardingCampPage() {
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmObs} className="space-y-4 text-xs">
-          <h2 className="text-base font-extrabold">导师确认听课任务</h2>
+          <h2 className="text-base font-extrabold">确认听课任务</h2>
           {confirmTask && (
             <>
               <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) space-y-1">

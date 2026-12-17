@@ -1,10 +1,13 @@
+import { staffSessionTags } from "@/lib/staff-identity-service";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { SESSION_COOKIE } from "@/lib/auth";
+import { setPasswordSession } from "@/lib/password-session";
 import { normalizeRoles, parseStringListJson } from "@/lib/domain";
-import { computeEffectivePermissions, parseRolePermissions } from "@/lib/rbac";
+import { withRoleProjects } from "@/lib/role-project-store";
+import { projectSession } from "@/lib/role-projects";
+import { parseRolePermissions } from "@/lib/rbac";
 import { retiredPassword } from "@/lib/activation";
-import { credentialTag, signSessionToken, verifyPassword } from "@/lib/security";
+import { credentialTag, verifyPassword } from "@/lib/security";
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,8 +34,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({error:"统一初始口令已停用，请联系管理员领取个人激活码"}, {status:401});
     const projects = parseStringListJson(user.projectsJson, user.project);
     const matrix = parseRolePermissions(config?.rolePermissionsJson);
-    const permissions = computeEffectivePermissions(roles, matrix);
-    const token = signSessionToken(user.id,roles.includes("new_teacher") ? credentialTag(user.password) : undefined);
+    const access = projectSession(await withRoleProjects(prisma,user),matrix);
+    const tag = roles.includes("new_teacher")
+      ? credentialTag(user.password) : (await staffSessionTags(prisma, user)).current;
 
     const res = NextResponse.json({
       user: {
@@ -49,23 +53,13 @@ export async function POST(req: NextRequest) {
         department: user.department,
         teacherProfileId: user.teacherProfileId,
         mentorProfileId: user.mentorProfileId,
-        permissions,
+        ...access,
         authSource: "password",
       },
     });
-    const isHttps =
-      req.headers.get("x-forwarded-proto") === "https" ||
-      req.nextUrl.protocol === "https:";
-    res.cookies.set(SESSION_COOKIE, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: isHttps,
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setPasswordSession(req, res, user.id, tag);
     return res;
-  } catch (err) {
-    console.error("POST /api/auth/login error:", err);
+  } catch {
     return NextResponse.json({ error: "登录失败" }, { status: 500 });
   }
 }

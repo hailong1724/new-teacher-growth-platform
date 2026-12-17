@@ -1,6 +1,12 @@
+import { attendanceDate, correctionBlock, participationLabel } from "@/lib/camp-attendance";
+import { businessDate } from "@/lib/retention";
+import { withRoleProjects } from "@/lib/role-project-store";
+import { permitsProject, confirmedScope } from "@/lib/role-projects";
+import { contestMark, judgeView } from "@/lib/judge-review";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { PREHIRE_BOOKING_CANCELLED } from "@/lib/offer-withdrawal";
 import {
   canAccessTeacher,
   canMentorTeacher,
@@ -9,12 +15,14 @@ import {
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
-import { notifyBusinessEvent } from "@/lib/notifications";
+import { notifyBusinessEvent, sendWebhookNotification } from "@/lib/notifications";
+import { computeEffectivePermissions, parseRolePermissions } from "@/lib/rbac";
 import {
   DEFAULT_ONBOARDING_SCHEDULE,
   DEFAULT_REDEMPTION_WINDOWS,
   ONBOARDING_REDEMPTION_CATALOG,
   OnboardingScheduleDay,
+  normalizeRoles,
 } from "@/lib/domain";
 
 const ELIGIBLE_STAGES = ["待入职", "岗前培训中", "项目试用期", "独立阶段"];
@@ -29,8 +37,43 @@ class ActionError extends Error {
   }
 }
 
+async function lockBooking(tx: Prisma.TransactionClient, booking: { id: string; status: string; campId:string }, historical = false) {
+  // 与关营相同的锁顺序：先营期再报名。
+  await lockCamp(tx, booking.campId, historical);
+  if (booking.status !== (historical ? "已结营" : "在营") && booking.status !== PREHIRE_BOOKING_CANCELLED)
+    throw new ActionError("营员安排已变化，请刷新后再操作。",409);
+  if (booking.status === PREHIRE_BOOKING_CANCELLED) {
+    throw new ActionError("这份预排已取消，不能再补记营期活动。", 409);
+  }
+  const locked = await tx.onboardingEnrollment.updateMany({
+    where: { id: booking.id, status: booking.status },
+    data: { status: booking.status },
+  });
+  if (!locked.count) throw new ActionError("营员安排已变化，请刷新后再操作。", 409);
+}
+
+async function lockCamp(tx:Prisma.TransactionClient, campId:string, historical = false) {
+  const status = historical ? "已结营" : "进行中";
+  const locked = await tx.onboardingCamp.updateMany({where:{id:campId,status}, data:{status}});
+  if (!locked.count) throw new ActionError("营期已结束或状态有变化，请刷新核对。",409);
+}
+
+// 锁住营期再核对操作原因，过期页面不能在结营后无说明地改动历史。
+async function correctionAudit(tx:Prisma.TransactionClient, actor:{id:string;name:string;role:string},
+    campId:string, targetId:string, action:string, raw:unknown) {
+  const camp = await tx.onboardingCamp.findUniqueOrThrow({where:{id:campId},select:{status:true}});
+  const closed = camp.status === "已结营";
+  await lockCamp(tx, campId, closed);
+  const reason = typeof raw === "string" ? raw.trim() : "";
+  if ((closed && !reason) || reason.length > 300)
+    throw new ActionError("请核对营期，填写 300 字以内的更正原因。",409);
+  return {operatorId:actor.id,operatorName:actor.name,operatorRole:actor.role,
+    action:"camp_correction",targetType:"onboarding_camp",targetId:campId,
+    detail:[action,targetId,camp.status,reason].filter(Boolean).join(" · ")};
+}
+
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return businessDate();
 }
 
 function isP2002(e: unknown): boolean {
@@ -102,7 +145,9 @@ export async function GET(req: NextRequest) {
       await Promise.all([
         prisma.onboardingCamp.findMany({ orderBy: { startDate: "desc" } }),
         prisma.teacherProfile.findMany(),
-        prisma.onboardingEnrollment.findMany({ orderBy: { createdAt: "asc" } }),
+        prisma.onboardingEnrollment.findMany({
+          where: { status: { not: PREHIRE_BOOKING_CANCELLED } }, orderBy: { createdAt: "asc" },
+        }),
         prisma.onboardingPointLog.findMany({ orderBy: { createdAt: "desc" } }),
         prisma.onboardingRedemption.findMany({ orderBy: { createdAt: "desc" } }),
         prisma.observationTask.findMany({ orderBy: { createdAt: "desc" } }),
@@ -113,7 +158,7 @@ export async function GET(req: NextRequest) {
       camps.find((c) => c.id === campIdParam) || camps[0] || null;
     const activeCampId = activeCamp?.id || "";
 
-    const accessibleTeachers = allTeachers.filter((t) => canAccessTeacher(user, t));
+    const accessibleTeachers = allTeachers.filter((t) => canAccessTeacher(user, t, "manage_onboarding_camp"));
     const teacherMap = new Map(accessibleTeachers.map((t) => [t.id, t]));
 
     const enrollments = allEnrollments
@@ -133,7 +178,7 @@ export async function GET(req: NextRequest) {
           (s) => s.campId === e.campId && s.teacherId === e.teacherId
         );
 
-        const totalEarned = logs.reduce((sum, l) => sum + (l.points > 0 ? l.points : 0), 0);
+        const totalEarned = logs.reduce((sum, l) => sum + l.points, 0);
         const totalSpent = redemptions
           .filter((r) => r.status !== "已撤销")
           .reduce((sum, r) => sum + r.totalCost, 0);
@@ -156,6 +201,9 @@ export async function GET(req: NextRequest) {
           teacherName: teacher.name,
           teacherProject: teacher.project,
           teacherStage: teacher.stage,
+          participation: participationLabel(teacher.onboardDate, teacher.stage, today(), parseAttendanceJson(e.attendanceJson),
+            logs.some(l => l.category !== "出勤打卡" && l.points > 0) || scores.length > 0 ||
+            observations.some(o => o.status !== "待完成"), observations.length > 0 || redemptions.length > 0 || logs.length > 0),
           mentorName: teacher.mentorName,
           attendance: parseAttendanceJson(e.attendanceJson),
           totalEarned,
@@ -168,7 +216,10 @@ export async function GET(req: NextRequest) {
         };
       });
 
-    const personalLeaderboard = enrollments
+    // 新师只有自己的成绩时，没有比较对象。不要据此推断个人或所在队的全营排名。
+    const ownOnly = userHasRole(user, "new_teacher") &&
+      accessibleTeachers.every(t => t.id === user.teacherProfileId);
+    const personalLeaderboard = ownOnly ? [] : enrollments
       .map((e) => ({
         teacherId: e.teacherId,
         teacherName: e.teacherName,
@@ -184,7 +235,7 @@ export async function GET(req: NextRequest) {
       .sort((a, b) => b.totalEarned - a.totalEarned);
 
     const teamMap = new Map<string, { totalEarned: number; memberCount: number }>();
-    for (const e of enrollments) {
+    for (const e of ownOnly ? [] : enrollments) {
       const entry = teamMap.get(e.teamName) || { totalEarned: 0, memberCount: 0 };
       entry.totalEarned += e.totalEarned;
       entry.memberCount += 1;
@@ -220,6 +271,7 @@ export async function GET(req: NextRequest) {
       camps,
       activeCamp,
       enrollments,
+      ownOnly,
       personalLeaderboard,
       teamLeaderboard,
       eligibleTeachers,
@@ -234,7 +286,7 @@ export async function GET(req: NextRequest) {
         .map((o) => ({ ...o, teacherName: teacherMap.get(o.teacherId)?.name || "" })),
       contestScores: allContestScores
         .filter((s) => visible(s.teacherId, s.campId))
-        .map((s) => ({ ...s, teacherName: teacherMap.get(s.teacherId)?.name || "" })),
+        .map((s) => ({ ...judgeView(s, user.id), teacherName: teacherMap.get(s.teacherId)?.name || "" })),
       redemptionCatalog: ONBOARDING_REDEMPTION_CATALOG,
       redemptionWindows: DEFAULT_REDEMPTION_WINDOWS,
     });
@@ -336,25 +388,36 @@ export async function POST(req: NextRequest) {
         });
         if (!active.count) return null;
         const rows = [];
-        for (const teacherId of new Set(teacherIds)) {
+        const selected = new Set(teacherIds);
+        let unchanged = 0;
+        for (const teacherId of selected) {
           const teacher = await tx.teacherProfile.findUnique({ where: { id: teacherId } });
-          if (!teacher || !canAccessTeacher(user, teacher)) continue;
+          if (!teacher || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) continue;
           if (!ELIGIBLE_STAGES.includes(teacher.stage)) continue;
           const uniqueKey = `${campId}_${teacherId}`;
-          const enrollment = await tx.onboardingEnrollment.upsert({
-            where: { uniqueKey },
-            update: { teamName, status: "在营" },
-            create: { uniqueKey, campId, teacherId, teamName, attendanceJson: JSON.stringify(defaultAttendance) },
+          const existing = await tx.onboardingEnrollment.findUnique({ where: { uniqueKey } });
+          if (existing) {
+            // 重试不可改队，也不能把已经取消的预排恢复成在营。
+            if (existing.campId === campId && existing.teacherId === teacherId && existing.status === "在营") unchanged++;
+            continue;
+          }
+          // 与“放弃入职”串行核对；保持档案阶段及原时间戳不变。
+          const claim = await tx.teacherProfile.updateMany({
+            where: { id: teacherId, stage: teacher.stage, updatedAt: teacher.updatedAt },
+            data: { updatedAt: teacher.updatedAt },
           });
-          rows.push(enrollment);
+          if (!claim.count) continue;
+          rows.push(await tx.onboardingEnrollment.create({
+            data: { uniqueKey, campId, teacherId, teamName, attendanceJson: JSON.stringify(defaultAttendance) },
+          }));
         }
-        return rows;
+        return { enrollments: rows, enrolled: rows.length, unchanged, skipped: selected.size - rows.length - unchanged };
       });
       if (!results) return NextResponse.json({ error: "已结营的营期不能新增营员" }, { status: 400 });
-      if (results.length === 0) {
-        return NextResponse.json({ error: "没有可入营的新师（权限或档案不符）" }, { status: 400 });
+      if (!results.enrolled && !results.unchanged) {
+        return NextResponse.json({ ...results, error: `未新增营员，${results.skipped} 人未处理，请刷新核对名单和权限。` }, { status: 400 });
       }
-      return NextResponse.json({ enrollments: results }, { status: 201 });
+      return NextResponse.json(results, { status: results.enrolled ? 201 : 200 });
     }
 
     // ---- mark_attendance ----
@@ -365,9 +428,7 @@ export async function POST(req: NextRequest) {
       const status = String(body.status || "已签到");
       const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
       if (!camp) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
-      if (camp.status === "已结营") {
-        return NextResponse.json({ error: "已结营营期不可补录签到" }, { status: 400 });
-      }
+      const historical = camp.status === "已结营";
       if (!dayKey) {
         return NextResponse.json({ error: "缺少签到日 dayKey" }, { status: 400 });
       }
@@ -390,7 +451,7 @@ export async function POST(req: NextRequest) {
       if (!canManage && !isSelf) {
         return NextResponse.json({ error: "无权为该新师签到" }, { status: 403 });
       }
-      if (canManage && !canAccessTeacher(user, teacher)) {
+      if (canManage && !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "无权为该新师签到" }, { status: 403 });
       }
 
@@ -402,37 +463,57 @@ export async function POST(req: NextRequest) {
       }
 
       const updated = await prisma.$transaction(async (tx) => {
-        // 先 touch enrollment 获取 SQLite 写锁，避免并发覆盖 attendanceJson
-        await tx.onboardingEnrollment.update({
-          where: { id: enrollment.id },
-          data: { status: enrollment.status },
-        });
-        const fresh = await tx.onboardingEnrollment.findUnique({ where: { id: enrollment.id } });
-        const attendance = parseAttendanceJson(fresh?.attendanceJson ?? enrollment.attendanceJson);
+        await lockBooking(tx, enrollment, historical);
+        const current = await tx.onboardingCamp.findUniqueOrThrow({where:{id:campId}});
+        if (current.scheduleJson !== camp.scheduleJson || current.startDate !== camp.startDate || current.endDate !== camp.endDate)
+          throw new ActionError("日程已调整，请刷新核对。",409);
+        const fresh = await tx.onboardingEnrollment.findUniqueOrThrow({where:{id:enrollment.id}});
+        const attendance = parseAttendanceJson(fresh.attendanceJson);
+        const prior = attendance[dayKey] || "待签到";
+        const date = attendanceDate(current, schedule, dayKey);
+        const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+        if (historical && (isSelf || prior === "待签到" || status === "待签到"))
+          throw new ActionError("本期已结营，只能由营期统筹更正已有出勤。",409);
+        if (isSelf && (date !== today() || !["待签到","已签到"].includes(prior)))
+          throw new ActionError("仅开放当天的待签到日程，请联系营期统筹核对。",409);
+        if (prior === status) return fresh;
+        if (body.previousStatus != null && body.previousStatus !== prior)
+          throw new ActionError("出勤已变化，请刷新核对。",409);
+        if (prior === "待签到" && (!date || date > today()))
+          throw new ActionError("日程未开放或日期待核对，请先核实课表。",409);
+        if ((prior !== "待签到" || status !== "已签到" || date !== today()) && !reason)
+          throw new ActionError("请填写补签或更正原因。");
+        if (reason.length > 300) throw new ActionError("更正原因请控制在 300 字以内。");
+        const logs = await tx.onboardingPointLog.findMany({where:{campId, teacherId}});
+        const baseKey = `att_${campId}_${teacherId}_${dayKey}`;
+        const correctionPrefix = "att_change:" + JSON.stringify([fresh.id,dayKey]) + ":";
+        const credits = logs.filter(l => l.uniqueKey === baseKey || l.uniqueKey?.startsWith(correctionPrefix));
+        const net = credits.reduce((sum,l) => sum + l.points,0);
+        if (net !== (prior === "已签到" ? 5 : 0))
+          throw new ActionError("原出勤与积分记录不一致，请联系营期统筹核对原始流水，未自动补分。",409);
+        const points = (status === "已签到" ? 5 : 0) - net;
+        if (points < 0) {
+          const active = await tx.onboardingRedemption.findMany({where:{campId, teacherId, status:{not:"已撤销"}}});
+          const block = correctionBlock(logs.reduce((sum,l) => sum + l.points, points), active);
+          if (block) throw new ActionError(block,409);
+        }
         attendance[dayKey] = status;
         const upd = await tx.onboardingEnrollment.update({
-          where: { id: enrollment.id },
-          data: { attendanceJson: JSON.stringify(attendance) },
+          where:{id:enrollment.id}, data:{attendanceJson:JSON.stringify(attendance)},
         });
-        if (status === "已签到") {
-          try {
-            await tx.onboardingPointLog.create({
-              data: {
-                uniqueKey: `att_${campId}_${teacherId}_${dayKey}`,
-                campId,
-                teacherId,
-                teamName: enrollment.teamName,
-                category: "出勤打卡",
-                points: 5,
-                reason: `${dayKey} 出勤签到 +5`,
-                operatorName: user.name,
-                logDate: today(),
-              },
-            });
-          } catch (e) {
-            if (!isP2002(e)) throw e;
-          }
-        }
+        const detail = [date || "历史日程", schedule.find(d => d.dayKey === dayKey)?.title,
+          prior + " → " + status, reason].filter(Boolean).join(" · ");
+        if (points) await tx.onboardingPointLog.create({
+          data:{
+            uniqueKey: credits.length ? correctionPrefix + credits.length : baseKey, campId, teacherId,
+            teamName:fresh.teamName, category:"出勤打卡", points, reason:detail,
+            operatorName:user.name, logDate:today(),
+          },
+        });
+        await tx.sensitiveAuditLog.create({data:{
+          operatorId:user.id,operatorName:user.name,operatorRole:user.role,action:"camp_attendance",
+          targetType:"onboarding_enrollment",targetId:fresh.id,detail:detail + " · 积分变化 " + points,
+        }});
         return upd;
       });
       return NextResponse.json({ enrollment: updated });
@@ -465,17 +546,21 @@ export async function POST(req: NextRequest) {
       if (!enrollment) {
         return NextResponse.json({ error: "该新师尚未入营" }, { status: 404 });
       }
-      const log = await prisma.onboardingPointLog.create({
-        data: {
-          campId,
-          teacherId,
-          teamName: enrollment.teamName,
-          category,
-          points,
-          reason,
-          operatorName: user.name,
-          logDate: String(body.logDate || today()),
-        },
+      const log = await prisma.$transaction(async tx => {
+        await lockBooking(tx, enrollment);
+        if (category === "出勤打卡") throw new ActionError("请从课表与签到更正出勤，不能直接加出勤分。",409);
+        return tx.onboardingPointLog.create({
+          data: {
+            campId,
+            teacherId,
+            teamName: enrollment.teamName,
+            category,
+            points,
+            reason,
+            operatorName: user.name,
+            logDate: String(body.logDate || today()),
+          },
+        });
       });
       return NextResponse.json({ log }, { status: 201 });
     }
@@ -494,7 +579,7 @@ export async function POST(req: NextRequest) {
       if (!canManage && !isSelf) {
         return NextResponse.json({ error: "无权为该新师兑换积分商品" }, { status: 403 });
       }
-      if (canManage && !canAccessTeacher(user, teacher)) {
+      if (canManage && !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "无权为该新师兑换积分商品" }, { status: 403 });
       }
       const item = ONBOARDING_REDEMPTION_CATALOG.find((i) => i.key === itemKey);
@@ -519,15 +604,12 @@ export async function POST(req: NextRequest) {
 
       const { redemption, totalEarned, availablePoints } = await prisma.$transaction(async (tx) => {
         // 先 touch enrollment 获取 SQLite 写锁，避免并发超兑
-        await tx.onboardingEnrollment.update({
-          where: { id: enrollment.id },
-          data: { status: enrollment.status },
-        });
+        await lockBooking(tx, enrollment);
         const [logs, redemptions] = await Promise.all([
           tx.onboardingPointLog.findMany({ where: { campId, teacherId } }),
           tx.onboardingRedemption.findMany({ where: { campId, teacherId } }),
         ]);
-        const earned = logs.reduce((sum, l) => sum + (l.points > 0 ? l.points : 0), 0);
+        const earned = logs.reduce((sum, l) => sum + l.points, 0);
         const activeRedemptions = redemptions.filter((r) => r.status !== "已撤销");
         const spent = activeRedemptions.reduce((sum, r) => sum + r.totalCost, 0);
         const available = earned - spent;
@@ -604,7 +686,7 @@ export async function POST(req: NextRequest) {
       if (!canManage && !(userHasPermission(user, "record_mentorship") && canMentorTeacher(user, teacher))) {
         return NextResponse.json({ error: "无权创建周末入班听课任务" }, { status: 403 });
       }
-      if (!canAccessTeacher(user, teacher)) {
+      if (!canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "无权创建周末入班听课任务" }, { status: 403 });
       }
       const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
@@ -620,16 +702,19 @@ export async function POST(req: NextRequest) {
       if (!observedTeacher) {
         return NextResponse.json({ error: "请填写被听课教师姓名" }, { status: 400 });
       }
-      const task = await prisma.observationTask.create({
-        data: {
-          campId,
-          teacherId,
-          observeDate,
-          campus: String(body.campus || ""),
-          observedTeacher,
-          courseType: String(body.courseType || "常规课"),
-          status: "待完成",
-        },
+      const task = await prisma.$transaction(async tx => {
+        await lockBooking(tx, enrollment);
+        return tx.observationTask.create({
+          data: {
+            campId,
+            teacherId,
+            observeDate,
+            campus: String(body.campus || ""),
+            observedTeacher,
+            courseType: String(body.courseType || "常规课"),
+            status: "待完成",
+          },
+        });
       });
       return NextResponse.json({ task }, { status: 201 });
     }
@@ -641,41 +726,47 @@ export async function POST(req: NextRequest) {
       if (!reflection) {
         return NextResponse.json({ error: "听课心得不能为空" }, { status: 400 });
       }
-      const task = await prisma.observationTask.findUnique({ where: { id: taskId } });
-      if (!task) return NextResponse.json({ error: "听课任务不存在" }, { status: 404 });
-      const teacher = await prisma.teacherProfile.findUnique({ where: { id: task.teacherId } });
-      if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
-      const isSelf =
-        userHasRole(user, "new_teacher") && user.teacherProfileId === task.teacherId;
-      if (!canManage && !isSelf) {
-        return NextResponse.json({ error: "仅本人或营期统筹可提交听课心得" }, { status: 403 });
-      }
-      if (task.status !== "待完成") {
-        return NextResponse.json(
-          { error: "该听课任务已提交心得或已完成确认" },
-          { status: 400 }
-        );
-      }
-      const updated = await prisma.observationTask.update({
-        where: { id: taskId },
-        data: { reflection, status: "待导师确认" },
+      const receipt = await prisma.$transaction(async tx => {
+        const task = await tx.observationTask.findUnique({ where: { id: taskId }, include: {
+          teacher: { select: { id: true, name: true, project: true, mentorId: true, mentorName: true } },
+        } });
+        if (!task) throw new ActionError("听课任务不存在", 404);
+        const { teacher } = task;
+        const isSelf = userHasRole(user, "new_teacher") && user.teacherProfileId === teacher.id;
+        if ((!canManage && !isSelf) || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
+          throw new ActionError("仅本人或负责该营员的营期统筹可提交听课心得", 403);
+        }
+        await lockCamp(tx, task.campId);
+        const changed = await tx.observationTask.updateMany({
+          where: { id: taskId, teacherId: teacher.id, status: "待完成" },
+          data: { reflection, status: "待导师确认" },
+        });
+        if (!changed.count) throw new ActionError("该听课任务已提交心得或已完成确认，请刷新查看。", 409);
+        const account = teacher.mentorId ? await tx.user.findUnique({
+          where: { mentorProfileId: teacher.mentorId },
+          select: { id: true, role: true, rolesJson: true, isActive: true, project:true, projectsJson:true },
+        }) : null;
+        let mentorId: string | null = null;
+        if (account?.isActive && (confirmedScope(await withRoleProjects(tx,account))?.mentor.includes(teacher.project) ?? true) && account.id !== user.id && normalizeRoles(account.rolesJson, account.role).includes("mentor")) {
+          const config = await tx.systemConfig.findUnique({ where: { id: "default" }, select: { rolePermissionsJson: true } });
+          const permissions = computeEffectivePermissions(normalizeRoles(account.rolesJson, account.role),
+            parseRolePermissions(config?.rolePermissionsJson));
+          if (permissions.includes("record_mentorship") || permissions.includes("manage_onboarding_camp")) mentorId = account.id;
+        }
+        // 回执只说明站内待办去向，不承诺对方已读；旧状态值沿用，避免影响确认流程。
+        const title = `听课心得待确认：${teacher.name} · ${task.observedTeacher}（${task.observeDate}）`;
+        await tx.notification.create({ data: {
+          eventType: "onboarding_camp", title, body: "请到岗前训练营查看并确认听课心得。",
+          linkUrl: "/onboarding-camp", targetUserId: mentorId, targetRole: mentorId ? "" : "mentor_supervisor",
+        } });
+        return { task: await tx.observationTask.findUniqueOrThrow({ where: { id: taskId } }),
+          recipient: mentorId ? "mentor" : "mentor_supervisor", title };
       });
-      const mentorUser = teacher.mentorId
-        ? await prisma.user.findFirst({
-            where: { mentorProfileId: teacher.mentorId, isActive: true },
-            select: { id: true },
-          })
-        : null;
-      await notifyBusinessEvent({
-        eventType: "onboarding_camp",
-        title: `听课心得待确认：${teacher.name} · ${task.observedTeacher}（${task.observeDate}）`,
-        body: reflection.slice(0, 150),
-        linkUrl: "/onboarding-camp",
-        severity: "info",
-        targets: mentorUser ? [{ userId: mentorUser.id }] : [{ role: "mentor_supervisor" }],
-        skipWebhook: !mentorUser,
-      });
-      return NextResponse.json({ task: updated });
+      if (receipt.recipient === "mentor") {
+        await sendWebhookNotification({ eventType: "onboarding_camp", title: receipt.title,
+          lines: ["请到岗前训练营查看并确认听课心得。"], linkPath: "/onboarding-camp" });
+      }
+      return NextResponse.json({ task: receipt.task, recipient: receipt.recipient });
     }
 
     // ---- confirm_observation ----
@@ -692,10 +783,11 @@ export async function POST(req: NextRequest) {
       if (!canManage && !isMentor) {
         return NextResponse.json({ error: "仅带教导师或营期统筹可确认听课任务" }, { status: 403 });
       }
-      if (!canAccessTeacher(user, teacher)) {
+      if (!canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "仅带教导师或营期统筹可确认听课任务" }, { status: 403 });
       }
       const updated = await prisma.$transaction(async (tx) => {
+        await lockCamp(tx, task.campId);
         const upd = await tx.observationTask.updateMany({
           where: { id: taskId, status: "待导师确认" },
           data: {
@@ -742,10 +834,10 @@ export async function POST(req: NextRequest) {
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
       if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
       const canJudge =
-        canManage ||
-        userHasPermission(user, "judge_final_exam") ||
-        userHasPermission(user, "record_mentorship") ||
-        userHasPermission(user, "approve_probation");
+        permitsProject(user, "manage_onboarding_camp", teacher.project) ||
+        permitsProject(user, "judge_final_exam", teacher.project) ||
+        (permitsProject(user, "record_mentorship", teacher.project) && (!user.roleProjects || canMentorTeacher(user, teacher))) ||
+        permitsProject(user, "approve_probation", teacher.project);
       if (!canJudge || !canAccessTeacher(user, teacher)) {
         return NextResponse.json({ error: "无权提交结营赛课评分" }, { status: 403 });
       }
@@ -754,63 +846,48 @@ export async function POST(req: NextRequest) {
       const enrollment = await prisma.onboardingEnrollment.findUnique({
         where: { uniqueKey: `${campId}_${teacherId}` },
       });
-      if (!enrollment) {
+      if (!enrollment || enrollment.campId !== campId || enrollment.teacherId !== teacherId) {
         return NextResponse.json({ error: "该新师尚未入营" }, { status: 400 });
       }
-      if (
-        body.demoScore === "" ||
-        body.demoScore === null ||
-        body.demoScore === undefined ||
-        body.serviceScore === "" ||
-        body.serviceScore === null ||
-        body.serviceScore === undefined
-      ) {
-        return NextResponse.json({ error: "展课与磨服评分必填" }, { status: 400 });
+      if (camp.status !== "进行中" || enrollment.status !== "在营") {
+        return NextResponse.json({ error: "该营期已结束或营员不在营，不能再提交赛课评分。" }, { status: 409 });
       }
-      const demoScore = Number(body.demoScore);
-      const serviceScore = Number(body.serviceScore);
-      if (
-        !Number.isFinite(demoScore) ||
-        !Number.isFinite(serviceScore) ||
-        demoScore < 0 ||
-        demoScore > 100 ||
-        serviceScore < 0 ||
-        serviceScore > 100
-      ) {
-        return NextResponse.json({ error: "展课与磨服评分须在 0-100 之间" }, { status: 400 });
+      const demoScore = contestMark(body.demoScore);
+      const serviceScore = contestMark(body.serviceScore);
+      if (demoScore === null || serviceScore === null) {
+        return NextResponse.json({ error: "请分别填写展课和磨课服务分，分数须在 0–100 之间，可以填 0。" }, { status: 400 });
       }
       const totalScore = Number((demoScore * 0.6 + serviceScore * 0.4).toFixed(1));
       const awardTag = ["最佳展课奖", "最佳磨服奖", "最具潜力奖"].includes(String(body.awardTag))
         ? String(body.awardTag)
         : "";
-      const judgeName = user.name;
-      const score = await prisma.contestScore.upsert({
-        where: {
-          campId_teacherId_judgeName: { campId, teacherId, judgeName },
-        },
-        update: {
-          lessonTopic: String(body.lessonTopic || "暑假课前3讲"),
-          demoScore,
-          serviceScore,
-          totalScore,
-          awardTag,
-          strengths: String(body.strengths || ""),
-          improvements: String(body.improvements || ""),
-        },
-        create: {
-          campId,
-          teacherId,
-          lessonTopic: String(body.lessonTopic || "暑假课前3讲"),
-          judgeName,
-          demoScore,
-          serviceScore,
-          totalScore,
-          awardTag,
-          strengths: String(body.strengths || ""),
-          improvements: String(body.improvements || ""),
-        },
+      const judgeName = user.name.trim();
+      if (!judgeName) return NextResponse.json({ error: "请先核对评委姓名" }, { status: 400 });
+      const key = { campId, teacherId, judgeId: user.id };
+      const marks = {
+        lessonTopic: String(body.lessonTopic || "暑假课前3讲"),
+        demoScore, serviceScore, totalScore, awardTag,
+        strengths: String(body.strengths || ""),
+        improvements: String(body.improvements || ""),
+      };
+      const score = await prisma.$transaction(async tx => {
+        await lockBooking(tx, enrollment);
+        const prior = await tx.contestScore.findUnique({ where: { campId_teacherId_judgeId: key } });
+        if (!prior) {
+          const legacy = await tx.contestScore.findMany({
+            where: { campId, teacherId, judgeId: null }, select: { judgeName: true },
+          });
+          if (legacy.some(s => s.judgeName.trim() === judgeName)) {
+            throw new ActionError("本营期已有同名的旧评分，请联系营期统筹核对，原评分未改动。", 409);
+          }
+        }
+        return tx.contestScore.upsert({
+          where: { campId_teacherId_judgeId: key },
+          update: marks,
+          create: { ...key, ...marks, judgeName },
+        });
       });
-      return NextResponse.json({ score }, { status: 201 });
+      return NextResponse.json({ score: judgeView(score, user.id) }, { status: 201 });
     }
 
     return NextResponse.json({ error: "不支持的操作类型" }, { status: 400 });
@@ -882,12 +959,12 @@ export async function PATCH(req: NextRequest) {
                   : existing.scheduleJson,
             },
           });
-          if (body.status && !hasGlobalTeacherScope(user)) {
+          if (body.status && !hasGlobalTeacherScope(user,"manage_onboarding_camp")) {
             const members = await tx.teacherProfile.findMany({
-              where: { onboardingEnrollments: { some: { campId } } },
+              where: { onboardingEnrollments: { some: { campId, status: { not: PREHIRE_BOOKING_CANCELLED } } } },
               select: { id: true, project: true, mentorId: true, mentorName: true },
             });
-            if (members.some(t => !canAccessTeacher(user, t))) throw new Error("CAMP_SCOPE");
+            if (members.some(t => !canAccessTeacher(user, t, "manage_onboarding_camp"))) throw new Error("CAMP_SCOPE");
           }
           if (body.status === "已结营") {
             await tx.onboardingEnrollment.updateMany({
@@ -900,7 +977,7 @@ export async function PATCH(req: NextRequest) {
                 onboardDate: { not: null },
                 NOT: { onboardDate: "" },
                 onboardingEnrollments: {
-                  some: { campId },
+                  some: { campId, status: "已结营" },
                   none: { status: "在营", camp: { status: "进行中" } },
                 },
               },
@@ -908,7 +985,7 @@ export async function PATCH(req: NextRequest) {
             });
           } else if (body.status === "进行中") {
             // 重开营期仅恢复营员关系，不回退已进入试用期的新师。
-            await tx.onboardingEnrollment.updateMany({ where: { campId }, data: { status: "在营" } });
+            await tx.onboardingEnrollment.updateMany({ where: { campId, status: "已结营" }, data: { status: "在营" } });
           }
           return updated;
         });
@@ -934,11 +1011,15 @@ export async function PATCH(req: NextRequest) {
       if (existing.status === "已撤销") {
         return NextResponse.json({ error: "该兑换记录已撤销，请勿重复操作" }, { status: 400 });
       }
+      const teacher = await prisma.teacherProfile.findUnique({where:{id:existing.teacherId}});
+      if (!teacher || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) return NextResponse.json({error:"无权撤销该兑换"}, {status:403});
       const redemption = await prisma.$transaction(async (tx) => {
+        const audit = await correctionAudit(tx,user,existing.campId,redemptionId,"撤销兑换 · " + existing.totalCost + " 分",body.reason);
         const upd = await tx.onboardingRedemption.update({
-          where: { id: redemptionId },
+          where: { id: redemptionId, status:existing.status },
           data: { status: "已撤销", operatorName: user.name },
         });
+        await tx.sensitiveAuditLog.create({data:audit});
         // 重算 PASS 卡持有状态
         const remainingPass = await tx.onboardingRedemption.findFirst({
           where: {
@@ -959,6 +1040,7 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ error: "不支持的操作类型" }, { status: 400 });
   } catch (err) {
+    if (err instanceof ActionError) return NextResponse.json({error:err.message},{status:err.status});
     console.error("PATCH /api/onboarding-camp error:", err);
     return NextResponse.json({ error: "更新岗前训练营失败" }, { status: 500 });
   }
@@ -970,6 +1052,7 @@ export async function DELETE(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const type = req.nextUrl.searchParams.get("type") || "";
+    const reason = (await req.json().catch(() => null))?.reason;
     const id = req.nextUrl.searchParams.get("id") || "";
     if (!id) return NextResponse.json({ error: "缺少删除目标 id" }, { status: 400 });
     const canManage = userHasPermission(user, "manage_onboarding_camp");
@@ -1012,13 +1095,16 @@ export async function DELETE(req: NextRequest) {
       }
       const log = await prisma.onboardingPointLog.findUnique({ where: { id } });
       if (!log) return NextResponse.json({ error: "积分流水不存在" }, { status: 404 });
+      if (log.category === "出勤打卡" || log.uniqueKey?.startsWith("att_"))
+        return NextResponse.json({error:"出勤流水保留原始记录，请在课表与签到中更正。"}, {status:409});
       if (log.teacherId) {
         const teacher = await prisma.teacherProfile.findUnique({ where: { id: log.teacherId } });
-        if (teacher && !canAccessTeacher(user, teacher)) {
+        if (teacher && !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
           return NextResponse.json({ error: "无权删除非管辖项目的新师积分流水" }, { status: 403 });
         }
       }
       const failure = await prisma.$transaction(async (tx) => {
+        const audit = await correctionAudit(tx,user,log.campId,id,"撤销误记积分 · " + log.points + " 分",reason);
         // 先 touch enrollment 获取 SQLite 写锁，避免并发兑换/删除导致积分透支
         const enrollment = await tx.onboardingEnrollment.findUnique({
           where: { uniqueKey: `${log.campId}_${log.teacherId}` },
@@ -1039,7 +1125,7 @@ export async function DELETE(req: NextRequest) {
         ]);
         const earnedAfter = logs
           .filter((l) => l.id !== id)
-          .reduce((sum, l) => sum + (l.points > 0 ? l.points : 0), 0);
+          .reduce((sum, l) => sum + l.points, 0);
         const spent = redemptions.reduce((sum, r) => sum + r.totalCost, 0);
         if (earnedAfter - spent < 0) {
           return "删除该流水将导致可用积分为负（积分已被兑换消耗），禁止删除";
@@ -1049,6 +1135,7 @@ export async function DELETE(req: NextRequest) {
         }
         const del = await tx.onboardingPointLog.deleteMany({ where: { id } });
         if (del.count === 0) return "__NOT_FOUND__";
+        await tx.sensitiveAuditLog.create({data:audit});
         return "";
       });
       if (failure === "__NOT_FOUND__") {
@@ -1065,24 +1152,29 @@ export async function DELETE(req: NextRequest) {
       const existing = await prisma.contestScore.findUnique({ where: { id } });
       if (!existing) return NextResponse.json({ error: "赛课评分不存在" }, { status: 404 });
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: existing.teacherId } });
-      if (!teacher || !canAccessTeacher(user, teacher)) {
+      if (!teacher || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "无权删除非管辖项目的赛课评分" }, { status: 403 });
       }
       const canJudgeDelete =
         userHasPermission(user, "manage_onboarding_camp") ||
-        (existing.judgeName === user.name &&
+        (existing.judgeId === user.id &&
           (userHasPermission(user, "judge_final_exam") ||
             userHasPermission(user, "record_mentorship") ||
             userHasPermission(user, "approve_probation")));
       if (!canJudgeDelete) {
         return NextResponse.json({ error: "仅评委本人或营期统筹可删除赛课评分" }, { status: 403 });
       }
-      await prisma.contestScore.delete({ where: { id } });
+      await prisma.$transaction(async tx => {
+        const audit = await correctionAudit(tx,user,existing.campId,id,"撤销赛课评分",reason);
+        await tx.contestScore.delete({where:{id}});
+        await tx.sensitiveAuditLog.create({data:audit});
+      });
       return NextResponse.json({ ok: true });
     }
 
     return NextResponse.json({ error: "不支持的删除类型" }, { status: 400 });
   } catch (err) {
+    if (err instanceof ActionError) return NextResponse.json({error:err.message},{status:err.status});
     console.error("DELETE /api/onboarding-camp error:", err);
     return NextResponse.json({ error: "删除失败" }, { status: 500 });
   }

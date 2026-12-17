@@ -114,8 +114,8 @@ export const LEGACY_ROLE_ALIAS: Record<string, RoleKey> = {
   training_ops: "training_lead",
 };
 
+// 业务资料范围，不包含技术维护；导入、岗前营按原岗位授权分别校验。
 export const GLOBAL_SCOPE_ROLES: RoleKey[] = [
-  "sys_admin",
   "principal",
   "director",
   "teaching_center_mgr",
@@ -355,6 +355,7 @@ export const STAGES = [
   "待人力核验",
   "待校长终审",
   "待入职",
+  "已放弃入职",
   "岗前培训中",
   "项目试用期",
   "独立阶段",
@@ -511,12 +512,26 @@ export function canViewSensitiveRisk(roleOrRoles: RoleKey | RoleKey[]): boolean 
   });
 }
 
+export function isRubricLevel(value: unknown): value is RubricLevel {
+  return value === "优秀" || value === "合格" || value === "不合格";
+}
+
+export function hasCompleteRubric(score: {
+  teachingContent: unknown; teachingForm: unknown; teachingState: unknown;
+}) {
+  return isRubricLevel(score.teachingContent) && isRubricLevel(score.teachingForm) &&
+    isRubricLevel(score.teachingState);
+}
+
 export function evaluateFinalExamRule(
   content: string,
   form: string,
   state: string
 ): { passed: boolean; reason: string } {
   const levels = [content, form, state];
+  if (!levels.every(isRubricLevel)) {
+    return { passed: false, reason: "请逐项选择教学内容、教学形式和教学状态的评价。" };
+  }
   const failCount = levels.filter((l) => l === "不合格").length;
   const excellentCount = levels.filter((l) => l === "优秀").length;
 
@@ -637,15 +652,15 @@ export function getTeacherRiskBadges(
     stage: string;
     onboardDate?: string | null;
     onboardWeeks: number;
-    hasCivilServicePlan: boolean;
+    hasCivilServicePlan: boolean | null;
     cohort?: { pointsThreshold?: number } | null;
-    assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
+    assessment?: { gpiRiskLevel: string; gpiStressScore: number | null } | null;
     preService?: { totalPoints: number } | null;
     matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
   },
   roleOrRoles?: RoleKey | RoleKey[],
   allowSensitive?: boolean,
-  defaultThreshold = 50
+  _defaultThreshold = 50
 ): Array<{ label: string; severity: "high" | "medium" | "positive"; source?: "tracking" | "fact" }> {
   const rolesList = roleOrRoles
     ? Array.isArray(roleOrRoles)
@@ -659,7 +674,7 @@ export function getTeacherRiskBadges(
         ? canViewSensitiveRisk(rolesList)
         : true;
   const effectiveWeeks = resolveDynamicOnboardWeeks(teacher);
-  const threshold = teacher.cohort?.pointsThreshold ?? defaultThreshold;
+  // 旧职前汇总可能来自其他期次，不能用于给个人添加风险标签。
 
   // 无敏感权限角色（如新师、导师）不展示“高危 / 心理风险 / 分析追踪”敏感标签
   if (!canSeeSensitive) {
@@ -701,16 +716,9 @@ export function getTeacherRiskBadges(
   }
 
   // 2. 客观事实与业务制度提醒（不做先入为主的“高危画像”预设）
-  if (teacher.assessment && teacher.assessment.gpiRiskLevel !== "低") {
+  if (teacher.assessment && ["高","中"].includes(teacher.assessment.gpiRiskLevel)) {
     badges.push({
       label: `GPI心理风险:${teacher.assessment.gpiRiskLevel}`,
-      severity: "high",
-      source: "fact",
-    });
-  }
-  if (teacher.preService && teacher.preService.totalPoints < threshold) {
-    badges.push({
-      label: `积分不足${threshold}(${teacher.preService.totalPoints}分)`,
       severity: "high",
       source: "fact",
     });

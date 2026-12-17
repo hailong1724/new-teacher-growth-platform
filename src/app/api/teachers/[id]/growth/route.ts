@@ -1,3 +1,4 @@
+import { onlineMentor } from "@/lib/formal-mentorship";
 import { addPractice, readPractice } from "@/lib/practice-service";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
@@ -22,8 +23,10 @@ export async function GET(_req: NextRequest, context: Context) {
   const { id } = await context.params;
   const t = await prisma.teacherProfile.findUnique({ where: { id }, select: profile });
   if (!t || !canAccessTeacher(user, t)) return forbidden();
-  const { self, staff, active, write } = growthAccess(user, t);
+  const { self, staff, active, write: assigned } = growthAccess(user, t);
   if (!active || (!self && !staff)) return forbidden();
+  const recipient = self ? null : await onlineMentor(prisma, t);
+  const write = assigned && recipient === user.id;
   const goals = await prisma.growthGoal.findMany({
     where: { teacherId: id }, orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
     select: {
@@ -49,7 +52,7 @@ export async function GET(_req: NextRequest, context: Context) {
           where: { teacherId: id }, select: { strengths: true, improvements: true },
         } } },
       } },
-      handoffReceipts: { where: { mentorId: t.mentorId ?? "", assignmentId }, select: { actorName: true, createdAt: true } },
+      handoffReceipts: { where: { mentorId: t.mentorId ?? "", assignmentId }, select: { actorId: true, actorName: true, createdAt: true } },
       mentorshipLogs: write ? {
         where: { logType: { not: "新师自打卡" }, authorId: user.id },
         select: { id: true, logDate: true, logType: true, courseLevel: true },
@@ -58,6 +61,8 @@ export async function GET(_req: NextRequest, context: Context) {
     },
   });
   if (!handoff) return conflict();
+  const receipt = handoff.handoffReceipts[0];
+  const review = !!t.mentorId && (!recipient || (receipt && receipt.actorId !== recipient));
   const pre = handoff.preService;
   const camp = handoff.onboardingEnrollments[0]?.camp;
   const exam = handoff.finalExams.filter(e => e.round === handoff.trainingRound);
@@ -65,7 +70,8 @@ export async function GET(_req: NextRequest, context: Context) {
   return NextResponse.json({
     ...shared, assignmentId, logs: handoff.mentorshipLogs ?? [],
     handoff: {
-      mentorName: handoff.mentorName, receipt: handoff.handoffReceipts[0] ?? null,
+      mentorName: handoff.mentorName, review: !!review,
+      receipt: receipt && !review ? { actorName: receipt.actorName, createdAt: receipt.createdAt } : null,
       background: handoff.priorBackground, communication: handoff.commStyleSummary,
       testScore: pre?.subjectTestScore, round: handoff.trainingRound, camp: camp?.name, campStatus: camp?.status,
       focus: unique([pre?.first4WeeksFocus ?? "", ...parseStringListJson(pre?.focusTagsJson)]),
@@ -89,18 +95,24 @@ export async function POST(req: NextRequest, context: Context) {
   const validDate = isCalendarDate(dueDate) && dueDate >= today;
   try {
     return await prisma.$transaction(async tx => {
+      if (action === "receive") {
+        // 与改派串行，不能在旧分配下替新导师签收。
+        await tx.$executeRaw`UPDATE "TeacherProfile" SET "stage" = "stage" WHERE "id" = ${id}`;
+      }
       const t = await tx.teacherProfile.findUnique({ where: { id }, select: profile });
       if (!t || !canAccessTeacher(user, t)) return forbidden();
       const { self, write, active } = growthAccess(user, t);
+      if (write && await onlineMentor(tx, t) !== user.id) return forbidden();
       if (action === "practice") return addPractice(tx, t, user, body, today);
       if (!active || (action === "submit" ? !self : !write)) return forbidden();
       const assignmentId = t.assignmentLogs[0]?.id ?? "";
       if (write && body.assignmentId !== assignmentId) return conflict();
       if (action === "receive" && t.mentorId) {
         const key = { teacherId: id, mentorId: t.mentorId, assignmentId };
-        await tx.handoffReceipt.upsert({
+        const receipt = await tx.handoffReceipt.upsert({
           where: { teacherId_mentorId_assignmentId: key }, create: { ...key, ...actor }, update: {},
         });
+        if (receipt.actorId !== user.id) return error("原签收人与现关联员工不同，请导师主管核对后重新分配。", 409);
         return NextResponse.json({ ok: true });
       }
       if (action === "create") {

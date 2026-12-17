@@ -1,3 +1,10 @@
+import { cohortTraceIds } from "@/lib/preservice-rule-lock";
+import { claimOpenCohort } from "@/lib/cohort-lifecycle";
+import { permitsProject } from "@/lib/role-projects";
+import { createHash } from "node:crypto";
+import { closedTrainingWork, retireTrainer } from "@/lib/preservice-trainer-service";
+import { selfTeacherProfile } from "@/lib/self-teacher-profile";
+import { isCalendarDate } from "@/lib/retention";
 import type { Prisma, PreServiceEnrollment } from "@prisma/client";
 import { entryInclude, examEntry } from "@/lib/exam-entry";
 import { NextRequest, NextResponse } from "next/server";
@@ -10,7 +17,7 @@ import {
   parsePreServiceTemplateItems,
   parseStringListJson,
 } from "@/lib/domain";
-import { canAccessTeacher, getSessionUser, hideOwnHandoffNotes, userHasPermission, userHasRole } from "@/lib/auth";
+import { canAccessTeacher, getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
 import { deactivateTeacherAccount, ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
 
@@ -242,6 +249,12 @@ export async function GET(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const cohortId = req.nextUrl.searchParams.get("cohortId") || "";
+    // Submitted records belong to the enrollment at submission, not the teacher's live cohort.
+    // Legacy records without an enrollment stay in the all-cohort view for manual reconciliation.
+    const activityCohort = cohortId && cohortId !== "全部" ? { enrollment: { cohortId } } : undefined;
+    const activityTeacher = {
+      id: true, name: true, project: true, pendingTransferProject: true, mentorId: true, mentorName: true,
+    } as const;
 
     const [cohorts, templates, allTeachers, pendingRaw, submissions, leaveRequests] = await Promise.all([
       prisma.cohort.findMany({
@@ -264,7 +277,7 @@ export async function GET(req: NextRequest) {
             include: { cohort: { include: { template: true } } },
             orderBy: { round: "desc" },
           },
-          finalExams: { orderBy: { createdAt: "desc" } },
+          finalExams: { select: { round: true }, orderBy: { createdAt: "desc" } },
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -280,28 +293,68 @@ export async function GET(req: NextRequest) {
         orderBy: { updatedAt: "desc" },
       }),
       prisma.preServiceSubmission.findMany({
-        include: {
-          teacher: { select: { id: true, name: true, project: true, cohortId: true } },
-        },
+        where: activityCohort,
+        include: { teacher: { select: activityTeacher }, enrollment: { select: { cohortId: true, teacherId:true } } },
         orderBy: { createdAt: "desc" },
         take: 60,
       }),
       prisma.leaveRequest.findMany({
-        include: {
-          teacher: { select: { id: true, name: true, project: true, cohortId: true } },
-        },
+        where: activityCohort,
+        include: { teacher: { select: activityTeacher }, enrollment: { select: { cohortId: true, teacherId:true } } },
         orderBy: { createdAt: "desc" },
         take: 60,
       }),
     ]);
 
-    const accessibleTeachers = allTeachers.filter((t) => canAccessTeacher(user, t));
-    const pendingCandidates = pendingRaw.filter((t) => canAccessTeacher(user, t));
-    const accessibleIds = new Set(accessibleTeachers.map((t) => t.id));
+    // 带教关系允许看档案，不等于可以在职前工作台查看、处理其他项目的待办。
+    const trainingView = (t: typeof allTeachers[number] | typeof submissions[number]["teacher"]) =>
+      canAccessTeacher(user, t) && (!user.roleProjects || user.roleProjects.trainer.includes(t.project) ||
+        user.roles.some(r => r !== "sys_admin" && r !== "trainer" && r !== "mentor" && (r !== "new_teacher" || user.teacherProfileId === t.id)));
+    // A single cohort's old, linked outstanding work must remain reachable after
+    // close even when newer entries fill the recent-60 window. Do not enlarge the
+    // all-cohort feed or expose extra records to observers without review rights.
+    if (activityCohort && (userHasPermission(user,"score_preservice") ||
+        userHasPermission(user,"approve_preservice_exception"))) {
+      const include = {teacher:{select:activityTeacher}, enrollment:{select:{cohortId:true,teacherId:true}}} as const;
+      const [pendingReflections, pendingLeaves] = await Promise.all([
+        prisma.preServiceSubmission.findMany({
+          where:{...activityCohort,reviewedAt:null,reviewerComment:""}, include,
+          orderBy:[{createdAt:"desc"},{id:"asc"}],
+        }),
+        prisma.leaveRequest.findMany({
+          where:{...activityCohort,status:"待审批"}, include,
+          orderBy:[{createdAt:"desc"},{id:"asc"}],
+        }),
+      ]);
+      const addPending = <T extends {id:string;teacher:typeof submissions[number]["teacher"]}>(items:T[], pending:T[]) => {
+        const authorized = pending.filter(row => trainingView(row.teacher) &&
+          (permitsProject(user,"score_preservice",row.teacher.project) ||
+           permitsProject(user,"approve_preservice_exception",row.teacher.project)));
+        const ids = new Set(authorized.map(row => row.id));
+        const recent = items.filter(row => !ids.has(row.id));
+        items.length = 0;
+        for (const row of authorized) items.push(row);
+        for (const row of recent) items.push(row);
+      };
+      addPending(submissions,pendingReflections);
+      addPending(leaveRequests,pendingLeaves);
+    }
+    const protectedRules = new Set(userHasPermission(user,"manage_cohorts") ? await cohortTraceIds(prisma) : []);
+    const accessibleTeachers = allTeachers.filter(trainingView);
+    const pendingCandidates = pendingRaw.filter(trainingView);
+    const activityForViewer = <T extends (typeof submissions)[number] | (typeof leaveRequests)[number]>(items: T[]) =>
+      items.filter(item => trainingView(item.teacher)).map(({teacher, enrollment, ...item}) => ({
+        ...item,
+        enrollmentVerified: !!enrollment && item.teacherId === enrollment.teacherId,
+        teacher: {id: teacher.id, name: teacher.name, project: teacher.project, cohortId: enrollment?.cohortId ?? null},
+      }));
 
     return NextResponse.json({
+      closedPending: userHasPermission(user,"score_preservice") || userHasPermission(user,"approve_preservice_exception")
+        ? await prisma.$transaction(tx => closedTrainingWork(tx, user),{isolationLevel:"Serializable"}) : [],
       cohorts: cohorts.map((c) => ({
         ...c,
+        ...(userHasPermission(user,"manage_cohorts") ? {rulesProtected:protectedRules.has(c.id)} : {}),
         projects: parseStringListJson(c.projectsJson),
         leadTrainers: parseStringListJson(c.leadTrainersJson),
         template: c.template
@@ -312,10 +365,10 @@ export async function GET(req: NextRequest) {
         ...t,
         items: parsePreServiceTemplateItems(t.itemsJson, []),
       })),
-      teachers: accessibleTeachers.map(t => hideOwnHandoffNotes(user, t)),
-      pendingCandidates: pendingCandidates.map(t => hideOwnHandoffNotes(user, t)),
-      submissions: submissions.filter((s) => accessibleIds.has(s.teacherId)),
-      leaveRequests: leaveRequests.filter((l) => accessibleIds.has(l.teacherId)),
+      teachers: accessibleTeachers.map(t => selfTeacherProfile(user, t)),
+      pendingCandidates: pendingCandidates.map(t => selfTeacherProfile(user, t)),
+      submissions: activityForViewer(submissions),
+      leaveRequests: activityForViewer(leaveRequests),
     });
   } catch (err) {
     console.error("GET /api/preservice error:", err);
@@ -336,7 +389,7 @@ export async function PATCH(req: NextRequest) {
 
     const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
     if (!teacher) return NextResponse.json({ error: "学员档案不存在" }, { status: 404 });
-    if (!canAccessTeacher(user, teacher)) {
+    if (!canAccessTeacher(user, teacher) || !permitsProject(user, "score_preservice", teacher.project)) {
       return NextResponse.json({ error: "无权为非管辖项目学员录入职前评分" }, { status: 403 });
     }
 
@@ -395,7 +448,7 @@ export async function PUT(req: NextRequest) {
       if (!teacherId) continue;
 
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
-      if (!teacher || !canAccessTeacher(user, teacher)) continue;
+      if (!teacher || !canAccessTeacher(user, teacher) || !permitsProject(user, "score_preservice", teacher.project)) continue;
 
       if (teacher.stage !== "职前培训中" || teacher.pendingTransferProject ||
           (r.cohortId !== undefined && r.cohortId !== teacher.cohortId) ||
@@ -436,6 +489,15 @@ export async function PUT(req: NextRequest) {
 // 先锁定仍在原轮次的档案，避免旧页面在分班或拍板后覆盖当前汇总。
 function saveCurrentScores(teacher: {id:string;updatedAt:Date}, params: Parameters<typeof upsertEnrollmentAndSyncSnapshot>[1]) {
   return prisma.$transaction(async tx => {
+    if (params.cohortId && !await claimOpenCohort(tx,params.cohortId)) {
+      // Historical corrections may update the original enrollment, never fabricate a new one.
+      const key = params.teacherId + "_" + params.cohortId + "_" + params.round;
+      const original = await tx.preServiceEnrollment.findUnique({where:{uniqueKey:key},select:{id:true,updatedAt:true}});
+      if (!original || !(await tx.preServiceEnrollment.updateMany({
+        where:{id:original.id,uniqueKey:key,teacherId:params.teacherId,cohortId:params.cohortId,round:params.round,
+          updatedAt:original.updatedAt},data:{updatedAt:original.updatedAt},
+      })).count) return null;
+    }
     const claim = await tx.teacherProfile.updateMany({
       where: {id:teacher.id, updatedAt:teacher.updatedAt, stage:"职前培训中",
         cohortId:params.cohortId, trainingRound:params.round, pendingTransferProject:""},
@@ -465,103 +527,151 @@ async function switchEnrollment(tx: Prisma.TransactionClient, e: PreServiceEnrol
 const conflict = () => NextResponse.json({error:"阶段、期次或轮次已变化，请刷新后重试"}, {status:409});
 
 export async function POST(req: NextRequest) {
+  let reviewing = false;
   try {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const body = await req.json();
     const action = String(body.action || "");
+    reviewing = action === "review_leave" || action === "review_reflection";
 
     // 1. 新师本人在线提交心得 / 请假（替代 163 邮件手工抄送 7 人）
     if (action === "submit_reflection" || action === "submit_leave") {
       if (!userHasRole(user, "new_teacher") || !user.teacherProfileId) {
         return NextResponse.json({ error: "仅在训新师本人可在线提交心得与请假" }, { status: 403 });
       }
-      const selfTeacher = await prisma.teacherProfile.findUnique({
-        where: { id: user.teacherProfileId },
-      });
-      if (!selfTeacher) {
-        return NextResponse.json({ error: "未关联新师档案" }, { status: 404 });
+      const teacherId = user.teacherProfileId;
+      const expectedCohortId = typeof body.cohortId === "string" ? body.cohortId.trim() : "";
+      const expectedRound = body.trainingRound;
+      if (!expectedCohortId || !Number.isSafeInteger(expectedRound) || expectedRound < 1) {
+        return NextResponse.json({ error: "缺少职前期次或轮次，请刷新页面后重新填写。" }, { status: 409 });
       }
+      const key = body.idempotencyKey;
+      if (key !== undefined && (typeof key !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(key)))
+        return NextResponse.json({error:"未能核对这次提交，请重新打开页面。"}, {status:400});
+      const receiptId = key ? "pre_" + createHash("sha256")
+        .update(JSON.stringify([user.id, teacherId, action, key])).digest("hex") : undefined;
+      const changed = () => ({response:NextResponse.json({error:"内容或期次已变化，请先核对上一次提交。"}, {status:409})});
+      const result = await prisma.$transaction(async tx => {
+        // 首次写入和结营共用写锁。同一单据原样重试只返回原记录，不再发通知。
+        const open = await claimOpenCohort(tx, expectedCohortId);
+        const selfTeacher = await tx.teacherProfile.findUnique({
+          where: { id: teacherId },
+        });
+        if (!selfTeacher) {
+          return { response: NextResponse.json({ error: "未关联新师档案" }, { status: 404 }) };
+        }
 
-      const activeEnrollment = selfTeacher.cohortId
-        ? await prisma.preServiceEnrollment.findUnique({
-            where: {
-              uniqueKey: `${selfTeacher.id}_${selfTeacher.cohortId}_${selfTeacher.trainingRound || 1}`,
+        if (selfTeacher.stage !== "职前培训中" || !selfTeacher.cohortId) {
+          return { response: NextResponse.json({ error: "当前没有可提交的职前报名，请刷新或联系师训老师核对。" }, { status: 409 }) };
+        }
+
+        if (selfTeacher.cohortId !== expectedCohortId || (selfTeacher.trainingRound || 1) !== expectedRound) {
+          return { response: NextResponse.json({ error: "职前期次或轮次已变更，请刷新页面、核对新期次后重新填写。" }, { status: 409 }) };
+        }
+        const activeEnrollment = await tx.preServiceEnrollment.findUnique({
+          where: { uniqueKey: `${selfTeacher.id}_${expectedCohortId}_${expectedRound}` },
+        });
+        if (!activeEnrollment || activeEnrollment.status !== "已入营") {
+          return { response: NextResponse.json({ error: "当前没有可提交的职前报名，请刷新或联系师训老师核对。" }, { status: 409 }) };
+        }
+
+        const targets = [
+          { role: "trainer", project: selfTeacher.project },
+          { role: "training_lead" },
+          { role: "training_specialist" },
+        ];
+
+        if (action === "submit_reflection") {
+          const courseTitle = String(body.courseTitle || "").trim();
+          const content = String(body.content || "").trim();
+          if (!courseTitle || !content) {
+            return { response: NextResponse.json({ error: "请填写课程主题与学习心得" }, { status: 400 }) };
+          }
+          if (receiptId) {
+            const submission = await tx.preServiceSubmission.findUnique({where:{id:receiptId}});
+            if (submission) {
+              if (submission.teacherId !== teacherId || submission.enrollmentId !== activeEnrollment.id ||
+                  submission.content !== content || submission.courseTitle !== courseTitle ||
+                  submission.dayLabel !== String(body.dayLabel || "Day1") ||
+                  submission.attachmentUrl !== String(body.attachmentUrl || "") ||
+                  submission.attachmentName !== String(body.attachmentName || "")) return changed();
+              return {response:NextResponse.json({submission,replayed:true})};
+            }
+          }
+          if (!open) return {response:NextResponse.json({error:"本期已结营，不能提交新心得。"}, {status:409})};
+          const submission = await tx.preServiceSubmission.create({
+            data: {
+              id:receiptId,
+              teacherId: selfTeacher.id,
+              enrollmentId: activeEnrollment.id,
+              courseTitle,
+              dayLabel: String(body.dayLabel || "Day1"),
+              content,
+              attachmentUrl: String(body.attachmentUrl || ""),
+              attachmentName: String(body.attachmentName || ""),
             },
-          })
-        : null;
-
-      const targets = [
-        { role: "trainer", project: selfTeacher.project },
-        { role: "training_lead" },
-        { role: "training_specialist" },
-        { role: "project_supervisor", project: selfTeacher.project },
-        { role: "project_manager", project: selfTeacher.project },
-        { role: "teaching_center_mgr" },
-      ];
-
-      if (action === "submit_reflection") {
-        const courseTitle = String(body.courseTitle || "").trim();
-        const content = String(body.content || "").trim();
-        if (!courseTitle || !content) {
-          return NextResponse.json({ error: "请填写课程主题与学习心得" }, { status: 400 });
+          });
+          return { response: NextResponse.json({ submission }, { status: 201 }), notify: () => notifyBusinessEvent({
+            eventType: "preservice_submission",
+            title: `新师培训心得提交：${selfTeacher.name}（${selfTeacher.project}）`,
+            body: `${body.dayLabel || "Day1"} · 《${courseTitle}》`,
+            linkUrl: "/preservice",
+            severity: "info",
+            targets,
+            webhookLines: [
+              `新师：${selfTeacher.name}（${selfTeacher.project}）`,
+              `课程：《${courseTitle}》（${body.dayLabel || "Day1"}）`,
+              "已在线提交至职前工作台，无需手工查收 163 邮件",
+            ],
+          }) };
+        } else {
+          const leaveDate = String(body.leaveDate ?? "").trim();
+          if (!isCalendarDate(leaveDate)) {
+            return {response: NextResponse.json({error:"请核对请假日期。"}, {status:400})};
+          }
+          const reason = String(body.reason || "").trim();
+          if (!reason) {
+            return { response: NextResponse.json({ error: "请填写请假原因" }, { status: 400 }) };
+          }
+          if (receiptId) {
+            const leave = await tx.leaveRequest.findUnique({where:{id:receiptId}});
+            if (leave) {
+              if (leave.teacherId !== teacherId || leave.enrollmentId !== activeEnrollment.id ||
+                  leave.leaveDate !== leaveDate || leave.reason !== reason ||
+                  leave.proofNote !== String(body.proofNote || "")) return changed();
+              return {response:NextResponse.json({leave,replayed:true})};
+            }
+          }
+          if (!open) return {response:NextResponse.json({error:"本期已结营，不能提交新请假申请。"}, {status:409})};
+          const leave = await tx.leaveRequest.create({
+            data: {
+              id:receiptId,
+              teacherId: selfTeacher.id,
+              enrollmentId: activeEnrollment.id,
+              leaveDate,
+              reason,
+              proofNote: String(body.proofNote || ""),
+            },
+          });
+          return { response: NextResponse.json({ leave }, { status: 201 }), notify: () => notifyBusinessEvent({
+            eventType: "preservice_leave",
+            title: `职前请假申请待批：${selfTeacher.name}（${selfTeacher.project} · ${leaveDate}）`,
+            body: "请在职前训练营工作台查看安排。",
+            linkUrl: "/preservice",
+            severity: "warning",
+            targets,
+            webhookLines: [
+              `申请人：${selfTeacher.name}（${selfTeacher.project}）`,
+              `请假日期：${leaveDate}`,
+              "请在职前训练营工作台核对安排。",
+            ],
+          }) };
         }
-        const submission = await prisma.preServiceSubmission.create({
-          data: {
-            teacherId: selfTeacher.id,
-            enrollmentId: activeEnrollment?.id ?? null,
-            courseTitle,
-            dayLabel: String(body.dayLabel || "Day1"),
-            content,
-            attachmentUrl: String(body.attachmentUrl || ""),
-            attachmentName: String(body.attachmentName || ""),
-          },
-        });
-        await notifyBusinessEvent({
-          eventType: "preservice_submission",
-          title: `新师培训心得提交：${selfTeacher.name}（${selfTeacher.project}）`,
-          body: `${body.dayLabel || "Day1"} · 《${courseTitle}》`,
-          linkUrl: "/preservice",
-          severity: "info",
-          targets,
-          webhookLines: [
-            `新师：${selfTeacher.name}（${selfTeacher.project}）`,
-            `课程：《${courseTitle}》（${body.dayLabel || "Day1"}）`,
-            "已在线提交至职前工作台，无需手工查收 163 邮件",
-          ],
-        });
-        return NextResponse.json({ submission }, { status: 201 });
-      } else {
-        const leaveDate = String(body.leaveDate || new Date().toISOString().slice(0, 10)).trim();
-        const reason = String(body.reason || "").trim();
-        if (!reason) {
-          return NextResponse.json({ error: "请填写请假原因" }, { status: 400 });
-        }
-        const leave = await prisma.leaveRequest.create({
-          data: {
-            teacherId: selfTeacher.id,
-            enrollmentId: activeEnrollment?.id ?? null,
-            leaveDate,
-            reason,
-            proofNote: String(body.proofNote || ""),
-          },
-        });
-        await notifyBusinessEvent({
-          eventType: "preservice_leave",
-          title: `职前请假申请待批：${selfTeacher.name}（${selfTeacher.project} · ${leaveDate}）`,
-          body: reason,
-          linkUrl: "/preservice",
-          severity: "warning",
-          targets,
-          webhookLines: [
-            `申请人：${selfTeacher.name}（${selfTeacher.project}）`,
-            `请假日期：${leaveDate} · 原因：${reason}`,
-            "已按项目抄送链自动提醒培训师、师训中心、项目负责及教管经理",
-          ],
-        });
-        return NextResponse.json({ leave }, { status: 201 });
-      }
+      }, { isolationLevel: "Serializable" });
+      if (result.notify) await result.notify();
+      return result.response;
     }
 
     // 2. 培训师 / 师训点评心得与审批请假
@@ -576,34 +686,54 @@ export async function POST(req: NextRequest) {
       if (!id) return NextResponse.json({ error: "缺少记录 ID" }, { status: 400 });
       const now = new Date().toISOString().slice(0, 16).replace("T", " ");
 
+      const missingEnrollment = () => NextResponse.json({error:"这条旧记录未能对应到本人的原报名，请联系师训核对。"}, {status:409});
       if (action === "review_reflection") {
         const existing = await prisma.preServiceSubmission.findUnique({
           where: { id },
-          include: { teacher: true },
+          include: { teacher: true, enrollment:{select:{teacherId:true}} },
         });
-        if (!existing || !canAccessTeacher(user, existing.teacher)) {
+        if (!existing || !canAccessTeacher(user, existing.teacher) ||
+            !(permitsProject(user, "score_preservice", existing.teacher.project) ||
+              permitsProject(user, "approve_preservice_exception", existing.teacher.project))) {
           return NextResponse.json({ error: "记录不存在或无权操作" }, { status: 404 });
         }
+        if (existing.enrollment?.teacherId !== existing.teacherId) return missingEnrollment();
+        const reviewerComment = typeof body.reviewerComment === "string" ? body.reviewerComment.trim() : "";
+        if (!reviewerComment) return NextResponse.json({error:"请先填写批注，原批注未修改。"}, {status:400});
+        if (reviewerComment === existing.reviewerComment.trim()) {
+          const {teacher: _teacher, enrollment: _enrollment, ...submission} = existing;
+          return NextResponse.json({submission, unchanged:true});
+        }
+        if ((body.previousComment ?? "") !== existing.reviewerComment ||
+            (body.previousReviewedAt ?? null) !== existing.reviewedAt) {
+          return NextResponse.json({error:"这份心得已有新批注，请刷新核对后再修改。"}, {status:409});
+        }
         const updated = await prisma.preServiceSubmission.update({
-          where: { id },
-          data: {
-            reviewerComment: String(body.reviewerComment || "").trim() || "已阅，继续加油",
-            reviewedBy: user.name,
-            reviewedAt: now,
-          },
+          where: {id, enrollmentId:existing.enrollmentId, reviewerComment:existing.reviewerComment, reviewedAt:existing.reviewedAt},
+          data: {reviewerComment, reviewedBy:user.name, reviewedAt:new Date().toISOString()},
         });
         return NextResponse.json({ submission: updated });
       } else {
         const existing = await prisma.leaveRequest.findUnique({
           where: { id },
-          include: { teacher: true },
+          include: { teacher: true, enrollment:{select:{teacherId:true}} },
         });
-        if (!existing || !canAccessTeacher(user, existing.teacher)) {
+        if (!existing || !canAccessTeacher(user, existing.teacher) ||
+            !(permitsProject(user, "score_preservice", existing.teacher.project) ||
+              permitsProject(user, "approve_preservice_exception", existing.teacher.project))) {
           return NextResponse.json({ error: "请假申请不存在或无权操作" }, { status: 404 });
         }
-        const nextStatus = body.status === "已驳回" ? "已驳回" : "已批准";
+        if (existing.enrollment?.teacherId !== existing.teacherId) return missingEnrollment();
+        if (body.status !== "已批准" && body.status !== "已驳回") {
+          return NextResponse.json({error:"请明确选择批准或驳回。"}, {status:400});
+        }
+        if (existing.status !== "待审批") {
+          return NextResponse.json({error:"这条请假已处理，未重复通知。请刷新核对结果。"}, {status:409});
+        }
+        const nextStatus = body.status;
+        // Only the successful write may send a result notification.
         const updated = await prisma.leaveRequest.update({
-          where: { id },
+          where: { id, enrollmentId:existing.enrollmentId, status:"待审批" },
           data: {
             status: nextStatus,
             reviewerName: user.name,
@@ -654,13 +784,15 @@ export async function POST(req: NextRequest) {
         include: { template: true },
       });
       if (!cohort) return NextResponse.json({ error: "目标期次不存在" }, { status: 404 });
+      if (cohort.status !== "进行中") return conflict();
 
       const accounts: Array<{ name: string; username: string }> = [];
       let enrolled = 0, unchanged = 0, rejected = 0;
       for (const tid of new Set<string>(teacherIds)) {
         const result = await prisma.$transaction(async tx => {
+          if (!await claimOpenCohort(tx,cohortId)) return "rejected";
           const t = await tx.teacherProfile.findUnique({where:{id:tid}});
-          if (!t || !canAccessTeacher(user,t)) return "rejected";
+          if (!t || !canAccessTeacher(user,t) || !permitsProject(user,"manage_cohorts",t.project)) return "rejected";
           if (body.rounds && body.rounds[tid] !== t.trainingRound) return "rejected";
           if (t.stage === "职前培训中" && t.cohortId === cohortId) return "unchanged";
           if (!["待入营","二培待分班"].includes(t.stage)) return "rejected";
@@ -677,6 +809,7 @@ export async function POST(req: NextRequest) {
             where: {uniqueKey}, update: {status:"已入营"},
             create: {uniqueKey, teacherId:tid, cohortId, round},
           });
+          await retireTrainer(tx,{...t,cohortId},user,"重新分班",true);
           await switchEnrollment(tx,enrollment);
           return {name:t.name, account:await ensureNewTeacherAccount(t,tx)};
         });
@@ -726,6 +859,7 @@ export async function POST(req: NextRequest) {
         let count = 0;
         const targets = await tx.teacherProfile.findMany({where:{id:{in:ids}}, include:entryInclude});
         if (targets.length !== new Set(ids).size || targets.some(t => !canAccessTeacher(user,t) ||
+          !permitsProject(user,"approve_preservice_exception",t.project) ||
           t.stage !== "职前培训中" || t.pendingTransferProject || !t.cohort ||
           (body.sourceCohortId !== undefined && t.cohortId !== body.sourceCohortId) ||
           (body.trainingRound !== undefined && t.trainingRound !== body.trainingRound) || examEntry(t).eligible)) return conflict();
@@ -741,6 +875,7 @@ export async function POST(req: NextRequest) {
               finalDecisionAt: new Date().toISOString().slice(0, 10),
             },
           });
+          await retireTrainer(tx,t,user,"结束职前培训");
           await deactivateTeacherAccount(tid, tx);
           count++;
         }
@@ -748,7 +883,8 @@ export async function POST(req: NextRequest) {
       }
 
       const t = await tx.teacherProfile.findUnique({where:{id:teacherId}});
-      if (!t || !canAccessTeacher(user,t))
+      if (!t || !canAccessTeacher(user,t) || !permitsProject(user,
+          action === "revert_enroll" || action === "transfer_cohort" ? "manage_cohorts" : "approve_preservice_exception", t.project))
         return NextResponse.json({error:"学员不存在或无权操作"}, {status:404});
       const expected = action === "restore_dropout" ? "职前淘汰" : "职前培训中";
       if (t.stage !== expected || t.pendingTransferProject || t.admissionGate === "rejected" ||
@@ -770,11 +906,6 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
-        if (t.cohortId) {
-          await tx.preServiceEnrollment.deleteMany({
-            where: { teacherId, cohortId: t.cohortId, round },
-          });
-        }
         const revertedStage = round > 1 ? "二培待分班" : "待入营";
         await tx.teacherProfile.update({
           where: { id: teacherId, updatedAt:t.updatedAt },
@@ -786,6 +917,12 @@ export async function POST(req: NextRequest) {
             admissionGate: "",
           },
         });
+        await retireTrainer(tx,t,user,"撤回入班",true);
+        if (t.cohortId) {
+          await tx.preServiceEnrollment.deleteMany({
+            where: { teacherId, cohortId: t.cohortId, round },
+          });
+        }
         return NextResponse.json({ success: true, stage: revertedStage });
       }
 
@@ -807,6 +944,7 @@ export async function POST(req: NextRequest) {
             finalDecisionAt: new Date().toISOString().slice(0, 10),
           },
         });
+        await retireTrainer(tx,t,user,"未入营");
         await deactivateTeacherAccount(teacherId, tx);
         return NextResponse.json({ success: true });
       }
@@ -821,13 +959,15 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "学员或目标期次不存在" }, { status: 404 });
         }
         if (!userHasPermission(user, "manage_cohorts")) return NextResponse.json({error:"无权调期"}, {status:403});
+        if (!await claimOpenCohort(tx,targetCohortId)) return conflict();
         if (targetCohortId === t.cohortId) return NextResponse.json({success:true,cohortName:cohort.name});
         const round = t.trainingRound || 1;
-        if (t.cohortId && t.cohortId !== targetCohortId) {
-          await tx.preServiceEnrollment.updateMany({
-            where: { teacherId, cohortId: t.cohortId, round },
-            data: { status: "请假调期" },
-          });
+        const previous = t.cohortId && await tx.preServiceEnrollment.updateMany({
+          where: { teacherId, cohortId: t.cohortId, round },
+          data: { status: "请假调期" },
+        });
+        if ((!previous || !previous.count) && await tx.finalExamRecord.count({ where: { teacherId, round } })) {
+          return NextResponse.json({ error: "原报名缺失，无法区分已有评分的期次，请先核对原报名再调期" }, { status: 409 });
         }
         const target = await tx.preServiceEnrollment.upsert({
           where: { uniqueKey: `${teacherId}_${targetCohortId}_${round}` },
@@ -850,6 +990,8 @@ export async function POST(req: NextRequest) {
             campStatus: "已报到",
           },
         });
+        await retireTrainer(tx,t,user,"调出原期次");
+        await retireTrainer(tx,{...t,cohortId:targetCohortId},user,"重新调入",true);
         await switchEnrollment(tx,target);
         await tx.configAuditLog.create({
           data: {
@@ -879,11 +1021,13 @@ export async function POST(req: NextRequest) {
             finalDecisionAt: new Date().toISOString().slice(0, 10),
           },
         });
+        await retireTrainer(tx,t,user,"退营");
         await deactivateTeacherAccount(teacherId, tx);
         return NextResponse.json({ success: true });
       }
 
       if (action === "restore_dropout") {
+        if (t.cohortId && !await claimOpenCohort(tx,t.cohortId)) return conflict();
         const nextStage = t.cohortId ? "职前培训中" : t.trainingRound > 1 ? "二培待分班" : "待入营";
         if (t.cohortId) {
           await tx.preServiceEnrollment.updateMany({
@@ -899,6 +1043,7 @@ export async function POST(req: NextRequest) {
             finalDecisionStatus: "待定",
           },
         });
+        await retireTrainer(tx,t,user,"退营后重新入营",true);
         await ensureNewTeacherAccount({
           id: t.id,
           candidateCode: t.candidateCode,
@@ -940,7 +1085,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "不支持的训练营操作类型" }, { status: 400 });
     });
   } catch (err) {
-    if (err && typeof err === "object" && "code" in err && err.code === "P2025") return conflict();
+    if (err && typeof err === "object" && "code" in err && (err.code === "P2025" || err.code === "P2034" || err.code === "P2002")) {
+      return reviewing ? NextResponse.json({error:"记录已经变化，请刷新核对最新结果。"}, {status:409}) : conflict();
+    }
     console.error("POST /api/preservice error:", err);
     return NextResponse.json({ error: "执行训练营调度失败" }, { status: 500 });
   }

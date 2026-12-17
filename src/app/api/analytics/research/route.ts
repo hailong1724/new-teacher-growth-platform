@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {getSessionUser,userHasPermission,getScopedProjects,hasGlobalTeacherScope} from "@/lib/auth";
 import {prisma} from "@/lib/prisma";
 import {businessDate} from "@/lib/retention";
+import {preHireCoverage} from "@/lib/preservice-coverage";
 import {readStudy,runStudy,realLogTypes} from "@/lib/research";
 
 const fail=(error:string,status=400)=>NextResponse.json({error},{status});
@@ -44,6 +45,21 @@ export async function POST(req:NextRequest){
     return NextResponse.json(await prisma.researchPlan.create({data:{...data,ownerId:a.ownerId},select:{id:true}}));
   }
   if(body.action!=="run")return fail("未知操作");
+  if(c.axis==="preservice_evidence") {
+    // 同时约束当前档案和首次入职项目；调岗不把原项目资料带到接收方。
+    const people=await prisma.teacherProfile.findMany({where:{
+      ...a.where,...(a.where.project?{careerEvents:{some:{kind:"入职",...a.where}}}:{})
+    }, select:{
+      stage:true,onboardDate:true,project:true,classRole:true,cohortId:true,trainingRound:true,
+      churnRecord:{select:{leaveDate:true}},
+      careerEvents:{where:{kind:{in:["入职","归属变更"]}},select:{kind:true,occurredOn:true,project:true,classRole:true}},
+      enrollments:{select:{cohortId:true,round:true,status:true,createdAt:true,updatedAt:true}},
+      finalExams:{select:{cohortId:true,round:true,createdAt:true,judgeId:true,judgeName:true,drawGroup:true,examRole:true,
+        teachingContent:true,teachingForm:true,teachingState:true}},
+      teachingMetrics:{select:{period:true,renewalCount:true,renewalBase:true}},
+    }});
+    return NextResponse.json(preHireCoverage(people,c,businessDate()),{headers:{"Cache-Control":"private, no-store"}});
+  }
   const teachers=await prisma.teacherProfile.findMany({where:a.where,select:{
     stage:true,onboardDate:true,churnRecord:{select:{leaveDate:true}},
     probationReview:{select:{status:true,supervisorDecision:true,approvedAt:true,isExcellent:true}},

@@ -1,14 +1,26 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
-import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
-import { displayRoleLabel } from "@/lib/ui-copy";
+import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { BentoCard, SelectField, SmoothDisclosure, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
+import { parseWorkbookForImport } from "@/lib/import-parser";
+import { candidatePreviewInput, candidatePreviewMessages, CANDIDATE_PREVIEW_LIMIT, type CandidatePreviewReport } from "@/lib/candidate-preview";
+import { formatCohortMeta } from "@/lib/project-cohort";
+import { candidateBatchMessages, planCandidateRow, summarizeCandidateBatches } from "@/lib/candidate-import-batch";
 import { allowedImportKinds, type ImportKind } from "@/lib/rbac";
+import { displayRoleLabel } from "@/lib/ui-copy";
+
+interface CohortOption {
+  id: string;
+  name: string;
+  mode: string;
+  status: string;
+  startDate: string;
+}
 
 const IMPORT_LABELS: Record<ImportKind, string> = {
   candidates: "候选人与测评",
@@ -18,12 +30,15 @@ const IMPORT_LABELS: Record<ImportKind, string> = {
   judge: "评委打分表",
 };
 
+const CORE_PROJECTS = ["双语故事", "宝贝素养", "科学素养", "人文素养"] as const;
+
 const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; rows: Array<Record<string, unknown>> }> = {
   candidates: {
-    filename: "候选人与GPI导入模板.xlsx",
+    filename: "候选人与测评导入模板.xlsx",
     sheet: "候选人建档",
     rows: [
       {
+        职前批次: "FY27Q2-一期",
         候选人编号: "C20261201",
         姓名: "王小雨",
         性别: "女",
@@ -45,8 +60,8 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
         报考项目: "宝贝素养",
         定岗: "主班",
         当前阶段: "待入营",
-        GPI推荐等级: "强烈推荐",
-        心理风险等级: "低",
+        测评推荐等级: "强烈推荐",
+        情绪适应评估: "低",
         GPI基础分: 7.6,
         GPI抗压性: 7.2,
         GPI意志力: 7.5,
@@ -94,10 +109,14 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
         S1学员: 20,
         S2学员: 14,
         L1学员: 8,
-        实到人次: 195, 应到人次: 200,
-        成交人数: 97, 体验到课人数: 200,
-        续班人数: 41, 应续班人数: 50,
-        退班人数: 3, 可退班在读人数: 200,
+        实到人次: 195,
+        应到人次: 200,
+        成交人数: 97,
+        体验到课人数: 200,
+        续班人数: 41,
+        应续班人数: 50,
+        退班人数: 3,
+        可退班在读人数: 200,
         出勤率: 97.5,
         体验课转化率: 48.5,
         续班率: 82.0,
@@ -114,11 +133,15 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
     sheet: "终试抽签",
     rows: [
       {
+        职前批次: "FY27Q2-一期",
+        序号: 1,
         候选人编号: "C20261201",
         姓名: "王小雨",
         性别: "女",
         年龄: 24,
-        岗位: "宝贝素养",
+        报考项目: "宝贝素养",
+        岗位: "主班",
+        分组: "双语故事+宝贝素养",
         毕业院校: "北京师范大学",
         学校标签: "指定师范类",
         最高学历: "本科",
@@ -132,6 +155,7 @@ const TEMPLATE_EXAMPLES: Record<ImportKind, { filename: string; sheet: string; r
     sheet: "评委打分",
     rows: [
       {
+        职前批次: "FY27Q2-一期",
         候选人编号: "C04523092",
         姓名: "林晓晴",
         分组: "双语故事+宝贝素养",
@@ -159,11 +183,121 @@ export default function SettingsImportPage() {
 function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
   const { user } = useAuth();
   const [importType, setImportType] = useState<ImportKind>(allowedKinds[0]);
+  const [cohorts, setCohorts] = useState<CohortOption[]>([]);
+  const [cohortMode, setCohortMode] = useState<"auto" | "custom" | string>("auto");
+  const [customCohortName, setCustomCohortName] = useState("");
+  const [defaultProject, setDefaultProject] = useState("");
+  const [historicalArchive, setHistoricalArchive] = useState(false);
+
   const [previewRows, setPreviewRows] = useState<Array<Record<string, unknown>>>([]);
   const [fileName, setFileName] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState(0);
+  const [candidateOrigins, setCandidateOrigins] = useState<Array<{ file: string; sheet: string; row: number; inferredCohort: string }>>([]);
+  const [candidateCheck, setCandidateCheck] = useState<{ report: CandidatePreviewReport; rows: typeof previewRows; selected: string } | null>(null);
+  const [candidateConfirmOpen, setCandidateConfirmOpen] = useState(false);
+  const [candidateReceipt, setCandidateReceipt] = useState<{ cohortName: string; count: number }[]>([]);
+  const [candidateRejected, setCandidateRejected] = useState<{ row: number; reason: string }[]>([]);
+  const [candidateReviewError, setCandidateReviewError] = useState("");
+  const [candidateChecking, setCandidateChecking] = useState(false);
+  const reviewRequest = useRef<AbortController | null>(null);
+  const fileReadId = useRef(0);
+  const importInFlight = useRef(false);
+  const [parseSummary, setParseSummary] = useState<{
+    formatLabel: string;
+    detectedCohort: string;
+    detectedProject: string;
+    skippedBlankSheets: number;
+  } | null>(null);
+  const [examReviewRows, setExamReviewRows] = useState<Array<{row:number; reason:string}>>([]);
   const [importMsg, setImportMsg] = useState("");
   const [importErr, setImportErr] = useState("");
   const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/cohorts")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.cohorts)) {
+          setCohorts(data.cohorts);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const showCohortOptions = importType === "candidates" || importType === "draw" || importType === "judge";
+  const resolvedTargetCohort =
+    cohortMode === "auto"
+      ? ""
+      : cohortMode === "custom"
+        ? customCohortName.trim()
+        : cohortMode;
+  const chosenCohortId = cohortMode !== "auto" && cohortMode !== "custom"
+    ? cohorts.find(cohort => cohort.name === resolvedTargetCohort)?.id
+    : undefined;
+  const candidateReview = candidateCheck?.rows === previewRows && candidateCheck.selected === resolvedTargetCohort
+    ? candidateCheck.report : null;
+  const candidatePlans = useMemo(() => importType === "candidates"
+    ? previewRows.map((row, index) => planCandidateRow(row, resolvedTargetCohort, candidateOrigins[index]?.inferredCohort))
+    : [], [importType, previewRows, resolvedTargetCohort, candidateOrigins]);
+  const possibleBatches = useMemo(() => summarizeCandidateBatches(candidatePlans), [candidatePlans]);
+  const blockedBatchRows = useMemo(() => candidatePlans.flatMap((plan, index) =>
+    plan.issue ? [{ index, issue: plan.issue }] : []
+  ), [candidatePlans]);
+  const eligibleBatchRows = candidatePlans.length - blockedBatchRows.length;
+  const formatCandidateOrigin = (index: number) => {
+    const origin = candidateOrigins[index];
+    return origin ? `${origin.file} / ${origin.sheet} / 第 ${origin.row} 行` : `预览第 ${index + 1} 行`;
+  };
+
+  useEffect(() => {
+    setCandidateCheck(null);
+    setCandidateReviewError("");
+    setCandidateChecking(false);
+    setCandidateConfirmOpen(false);
+    setCandidateReceipt([]);
+    setCandidateRejected([]);
+    if (importType === "candidates") {
+      setImportMsg("");
+    }
+    return () => reviewRequest.current?.abort();
+  }, [importType, previewRows, resolvedTargetCohort]);
+
+  const handleCandidatePreview = async () => {
+    if (candidateChecking || importing || importType !== "candidates" || !previewRows.length) return;
+    if (previewRows.length > CANDIDATE_PREVIEW_LIMIT) {
+      setCandidateReviewError(`每次最多检查 ${CANDIDATE_PREVIEW_LIMIT} 行，请分成几批再选。`);
+      return;
+    }
+    reviewRequest.current?.abort();
+    const controller = new AbortController();
+    reviewRequest.current = controller;
+    setCandidateChecking(true);
+    setCandidateCheck(null);
+    setCandidateReviewError("");
+    try {
+      const response = await fetch("/api/import/candidate-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rows: previewRows.map((row, index) => candidatePreviewInput(row, candidateOrigins[index]?.inferredCohort)),
+          selectedCohort: resolvedTargetCohort,
+        }),
+        signal: controller.signal,
+      });
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (!response.ok) setCandidateReviewError(data.error || "暂时没能完成检查，未写入资料。");
+      else setCandidateCheck({ report: data, rows: previewRows, selected: resolvedTargetCohort });
+    } catch {
+      if (!controller.signal.aborted) setCandidateReviewError("未收到检查结果，请重试。检查不会写入资料。");
+    } finally {
+      if (!controller.signal.aborted) setCandidateChecking(false);
+    }
+  };
 
   const handleDownloadTemplate = () => {
     const meta = TEMPLATE_EXAMPLES[importType];
@@ -175,50 +309,125 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
-    setFileName(file.name);
+    const files = input.files ? Array.from(input.files) : [];
+    if (!files.length) return;
+    const readId = ++fileReadId.current;
+    reviewRequest.current?.abort();
+    setFileName(files.length === 1 ? files[0].name : `${files[0].name} 等 ${files.length} 份文件`);
+    setSelectedFiles(files.length);
+    setCandidateOrigins([]);
     setPreviewRows([]);
+    setParseSummary(null);
+    setExamReviewRows([]);
     setImportMsg("");
     setImportErr("");
+
     try {
-      const buf = await file.arrayBuffer();
-      if (!input.isConnected || input.files?.[0] !== file) return;
-      const wb = XLSX.read(buf, { type: "array" });
-      const firstSheet = wb.Sheets[wb.SheetNames[0]];
-      const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "" });
-      if (!json.length) setImportErr("表格中没有可导入的资料，请检查第一张工作表。");
-      setPreviewRows(json);
+      const mergedRows: Array<Record<string, unknown>> = [];
+      const origins: typeof candidateOrigins = [];
+      const formats = new Set<string>();
+      const detectedCohorts = new Set<string>();
+      const detectedProjects = new Set<string>();
+      const warnings: string[] = [];
+      let totalSkippedBlank = 0;
+
+      for (const file of files) {
+        const buf = await file.arrayBuffer();
+        if (fileReadId.current !== readId || !input.isConnected) return;
+        const wb = XLSX.read(buf, { type: "array" });
+        const parsed = parseWorkbookForImport(wb, importType, file.name, {
+          defaultCohortName: importType === "candidates" ? undefined : resolvedTargetCohort || undefined,
+          defaultProject: defaultProject || undefined,
+        });
+        mergedRows.push(...parsed.rows);
+        if (importType === "candidates") {
+          for (const origin of parsed.rowOrigins ?? []) {
+            origins.push({ file: file.name, inferredCohort: parsed.detectedCohort, ...origin });
+          }
+        }
+        formats.add(parsed.formatLabel);
+        if (parsed.detectedCohort) detectedCohorts.add(parsed.detectedCohort);
+        if (parsed.detectedProject) detectedProjects.add(parsed.detectedProject);
+        totalSkippedBlank += parsed.skippedBlankSheets;
+        warnings.push(...parsed.warnings);
+      }
+
+      if (!mergedRows.length) {
+        setImportErr(
+          warnings[0] || "表格中没有可导入的资料，请检查工作表内容或核对归属批次设置。"
+        );
+      }
+      setParseSummary({
+        formatLabel: Array.from(formats).join("、"),
+        detectedCohort: Array.from(detectedCohorts).join("、"),
+        detectedProject: Array.from(detectedProjects).join("、"),
+        skippedBlankSheets: totalSkippedBlank,
+      });
+      setCandidateOrigins(origins);
+      setPreviewRows(mergedRows);
     } catch {
-      if (input.isConnected && input.files?.[0] === file) {
+      if (fileReadId.current === readId && input.isConnected) {
         setImportErr("无法读取这份表格，请检查文件格式或重新下载模板。");
       }
     }
   };
 
   const handleImport = async () => {
-    if (importing || previewRows.length === 0) return;
+    if (importInFlight.current || !previewRows.length ||
+        (importType === "candidates" && (!candidateConfirmOpen || selectedFiles !== 1 || !eligibleBatchRows))) return;
+    importInFlight.current = true;
     setImporting(true);
+    setCandidateReceipt([]);
+    setCandidateRejected([]);
+    setExamReviewRows([]);
     setImportMsg("");
     setImportErr("");
     try {
       const res = await fetch("/api/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ importType, rows: previewRows }),
+        body: JSON.stringify({
+          importType,
+          rows: previewRows,
+          ...(importType === "candidates" ? {
+            candidateCohortHints: previewRows.map((_, index) => candidateOrigins[index]?.inferredCohort ?? ""),
+          } : {}),
+          options: showCohortOptions
+            ? {
+                cohortName: resolvedTargetCohort || undefined,
+                cohortId: importType === "candidates" ? chosenCohortId : undefined,
+                cohortStatus: historicalArchive ? "已结营" : undefined,
+                defaultProject: defaultProject || undefined,
+                allowHistoricalJudge: historicalArchive || undefined,
+              }
+            : undefined,
+        }),
       });
       const data = await res.json();
+      if ((importType === "draw" || importType === "judge" || importType === "metrics") && Array.isArray(data.reviewDetails)) {
+        setExamReviewRows(data.reviewDetails);
+      }
+      if (importType === "candidates" && res.ok) {
+        if (Array.isArray(data.reviewDetails)) setCandidateRejected(data.reviewDetails);
+        if (Array.isArray(data.importedBatches)) setCandidateReceipt(data.importedBatches);
+      }
       if (!res.ok || data.error || data.success === false) {
         setImportErr(data.error || data.message || "导入失败，请核对表格后重试。");
+      } else if (data.inserted === 0 && data.skippedInvalid > 0 && data.skipped === 0) {
+        setImportErr(data.message || "本次没有导入任何有效记录，请核对期次、人名或资料完整性。");
       } else {
         setImportMsg(data.message || "导入完成");
       }
     } catch {
       setImportErr("未收到导入结果，请先核对已有资料，再决定是否重试。");
     } finally {
+      importInFlight.current = false;
       setImporting(false);
+      setCandidateConfirmOpen(false);
     }
   };
+
+  const previewKeys = previewRows.length > 0 ? Object.keys(previewRows[0]).slice(0, 7) : [];
 
   return (
     <PageWrapper className="space-y-6 text-(--page-text)">
@@ -228,7 +437,7 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
             批量导入资料
           </h1>
           <p className="text-sm text-secondary mt-1">
-            选择资料类型，下载对应的 Excel 模板。填好后上传，核对预览再确认导入。
+            先选资料类型与归属期次，再上传标准模板、抽签助手或评委打分表，预览确认后即可导入。
           </p>
         </div>
         {user && <StatusBadge tone="neutral" label={`${user.name}（${displayRoleLabel(user.role)}）`} />}
@@ -238,19 +447,19 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
             <FileSpreadsheet className="w-5 h-5 text-(--growth-text)" />
-            Excel 模板与上传
+            选择表格类型与模板
           </h2>
           <button
             type="button"
             onClick={handleDownloadTemplate}
-            className="btn-secondary text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+            className="btn-secondary text-xs font-semibold whitespace-nowrap disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" /> 下载{IMPORT_LABELS[importType]}模板 (.xlsx)
           </button>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-          {allowedKinds.map(kind => (
+          {allowedKinds.map((kind) => (
             <button
               key={kind}
               type="button"
@@ -258,9 +467,15 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
               disabled={importing}
               onClick={() => {
                 if (kind === importType) return;
+                ++fileReadId.current;
+                reviewRequest.current?.abort();
                 setImportType(kind);
                 setFileName("");
+                setSelectedFiles(0);
+                setCandidateOrigins([]);
                 setPreviewRows([]);
+                setParseSummary(null);
+                setExamReviewRows([]);
                 setImportMsg("");
                 setImportErr("");
               }}
@@ -275,15 +490,81 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
           ))}
         </div>
 
+        {showCohortOptions && (
+          <div className="surface-subtle rounded-2xl border border-(--border-subtle) p-4 space-y-3">
+            <div className="text-sm font-bold text-(--page-text)">归属期次与历史归档设置</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <SelectField
+                label="目标职前批次"
+                value={cohortMode}
+                disabled={importing}
+                onChange={(e) => setCohortMode(e.target.value)}
+              >
+                <option value="auto">自动识别（优先读取表格列或文件名）</option>
+                {cohorts.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {formatCohortMeta(c).optionLabel}
+                  </option>
+                ))}
+                <option value="custom">手动输入新期次名称</option>
+              </SelectField>
+
+              <SelectField
+                label="默认学科项目（仅无项目列时兜底）"
+                value={defaultProject}
+                disabled={importing}
+                onChange={(e) => setDefaultProject(e.target.value)}
+              >
+                <option value="">自动识别（按文件名或姓名标签）</option>
+                {CORE_PROJECTS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </SelectField>
+            </div>
+
+            {cohortMode === "custom" && (
+              <div>
+                <label htmlFor="new-import-cohort" className="block text-xs font-semibold text-secondary mb-1">
+                  新职前批次名称（不存在时会自动建期）
+                </label>
+                <input
+                  id="new-import-cohort"
+                  type="text"
+                  disabled={importing}
+                  value={customCohortName}
+                  onChange={(e) => setCustomCohortName(e.target.value)}
+                  placeholder="例如：FY27Q1-九期-科学素养"
+                  className="input-refined w-full"
+                />
+              </div>
+            )}
+
+            <TactileCheckbox
+              checked={historicalArchive}
+              onChange={(checked) => setHistoricalArchive(checked)}
+              label="按往期已结营期次归档导入"
+              description="勾选后，新建期次会标记为已结营，同时允许补录往期评委打分表。"
+            />
+          </div>
+        )}
+
         <label className="block border-2 border-dashed border-(--brand-color) surface-brand-soft rounded-2xl p-6 text-center focus-within:ring-2 focus-within:ring-(--brand-color) hover:bg-(--surface-hover) transition-colors cursor-pointer">
           <Upload className="w-6 h-6 text-brand mx-auto mb-2" />
           <div className="text-sm font-bold text-(--page-text)">
-            {fileName ? `已选择：${fileName}（${previewRows.length} 行）` : "点击选择本地 Excel 文件"}
+            {fileName ? `已选择：${fileName}（读取到 ${previewRows.length} 行）` : "点击选择本地 Excel 文件"}
           </div>
           <div className="text-sm text-secondary mt-1">
             {importType === "churn"
               ? "仅导入历史统计，不关联在职档案或停号。请使用唯一且固定的历史记录编号，缺编号时按姓名、项目和入离职日去重。入职当天算第 1 天，离职日不得晚于今天。"
-              : "支持 .xlsx / .xls / .csv 格式，优先按编号自动去重，请核对候选人编号。"}
+              : importType === "judge"
+                ? "支持多页签竖版和标准平铺表。三项评分各选一项；二培或调过期的学员请用标准模板填写期次和当前轮次。"
+                : importType === "draw"
+                  ? "支持抽签助手原表或标准模板。请核对期次与人名；二培或调过期的学员请用标准模板填写当前轮次。已锁定的期次不补写顺位。"
+                  : importType === "candidates"
+                    ? "支持 .xlsx / .xls / .csv，只读取每份文件的首个页签。可多选做只读检查，正式导入仍需逐份选择。"
+                    : "支持 .xlsx / .xls / .csv 格式。"}
           </div>
           {importType === "metrics" && (
             <span className="mt-2 block text-xs text-secondary">
@@ -294,31 +575,49 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
             disabled={importing}
             key={importType}
             type="file"
+            multiple={importType === "candidates" || importType === "draw" || importType === "judge"}
             accept=".xlsx,.xls,.csv"
             onChange={handleFileChange}
             className="sr-only"
           />
         </label>
 
+        {parseSummary && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <StatusBadge tone="brand" label={`识别格式：${parseSummary.formatLabel}`} />
+            {parseSummary.detectedCohort && importType !== "candidates" && (
+              <StatusBadge tone="neutral" label={`识别期次：${parseSummary.detectedCohort}`} />
+            )}
+            {parseSummary.detectedProject && (
+              <StatusBadge tone="neutral" label={`识别项目：${parseSummary.detectedProject}`} />
+            )}
+            {parseSummary.skippedBlankSheets > 0 && (
+              <StatusBadge tone="neutral" label={`已自动忽略空白页签 ${parseSummary.skippedBlankSheets} 个`} />
+            )}
+          </div>
+        )}
+
         {previewRows.length > 0 && (
           <div className="space-y-3">
-            <div className="overflow-x-auto border border-(--border-subtle) rounded-xl max-h-48">
+            <div className="overflow-x-auto border border-(--border-subtle) rounded-xl max-h-64">
               <table className="w-full text-xs text-left">
-                <caption className="p-2 text-left text-secondary">仅预览前 3 行、前 6 列数据</caption>
+                <caption className="p-2 text-left text-secondary">
+                  预览前 {Math.min(previewRows.length, 5)} 条（共 {previewRows.length} 条）
+                </caption>
                 <thead className="surface-subtle border-b border-(--border-subtle)">
                   <tr>
-                    {Object.keys(previewRows[0]).slice(0, 6).map((col) => (
-                      <th key={col} className="py-1.5 px-2 font-bold text-secondary">
+                    {previewKeys.map((col) => (
+                      <th key={col} className="py-1.5 px-2 font-bold text-secondary whitespace-nowrap">
                         {col}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-(--border-subtle)">
-                  {previewRows.slice(0, 3).map((r, i) => (
+                  {previewRows.slice(0, 5).map((r, i) => (
                     <tr key={i}>
-                      {Object.keys(previewRows[0]).slice(0, 6).map((col) => (
-                        <td key={col} className="py-1.5 px-2 text-secondary truncate max-w-[140px]">
+                      {previewKeys.map((col) => (
+                        <td key={col} className="py-1.5 px-2 text-secondary truncate max-w-[160px]">
                           {String(r[col] ?? "")}
                         </td>
                       ))}
@@ -328,20 +627,129 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
               </table>
             </div>
 
+            {importType === "candidates" && (
+              <div className="rounded-xl border border-(--border-subtle) surface-subtle p-3 space-y-2">
+                <h3 className="text-sm font-bold">候选人将归属的期次</h3>
+                <p className="text-xs text-secondary">
+                  未填写期次的行会使用此处所选期次；自动识别时才参考文件名。表内写明的期次不会被覆盖。
+                </p>
+                {possibleBatches.length > 0 && (
+                  <ul aria-label="预计导入归属" className="space-y-1 text-sm">
+                    {possibleBatches.map(({ cohortName, count }) => (
+                      <li key={cohortName} className="break-words">{cohortName || "待入营，暂不分期"}：{count} 行</li>
+                    ))}
+                  </ul>
+                )}
+                {blockedBatchRows.length > 0 && (
+                  <div className="surface-danger-soft rounded-lg border p-3 text-xs space-y-2">
+                    <p role="status" className="font-bold">{blockedBatchRows.length} 行的期次需要核对，不会导入。</p>
+                    <ul aria-label="期次需要核对的候选人行" className="max-h-56 overflow-y-auto space-y-1">
+                      {blockedBatchRows.map(({ index, issue }) => (
+                        <li key={index} className="break-words">{formatCandidateOrigin(index)}：{candidateBatchMessages[issue]}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleCandidatePreview}
+                  disabled={candidateChecking || importing}
+                  className="btn-secondary text-sm font-semibold"
+                >
+                  {candidateChecking ? "正在检查…" : "只检查候选人，不导入"}
+                </button>
+                <p className="text-xs text-secondary">
+                  检查表内编号、批次和你可查看的档案。不会建档、建期、上传附件或修改任何资料。
+                </p>
+                {candidateReviewError && (
+                  <div role="alert" className="surface-danger-soft rounded-lg border p-2 text-sm">{candidateReviewError}</div>
+                )}
+                {candidateReview && (
+                  <div className="space-y-2">
+                    <p role="status" className="text-sm font-semibold">
+                      已检查 {candidateReview.total} 行，{candidateReview.rows.length} 行需要核对。
+                      {" "}未提示异常也不等于身份已确认。
+                    </p>
+                    {candidateReview.rows.length > 0 && (
+                      <ol aria-label="需要核对的候选人行" className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                        {candidateReview.rows.map(finding => {
+                          return (
+                            <li key={finding.index} className="min-w-0 rounded-lg border border-(--border-subtle) p-2 text-xs">
+                              <p className="font-semibold break-all">
+                                {formatCandidateOrigin(finding.index)}
+                              </p>
+                              <ul className="mt-1 list-disc pl-4 text-secondary space-y-1">
+                                {finding.issues.map(issue => <li key={issue}>{candidatePreviewMessages[issue]}</li>)}
+                              </ul>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <button
               type="button"
-              onClick={handleImport}
-              disabled={importing}
+              onClick={importType === "candidates" ? () => setCandidateConfirmOpen(true) : handleImport}
+              disabled={importing || candidateChecking || (importType === "candidates" && (selectedFiles !== 1 || !eligibleBatchRows))}
               className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
             >
-              {importing ? "正在导入..." : `确认去重导入（${previewRows.length} 行）`}
+              {importing ? "正在导入…" : importType === "candidates"
+                ? `核对归属并导入（${eligibleBatchRows} 行）` : `确认导入（${previewRows.length} 条）`}
             </button>
+            {importType === "candidates" && selectedFiles > 1 && (
+              <p className="text-xs text-secondary">已选多份表格，仅可一起检查；正式导入请改为单选。</p>
+            )}
           </div>
         )}
 
+        <ModalPortal open={candidateConfirmOpen} onClose={() => { if (!importInFlight.current) setCandidateConfirmOpen(false); }}>
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold">确认候选人导入的期次</h2>
+            <ul className="space-y-1 text-sm" aria-label="本次将写入的期次">
+              {possibleBatches.map(({ cohortName, count }) => (
+                <li key={cohortName} className="break-words">{cohortName || "待入营，暂不分期"}：{count} 行</li>
+              ))}
+            </ul>
+            <p className="text-sm text-secondary">
+              {blockedBatchRows.length ? `${blockedBatchRows.length} 行期次有疑问，将跳过。` : ""}
+              {" "}重复资料和其他不符合导入要求的行也不会写入。
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn-secondary" disabled={importing} onClick={() => setCandidateConfirmOpen(false)}>返回核对</button>
+              <button type="button" className="btn-primary-glow px-4 py-2 rounded-xl" disabled={importing} onClick={handleImport}>
+                {importing ? "正在导入…" : "确认写入"}
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
+        {candidateReceipt.length > 0 && (
+          <ul className="space-y-1 text-sm" aria-label="本次实际写入的期次">
+            {candidateReceipt.map(({ cohortName, count }) => (
+              <li key={cohortName} className="break-words">{cohortName || "待入营，暂不分期"}：已写入 {count} 行</li>
+            ))}
+          </ul>
+        )}
+        {candidateRejected.length > 0 && (
+          <ul className="space-y-1 text-sm" aria-label="本次未写入的候选人行">
+            {candidateRejected.map(({ row, reason }) => (
+              <li key={row} className="break-words">{formatCandidateOrigin(row - 1)}：{reason}</li>
+            ))}
+          </ul>
+        )}
         {importMsg && (
           <div role="status" className="p-3 rounded-xl surface-growth-soft border text-xs font-bold flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" /> {importMsg}
+          </div>
+        )}
+        {examReviewRows.length > 0 && (
+          <div className="rounded-xl border border-(--border-subtle) surface-subtle p-3 text-xs space-y-2">
+            <p className="font-semibold">待核对的记录没有写入。下列序号与预览顺序一致。</p>
+            <ul aria-label={importType==="metrics"?"待核对的月报":"待核对的终试资料"} className="max-h-64 overflow-y-auto space-y-1 text-secondary">
+              {examReviewRows.map(({row,reason}) => <li key={row}>预览第 {row} 条：{reason}</li>)}
+            </ul>
           </div>
         )}
         {importErr && (
@@ -353,7 +761,7 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
 
       <SmoothDisclosure defaultOpen={false} summary="外部企业系统同步（规划中）" className="card-surface p-5">
         <p className="mt-3 text-sm leading-relaxed text-secondary">
-          计划从人事、招聘和教务系统同步候选人与入职信息、测评资料和排课记录。目前请使用上方模板导入。
+          计划从人事、招聘和教务系统同步候选人与入职信息、测评资料和排课记录。目前请使用上方模板或真实评分表导入。
         </p>
       </SmoothDisclosure>
     </PageWrapper>

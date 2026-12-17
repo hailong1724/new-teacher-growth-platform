@@ -40,6 +40,7 @@ interface MentorRow {
   specialty: string;
   maxCapacity: number;
   status: string;
+  onlineProjects: string[];
   activeCount: number;
   activeMentees: Array<{
     id: string;
@@ -47,6 +48,7 @@ interface MentorRow {
     project: string;
     targetCampus?: string;
     stage: string;
+    handoffStatus: "身份待关联" | "待签收" | "已签收";
     onboardWeeks: number;
     lastLogDate: string;
   }>;
@@ -114,7 +116,7 @@ function isMentorUnavailableStatus(status: string): boolean {
 }
 
 function isMentorAvailable(m: MentorRow): boolean {
-  return !isMentorUnavailableStatus(m.status) && m.activeCount < m.maxCapacity;
+  return !!m.onlineProjects?.length && !isMentorUnavailableStatus(m.status) && m.activeCount < m.maxCapacity;
 }
 
 export default function MentorManagementPage() {
@@ -156,7 +158,9 @@ export default function MentorManagementPage() {
   const [reassignTarget, setReassignTarget] = useState<{
     teacherId: string;
     teacherName: string;
+    project: string;
     currentMentor: string;
+    currentMentorId: string;
   } | null>(null);
   const [reassignForm, setReassignForm] = useState({ mentorId: "", reason: "" });
 
@@ -249,18 +253,20 @@ export default function MentorManagementPage() {
         body: JSON.stringify({
           teacherId: teacher.id,
           mentorId: mentor.id,
+          previousMentorId: null,
           reason: isCrossProject ? reason : reason || "新师初始分配",
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setPairErr(data.error || "配对失败");
+        if (res.status === 409) load();
         return;
       }
       setPairModalTarget(null);
       setPairReason("");
       setPairErr("");
-      setMsg(`配对成功！已为「${teacher.name}」匹配导师「${mentor.name}」。`);
+      setMsg(data.unchanged ? "已是这位导师，无需重复分配。" : `配对成功！已为「${teacher.name}」匹配导师「${mentor.name}」。`);
       load();
     } catch {
       setPairErr("网络异常，配对未能提交，请稍后重试");
@@ -323,17 +329,19 @@ export default function MentorManagementPage() {
       body: JSON.stringify({
         teacherId: reassignTarget.teacherId,
         mentorId: reassignForm.mentorId,
+        previousMentorId: reassignTarget.currentMentorId,
         reason: reassignForm.reason,
       }),
     });
     const data = await res.json();
     if (!res.ok) {
       setErr(data.error || "改派失败");
+      if (res.status === 409) { setReassignForm({ ...reassignForm, mentorId: "" }); load(); }
       return;
     }
     setReassignTarget(null);
     setReassignForm({ mentorId: "", reason: "" });
-    setMsg(`已将 ${reassignTarget.teacherName} 改派给 ${data.mentorName} 并记入配对记录`);
+    setMsg(data.unchanged ? "已是这位导师，无需重复改派。" : `已将 ${reassignTarget.teacherName} 改派给 ${data.mentorName} 并记入配对记录`);
     load();
   };
 
@@ -414,7 +422,9 @@ export default function MentorManagementPage() {
     load();
   };
 
-  const remainingSlots = mentors.reduce(
+  const offlineAssignments = mentors.flatMap(m => m.activeMentees)
+    .filter(t => (!projectFilter || t.project === projectFilter) && t.handoffStatus === "身份待关联").length;
+  const remainingSlots = mentors.filter(m => !projectFilter || m.onlineProjects?.includes(projectFilter)).reduce(
     (sum, m) => sum + (isMentorAvailable(m) ? m.maxCapacity - m.activeCount : 0),
     0
   );
@@ -429,6 +439,7 @@ export default function MentorManagementPage() {
   const totalOverdue = filteredMentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
   const candidateMentors = selectedTeacher
     ? sortMentorsForTeacher(selectedTeacher).filter((m) => {
+        if (!m.onlineProjects?.includes(selectedTeacher.project)) return false;
         if (matchFilter === "sameProject") return m.project === selectedTeacher.project;
         if (matchFilter === "available") return isMentorAvailable(m);
         return true;
@@ -527,7 +538,7 @@ export default function MentorManagementPage() {
           {/* Capacity bar */}
           <BentoCard padding="sm" className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-secondary">
-              待配对新师 <strong>{filteredUnassigned.length}</strong> 位 · 全部项目导师可承接名额{" "}
+              待配对新师 <strong>{filteredUnassigned.length}</strong> 位 · {projectFilter || "全部项目"}导师可在线签收名额{" "}
               <strong>{remainingSlots}</strong> 个
             </span>
             {filteredUnassigned.length > remainingSlots && (
@@ -538,11 +549,19 @@ export default function MentorManagementPage() {
             )}
           </BentoCard>
 
+          {offlineAssignments > 0 && (
+            <div className="surface-warm-soft rounded-xl border p-3 text-sm">
+              另有 {offlineAssignments} 位新师已预排，导师身份或项目分工待核对。
+              请管理员关联现有员工并确认导师分工，或在
+              <button type="button" className="font-semibold underline cursor-pointer" onClick={() => setTab("pool")}>导师库</button>改派。
+            </div>
+          )}
+
           {filteredUnassigned.length === 0 ? (
             <BentoCard padding="lg">
               <EmptyState
                 illustration="caught-up"
-                title={projectFilter ? "该项目暂无待配对新师" : "所有通过终试的新师都已找到带教导师啦"}
+                title={projectFilter ? "该项目暂无待配对新师" : "暂无未配对的新师"}
                 description={projectFilter ? "可以切换项目或恢复查看全部。" : "后续有新师通过终试后会自动出现在这里。"}
               />
             </BentoCard>
@@ -740,7 +759,7 @@ export default function MentorManagementPage() {
                           illustration="garden"
                           compact
                           title="当前筛选条件下暂无导师"
-                          description="可切换上方的快捷筛选，或先为团队补充导师。"
+                          description="请切换筛选，或请管理员为现有员工关联导师档案、核对该项目的带教分工。"
                           className="card-surface rounded-xl"
                         />
                       </div>
@@ -766,7 +785,7 @@ export default function MentorManagementPage() {
                 {logs.map((l) => (
                   <div key={l.id} className="p-3 rounded-xl surface-subtle text-xs space-y-1">
                     <div className="font-semibold">
-                      {l.teacher.name} → {l.toMentorName}
+                      {l.teacher.name}{l.toMentorName ? ` → ${l.toMentorName}` : " · 已解除原带教安排"}
                       {l.fromMentor && (
                         <span className="text-brand ml-1">（原导师：{l.fromMentor}）</span>
                       )}
@@ -859,6 +878,8 @@ export default function MentorManagementPage() {
                       <span className="font-semibold">
                         {isMentorUnavailableStatus(m.status) ? (
                           <StatusBadge tone="warm" label={m.status} />
+                        ) : !m.onlineProjects?.length ? (
+                          <StatusBadge tone="warm" label="身份待关联" />
                         ) : full ? (
                           <StatusBadge tone="danger" label="名额已满" />
                         ) : (
@@ -923,6 +944,9 @@ export default function MentorManagementPage() {
                     </div>
                   )}
 
+                  {!m.onlineProjects?.length && !isMentorUnavailableStatus(m.status) && (
+                    <p className="text-xs text-secondary">请管理员核对现有员工的导师身份、档案关联和项目分工。核对前不计入可在线签收名额。</p>
+                  )}
                   {/* Active Mentees + Reassign */}
                   <div className="space-y-2">
                     {m.activeMentees.length === 0 ? (
@@ -941,18 +965,23 @@ export default function MentorManagementPage() {
                               {t.name}
                             </Link>
                             <span className="text-muted ml-2">
-                              第{t.onboardWeeks}周 · 上次记录：{t.lastLogDate}
+                              {t.handoffStatus} · {t.stage === "待入职" ? "预排" : `第${t.onboardWeeks}周`} · 上次记录：{t.lastLogDate}
                             </span>
                           </div>
                           {canManage && (
                             <button
-                              onClick={() =>
+                              onClick={() => {
+                                setErr("");
+                                setMsg("");
+                                setReassignForm({ mentorId: "", reason: "" });
                                 setReassignTarget({
                                   teacherId: t.id,
                                   teacherName: t.name,
+                                  project: t.project,
                                   currentMentor: m.name,
-                                })
-                              }
+                                  currentMentorId: m.id,
+                                });
+                              }}
                               className="inline-flex items-center gap-1 text-brand hover:underline font-semibold cursor-pointer"
                             >
                               <RefreshCw className="w-3 h-3" /> 更换导师
@@ -1134,7 +1163,7 @@ export default function MentorManagementPage() {
               </div>
             )}
             <p className="text-xs text-secondary leading-relaxed">
-              确认后，系统会建立师徒配对，导师可在工作台看到新师档案与前 4 周带教重点。
+              确认后将为新师预留名额，导师还需在工作台签收交接。预排不代表已入职。
             </p>
             {pairModalTarget.mentor.project !== pairModalTarget.teacher.project ? (
               <div>
@@ -1290,6 +1319,7 @@ export default function MentorManagementPage() {
       <ModalPortal open={Boolean(reassignTarget)} onClose={() => setReassignTarget(null)}>
         {reassignTarget && (
           <form onSubmit={handleReassignSubmit} className="space-y-4">
+            {err && <p role="alert" className="surface-danger-soft rounded-xl p-3 text-sm">{err}</p>}
             <h2 className="text-lg font-extrabold">
               更换带教导师：{reassignTarget.teacherName}
             </h2>
@@ -1306,7 +1336,7 @@ export default function MentorManagementPage() {
             >
               <option value="">请选择新导师...</option>
               {mentors
-                .filter((m) => m.name !== reassignTarget.currentMentor)
+                .filter((m) => m.id !== reassignTarget.currentMentorId && m.onlineProjects?.includes(reassignTarget.project))
                 .map((m) => (
                   <option
                     key={m.id}
@@ -1351,6 +1381,7 @@ export default function MentorManagementPage() {
       <ModalPortal open={Boolean(editTarget)} onClose={() => setEditTarget(null)}>
         {editTarget && (
           <form onSubmit={handleEditMentorSubmit} className="space-y-4">
+            {err && <p role="alert" className="surface-danger-soft rounded-xl p-3 text-sm">{err}</p>}
             <h2 className="text-lg font-extrabold">编辑导师档案：{editTarget.name}</h2>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>

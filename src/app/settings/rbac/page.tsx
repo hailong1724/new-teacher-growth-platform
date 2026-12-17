@@ -11,6 +11,7 @@ import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
 import { PermissionKey, PermissionMeta, isPermissionLocked } from "@/lib/rbac";
 
 type RolePermissions = Partial<Record<RoleKey, PermissionKey[]>>;
+type PermissionSnapshot = { rolePermissions: RolePermissions; revision: string };
 
 const permissionText: Partial<Record<PermissionKey, [string, string]>> = {
   manage_rbac: ["角色可见与操作权限", "设置各岗位能查看的资料和能使用的功能。"],
@@ -30,6 +31,10 @@ export default function SettingsRbacPage() {
   const [permissionsCatalog, setPermissionsCatalog] = useState<PermissionMeta[]>([]);
   const [rolePermissions, setRolePermissions] = useState<RolePermissions>({});
   const [savedPermissions, setSavedPermissions] = useState<RolePermissions>({});
+  const [revision, setRevision] = useState("");
+  const [mustReview, setMustReview] = useState(false);
+  const [latest, setLatest] = useState<PermissionSnapshot | null>(null);
+  const [readingLatest, setReadingLatest] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [loadingRbac, setLoadingRbac] = useState(true);
   const [savingRbac, setSavingRbac] = useState(false);
@@ -45,13 +50,14 @@ export default function SettingsRbacPage() {
   const loadRbac = useCallback(() => {
     if (!canManageRbac) return;
     setLoadingRbac(true);
-    fetch("/api/rbac")
-      .then((r) => r.json())
+    fetch("/api/rbac", { cache: "no-store" })
+      .then((r) => { if (!r.ok) throw new Error(); return r.json(); })
       .then((d) => {
-        if (!d.permissionsCatalog || !d.rolePermissions) throw new Error();
+        if (!d.permissionsCatalog || !d.rolePermissions || typeof d.revision !== "string") throw new Error();
         setPermissionsCatalog(d.permissionsCatalog);
         setRolePermissions(d.rolePermissions);
         setSavedPermissions(d.rolePermissions);
+        setRevision(d.revision);
       })
       .catch(() => setRbacErr("暂时无法加载权限，请刷新页面重试。"))
       .finally(() => setLoadingRbac(false));
@@ -91,7 +97,7 @@ export default function SettingsRbacPage() {
   }
 
   const handleTogglePerm = (role: RoleKey, perm: PermissionKey) => {
-    if (!canManageRbac) return;
+    if (!canManageRbac || savingRbac || mustReview) return;
     if (isPermissionLocked(role, perm) !== null) return;
     setRbacMsg("");
     setRbacErr("");
@@ -103,8 +109,24 @@ export default function SettingsRbacPage() {
     });
   };
 
+  const readLatestPermissions = async () => {
+    if (!canManageRbac || readingLatest) return;
+    setReadingLatest(true);
+    setRbacErr("");
+    try {
+      const res = await fetch("/api/rbac", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok || !data.rolePermissions || typeof data.revision !== "string") throw new Error();
+      setLatest({ rolePermissions: data.rolePermissions, revision: data.revision });
+    } catch {
+      setRbacErr("暂时无法读取最新权限，您的草稿仍保留。");
+    } finally {
+      setReadingLatest(false);
+    }
+  };
+
   const savePermissions = async (reset: boolean) => {
-    if (savingRbac || !canManageRbac) return;
+    if (savingRbac || !canManageRbac || !revision || mustReview) return;
     setSavingRbac(true);
     setShowReset(false);
     setRbacMsg("");
@@ -113,20 +135,30 @@ export default function SettingsRbacPage() {
       const res = await fetch("/api/rbac", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reset ? { reset: true } : { rolePermissions }),
+        body: JSON.stringify(reset ? { reset: true, revision } : { rolePermissions, revision }),
       });
       const data = await res.json();
-      if (!res.ok || !data.rolePermissions) {
+      if (res.status === 409) {
+        setMustReview(true);
+        setLatest(null);
+        setRbacErr(reset ? "恢复默认权限未执行。请核对最新权限，再决定是否恢复。" :
+          "权限刚刚被更新。本次没有保存，您的草稿仍保留。");
+        return;
+      }
+      if (!res.ok || !data.rolePermissions || typeof data.revision !== "string") {
         setRbacErr(reset ? "恢复默认权限失败，请重试。" : "保存权限失败，请重试。");
         return;
       }
       setRolePermissions(data.rolePermissions);
       setSavedPermissions(data.rolePermissions);
+      setRevision(data.revision);
       setRbacMsg(reset ? "已恢复所有角色的默认权限。" : "已保存权限，新的设置已生效。");
       await refresh();
       loadGovernanceSummary();
     } catch {
-      setRbacErr("暂时无法确认最新权限，请刷新页面核对。");
+      setMustReview(true);
+      setLatest(null);
+      setRbacErr("暂时无法确认保存结果。请读取最新权限，您的草稿仍保留。");
     } finally {
       setSavingRbac(false);
     }
@@ -140,6 +172,41 @@ export default function SettingsRbacPage() {
     const copy = permissionText[perm.key];
     return copy ? { ...perm, label: copy[0], description: copy[1] } : perm;
   });
+
+  const has = (matrix: RolePermissions, role: RoleKey, permission: PermissionKey) =>
+    Boolean(matrix[role]?.includes(permission));
+  const comparison = latest ? roleList.flatMap(role => permissions.flatMap(permission => {
+    const before = has(savedPermissions, role.key, permission.key);
+    const draft = has(rolePermissions, role.key, permission.key);
+    const current = has(latest.rolePermissions, role.key, permission.key);
+    return before === draft && before === current ? [] : [{
+      role: role.label, permission: permission.label, key: role.key+":"+permission.key, before, draft, current,
+    }];
+  })) : [];
+  const adoptLatestWithDraft = () => {
+    if (!latest) return;
+    const merged: RolePermissions = { ...latest.rolePermissions };
+    for (const { key: role } of roleList) {
+      const next = new Set(merged[role] ?? []);
+      for (const { key: permission } of permissions) {
+        if (isPermissionLocked(role, permission) !== null) continue;
+        const before = has(savedPermissions, role, permission);
+        const draft = has(rolePermissions, role, permission);
+        if (before !== draft) {
+          if (draft) next.add(permission);
+          else next.delete(permission);
+        }
+      }
+      merged[role] = [...next];
+    }
+    setRolePermissions(merged);
+    setSavedPermissions(latest.rolePermissions);
+    setRevision(latest.revision);
+    setLatest(null);
+    setMustReview(false);
+    setRbacErr("");
+    setRbacMsg("已载入最新权限并保留你的改动，尚未保存。请核对后再保存。");
+  };
 
   return (
     <PageWrapper className="space-y-6 text-(--page-text)">
@@ -177,7 +244,7 @@ export default function SettingsRbacPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={savingRbac || loadingRbac}
+              disabled={savingRbac || loadingRbac || !revision || mustReview}
               onClick={() => setShowReset(true)}
               className="btn-secondary text-xs font-semibold whitespace-nowrap disabled:opacity-50"
             >
@@ -185,7 +252,7 @@ export default function SettingsRbacPage() {
             </button>
             <button
               type="button"
-              disabled={savingRbac || loadingRbac || !pendingCount}
+              disabled={savingRbac || loadingRbac || !revision || mustReview || !pendingCount}
               onClick={() => savePermissions(false)}
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
@@ -204,9 +271,40 @@ export default function SettingsRbacPage() {
           </span>
         </div>
         {rbacErr && (
-          <div className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
+          <div role="alert" className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
             {rbacErr}
           </div>
+        )}
+        {mustReview && (
+          <section aria-labelledby="rbac-review-title" className="surface-warm-soft space-y-3 rounded-xl border p-4 text-sm">
+            <h3 id="rbac-review-title" className="font-bold">先核对最新权限</h3>
+            <p className="text-secondary">读取最新权限不会提交草稿，也不会恢复默认设置。</p>
+            <button type="button" disabled={readingLatest} onClick={readLatestPermissions}
+              className="btn-secondary text-xs font-semibold disabled:opacity-50">
+              {readingLatest ? "正在读取…" : "读取最新权限"}
+            </button>
+            {latest && (
+              <>
+                <div className="max-h-64 space-y-2 overflow-y-auto">
+                  {comparison.length === 0 ? <p className="text-secondary">权限选项没有变化，但仍需采用此版本后才能操作。</p> :
+                    comparison.map(row => (
+                      <div key={row.key} className="rounded-lg border surface-subtle p-2">
+                        <div className="font-semibold">{row.role} · {row.permission}</div>
+                        <div className="flex flex-wrap gap-x-3 text-xs text-secondary">
+                          <span>原版本：{row.before ? "开启" : "关闭"}</span>
+                          <span>我的草稿：{row.draft ? "开启" : "关闭"}</span>
+                          <span>当前版本：{row.current ? "开启" : "关闭"}</span>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+                <button type="button" disabled={readingLatest} onClick={adoptLatestWithDraft}
+                  className="btn-secondary text-xs font-semibold disabled:opacity-50">
+                  采用最新权限，保留我的改动
+                </button>
+              </>
+            )}
+          </section>
         )}
         {rbacMsg && (
           <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">
@@ -265,7 +363,7 @@ export default function SettingsRbacPage() {
                               type="checkbox"
                               checked={checked}
                               aria-label={`${r.label} · ${perm.label}`}
-                              disabled={disabled || savingRbac}
+                              disabled={disabled || savingRbac || mustReview}
                               onChange={() => handleTogglePerm(r.key, perm.key)}
                               className="w-4 h-4 rounded border-(--border-subtle) text-brand focus:ring-(--brand-color)"
                             />

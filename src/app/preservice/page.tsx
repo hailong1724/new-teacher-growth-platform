@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PeriodPicker, PeriodSearch, PeriodTabs } from "./CohortFilter";
+import { batchChanges, findPeriods, reflectionScope, rulesLocked, type PeriodStatus } from "./cohort-filter";
+import { CohortStatusDialog } from "./CohortStatusDialog";
+import { TrainerAssignments, type Roster } from "./TrainerAssignments";
+import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
 import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayStageLabel } from "@/lib/ui-copy";
@@ -53,6 +58,7 @@ import {
 
 interface TemplateItem {
   id: string;
+  updatedAt: string;
   name: string;
   description: string;
   hasOpening: boolean;
@@ -70,6 +76,8 @@ interface CohortItem {
   businessLine: string;
   startDate: string;
   endDate: string;
+  drawLocked?: boolean;
+  rulesProtected?: boolean;
   pointsThreshold: number;
   status: string;
   mode: "multi" | "single";
@@ -81,7 +89,11 @@ interface CohortItem {
   _count?: { teachers: number; enrollments: number };
 }
 
+type ClosedItem = { id:string; cohortId:string; cohortName:string; mine:boolean; kind:"心得"|"请假"; project:string };
+
 interface ScoreRow {
+  templateOnly:string[];
+  currentScores:boolean;
   teacherId: string;
   candidateCode: string;
   name: string;
@@ -121,6 +133,7 @@ interface PendingCandidate {
 }
 
 interface SubmissionItem {
+  enrollmentVerified?:boolean;
   id: string;
   teacherId: string;
   courseTitle: string;
@@ -130,10 +143,12 @@ interface SubmissionItem {
   reviewedBy: string;
   reviewedAt: string | null;
   createdAt: string;
-  teacher: { id: string; name: string; project: string };
+  enrollmentId?: string | null;
+  teacher: { id: string; name: string; project: string; cohortName?: string };
 }
 
 interface LeaveItem {
+  enrollmentVerified?:boolean;
   id: string;
   teacherId: string;
   leaveDate: string;
@@ -179,13 +194,29 @@ function parseScores(raw?: string | null): Record<string, number> {
   return {};
 }
 
+function reflectionNeedsReview(row: SubmissionItem) {
+  return row.reviewedAt === null && row.reviewerComment === "";
+}
+
 export default function PreServicePage() {
-  const { user, can } = useAuth();
+  const { user, can, hasRole } = useAuth();
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: "cohort" | "template"; id: string; name: string } | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
-  const { project, setProject, cohortId, setCohortId, groupBy, setGroupBy, resetScope } = useScopedFilters({
+  const [managementStatus, setManagementStatus] = useState<PeriodStatus>("进行中");
+  const [managementQuery, setManagementQuery] = useState("");
+  const [pageCount, setPageCount] = useState(1);
+  const matchingPeriods = useMemo(() => findPeriods(cohorts, managementQuery), [cohorts, managementQuery]);
+  const managementPeriods = managementStatus === "全部" ? matchingPeriods :
+    matchingPeriods.filter(c => c.status === managementStatus);
+  const [inboxView, setInboxView] = useState<"mine" | "recent">("mine");
+  const [personalScope, setPersonalScope] = useState<ReturnType<typeof reflectionScope>>(null);
+  const shared = useScopedFilters({
     userId: user?.id,
     allowedProjects: projects,
     availableCohortIds: cohorts.map((c) => c.id),
@@ -193,8 +224,22 @@ export default function PreServicePage() {
     allProjectValue: "全部",
     allCohortValue: "全部",
   });
+  // 从首页直达个人待办时独立筛选，不继承也不清空档案、分班、终试等页面记住的范围。
+  const trainer = hasRole("trainer") && (can("score_preservice") || can("approve_preservice_exception"));
+  const showMine = trainer && inboxView === "mine";
+  const ownScope = showMine && activeTab === "inbox" ? personalScope : null;
+  const { cohortId, project } = ownScope ?? shared;
+  const { groupBy, setGroupBy } = shared;
+  const setProject = (value: string) => ownScope
+    ? setPersonalScope({ ...ownScope, project: value }) : shared.setProject(value);
+  const setCohortId = (value: string) => ownScope
+    ? setPersonalScope({ ...ownScope, cohortId: value }) : shared.setCohortId(value);
+  const resetScope = () => ownScope
+    ? setPersonalScope({project:"全部", cohortId:"全部"}) : shared.resetScope();
   const [rows, setRows] = useState<ScoreRow[]>([]);
   const [allPending, setPendingPool] = useState<PendingCandidate[]>([]);
+  const [closedPending,setClosedPending] = useState<ClosedItem[]>([]);
+  const [original,setOriginal] = useState<ClosedItem|null>(null);
   const [allSubmissions, setSubmissions] = useState<SubmissionItem[]>([]);
   const [allLeaves, setLeaveRequests] = useState<LeaveItem[]>([]);
   const [checkedIds, setSelectedPendingIds] = useState<string[]>([]);
@@ -208,6 +253,8 @@ export default function PreServicePage() {
     Array<{ name: string; username: string }>
   >([]);
 
+  const [savingReview, setSavingReview] = useState("");
+  const reviewKey = (s: SubmissionItem) => JSON.stringify([s.id,s.reviewedAt,s.reviewerComment]);
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [leaveNotes, setLeaveNotes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -225,7 +272,11 @@ export default function PreServicePage() {
 
   // Cohort create/edit modal
   const [cohortModalOpen, setCohortModalOpen] = useState(false);
-  const [editingCohortId, setEditingCohortId] = useState<string | null>(null);
+  const [editingCohort, setEditingCohort] = useState<CohortItem | null>(null);
+  const editingCohortId = editingCohort?.id;
+  const frozenRules = !!editingCohort && rulesLocked(editingCohort);
+  const [cohortError, setCohortError] = useState("");
+  const [savingCohort, setSavingCohort] = useState(false);
   const [cohortForm, setCohortForm] = useState({
     name: "",
     businessLine: "素养四项目",
@@ -233,13 +284,18 @@ export default function PreServicePage() {
     endDate: new Date().toISOString().slice(0, 10),
     mode: "multi" as "multi" | "single",
     projects: ["双语故事", "宝贝素养"] as string[],
-    opsOwnerName: "付鑫",
-    leadTrainersText: "李壮, 高乐然",
+    opsOwnerName: "",
+    leadTrainersText: "",
     templateId: "",
     pointsThreshold: 50,
   });
 
   // Template create/edit modal
+  const [copyTemplateFrom, setCopyTemplateFrom] = useState<TemplateItem | null>(null);
+  const [templateRevision, setTemplateRevision] = useState("");
+  const [templateError, setTemplateError] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const templateBusy = useRef(false);
   const [tplModalOpen, setTplModalOpen] = useState(false);
   const [editingTplId, setEditingTplId] = useState<string | null>(null);
   const [tplForm, setTplForm] = useState({
@@ -256,9 +312,52 @@ export default function PreServicePage() {
   const canException = can("approve_preservice_exception");
   const canScore = can("score_preservice");
 
+  const canSeeRoster = trainer || (canManageCohort && hasRole(
+    "training_lead", "training_specialist", "director", "teaching_center_mgr",
+  ));
+  const [rosterVersion, setRosterVersion] = useState(0);
+  const rosterScope = JSON.stringify([user?.id, activeTab, cohortId, project, rosterVersion]);
+  const cohortQuery = cohortId === "全部" ? "" : "&cohortId=" + encodeURIComponent(cohortId);
+  const roster = useTrainerRead<Roster>(rosterScope, canSeeRoster
+    ? "view=roster" + (activeTab === "manage" ? "" : cohortQuery) : null);
+  const visibleMembers = activeTab === "manage" ? roster.data?.rows ?? [] : (roster.data?.rows ?? []).filter(matchesProject);
+  const byTeacher = new Map(visibleMembers.map(m => [m.teacherId, m]));
+  const primaryFor = (row: ScoreRow | SubmissionItem) => {
+    const member = byTeacher.get(row.teacherId);
+    if ("stage" in row) {
+      if (row.stage !== "职前培训中" || row.teacherId === user?.teacherProfileId || !roster.data) return null;
+      if (!member || member.cohortId !== row.cohortId || member.round !== row.trainingRound) {
+        return <span className="block text-xs">本期培训师：报名待核对</span>;
+      }
+    } else if (!member || member.enrollmentId !== row.enrollmentId) return null;
+    return <span className="block text-xs wrap-anywhere">本期培训师：{primaryLabel(member)}
+      {member.isMine && <strong className="ml-1 text-brand">我负责</strong>}</span>;
+  };
+
+  const [minePage, setMinePage] = useState(1);
+  const mine = useTrainerRead<{
+    total: number; assignedCount: number; page: number; pageSize: number; submissions: SubmissionItem[];
+  }>(user?.id || "", showMine && activeTab === "inbox"
+    ? "view=mine" + cohortQuery + (project === "全部" ? "" : "&project=" + encodeURIComponent(project)) +
+      "&page=" + minePage + "&pageSize=20" : null);
+  const shownSubmissions = showMine ? mine.data?.submissions ?? [] : submissions;
+  const minePages = mine.data ? Math.max(1, Math.ceil(mine.data.total / mine.data.pageSize)) : 1;
+  useEffect(() => { setMinePage(1); }, [user?.id, cohortId, project, activeTab, inboxView]);
+  useEffect(() => {
+    if (mine.data && minePage > minePages) setMinePage(minePages);
+  }, [mine.data, minePage, minePages]);
+  useEffect(() => {
+    const linkScope = trainer ? reflectionScope(new URLSearchParams(window.location.search)) : null;
+    setPersonalScope(linkScope);
+    if (linkScope) {
+      setActiveTab("inbox");
+      setInboxView("mine");
+    }
+  }, [trainer, user?.id]);
+
   const requestId = React.useRef(0);
   const selectedCohort = React.useRef(cohortId);
-  const load = useCallback((cid: string) => {
+  const load = useCallback((cid: string, refreshRoster = true) => {
     if (cid !== selectedCohort.current) return;
     const request = ++requestId.current;
     Promise.all([
@@ -272,16 +371,19 @@ export default function PreServicePage() {
       const cList = (preRes.cohorts || []) as CohortItem[];
       const tList = (preRes.templates || []) as TemplateItem[];
       setCohorts(cList);
+      if (refreshRoster) setRosterVersion(version => version + 1);
       setTemplates(tList);
+      setClosedPending(preRes.closedPending || []);
       setSubmissions(preRes.submissions || []);
       setLeaveRequests(preRes.leaveRequests || []);
       setPendingPool(preRes.pendingCandidates || []);
 
       const active = cList.filter((c) => c.status === "进行中");
-      setEnrollCohortId((prev) =>
-        active.find((c) => c.id === prev)?.id ||
-        active.find((c) => c.id === cid)?.id || active[0]?.id || ""
-      );
+      setEnrollCohortId(prev => {
+        // 旧目标被结营或不再匹配时，不静默把已勾选的学员指向别的一期。
+        if (refreshRoster && prev) return active.some(c => c.id === prev) ? prev : "";
+        return active.find(c => c.id === cid)?.id || "";
+      });
 
       const rawTeachers = (preRes.teachers || []) as Array<{
         id: string;
@@ -298,6 +400,7 @@ export default function PreServicePage() {
           cohortId: string;
           round: number;
           scoresJson: string;
+          overrideReason?:string;
           totalPoints: number;
           subjectTestScore: number | null;
           focusTagsJson: string;
@@ -339,8 +442,10 @@ export default function PreServicePage() {
             stage: t.stage,
             trainingRound: curRound,
             cohortId: t.cohortId,
-            specialExamOverride: Boolean(t.specialExamOverride),
+            specialExamOverride: Boolean(t.specialExamOverride && activeEnr?.overrideReason?.trim()),
+            currentScores: !!activeEnr && Object.keys(enrScores).length > 0,
             scores: mergedScores,
+            templateOnly:tplItems.filter(item => enrScores[item.code] === undefined && typeof p[item.code] !== "number").map(item => item.code),
             totalPoints: activeEnr?.totalPoints ?? Number(p.totalPoints ?? 0),
             subjectTestScore:
               typeof (activeEnr?.subjectTestScore ?? p.subjectTestScore) === "number"
@@ -364,8 +469,34 @@ export default function PreServicePage() {
     selectedCohort.current = cohortId;
     setEnrollCohortId("");
     setSelectedPendingIds([]);
-    load(cohortId);
+    load(cohortId, false);
   }, [cohortId, load]);
+
+  const pendingGroups = new Map<string,{first:ClosedItem;count:number}>();
+  for (const item of closedPending) {
+    if (showMine && !item.mine) continue;
+    const key = JSON.stringify([item.cohortId,item.project,item.kind]);
+    const group = pendingGroups.get(key);
+    if (group) group.count++;
+    else pendingGroups.set(key,{first:item,count:1});
+  }
+  const inspectPending = (item:ClosedItem) => {
+    setOriginal(item);
+    setSelectedPendingIds([]);
+    setInboxView("recent");
+    setActiveTab("inbox");
+    shared.setProject(item.project);
+    shared.setCohortId(item.cohortId);
+    if (item.cohortId === cohortId) load(cohortId,false);
+  };
+  useEffect(() => {
+    if (!original || activeTab !== "inbox" || showMine || original.cohortId !== cohortId) return;
+    const target = document.getElementById("review-" + original.id);
+    if (!target) return;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"center"});
+    setOriginal(null);
+  },[activeTab,showMine,original,cohortId,allSubmissions,allLeaves]);
 
   const activeCohort = cohorts.find((c) => c.id === cohortId) || null;
   const activeTemplateItems: PreServiceTemplateItem[] = useMemo(() => {
@@ -391,6 +522,7 @@ export default function PreServicePage() {
         const nextScores = { ...r.scores, [code]: clean };
         return {
           ...r,
+          templateOnly:r.templateOnly.filter(c => c !== code),
           scores: nextScores,
           totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
@@ -406,6 +538,7 @@ export default function PreServicePage() {
         for (const item of items) nextScores[item.code] = item.maxScore;
         return {
           ...r,
+          templateOnly:[],
           scores: nextScores,
           totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
@@ -622,53 +755,80 @@ export default function PreServicePage() {
     });
   };
 
-  const handleReviewSubmission = async (subId: string) => {
+  const handleReviewSubmission = async (entry: SubmissionItem) => {
+    const key = reviewKey(entry);
+    const reviewerComment = reviewComments[key]?.trim();
+    if (savingReview || !reviewerComment || reviewerComment === entry.reviewerComment.trim()) return;
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "review_reflection",
-        id: subId,
-        reviewerComment: reviewComments[subId] || "已阅，记录清晰，继续加油",
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "提交评语失败");
-      return;
+    setSavingReview(entry.id);
+    try {
+      const res = await fetch("/api/preservice", {
+        method:"POST", signal:AbortSignal.timeout(20000),
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({
+          action:"review_reflection", id:entry.id, reviewerComment,
+          previousComment: entry.reviewerComment, previousReviewedAt: entry.reviewedAt,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.submission?.id !== entry.id) {
+        setErr(data.error || "未能保存批注，请核对后重试。");
+        return;
+      }
+      setClosedPending(items => items.filter(item => item.id !== entry.id));
+      setSubmissions(rows => rows.map(row => row.id === entry.id ? {...row, ...data.submission} : row));
+      setReviewComments(prev => {
+        const next = {...prev};
+        delete next[key];
+        return next;
+      });
+      mine.reload();
+      if (selectedCohort.current === cohortId) {
+        setMsg((data.unchanged ? "批注未变化。" : "批注已保存，新师可见。") +
+          "点评人：" + (data.submission.reviewedBy || "待核对"));
+      }
+    } catch {
+      setErr("未收到批注保存结果，请刷新核对。");
+    } finally {
+      setSavingReview("");
     }
-    setMsg("已保存学员培训心得审阅批注");
-    load(cohortId);
   };
 
-  const handleReviewLeave = async (leaveId: string, status: "已批准" | "已驳回") => {
+  const handleReviewLeave = async (entry: LeaveItem, status: "已批准" | "已驳回") => {
+    if (savingReview || entry.status !== "待审批") return;
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "review_leave",
-        id: leaveId,
-        status,
-        reviewerNote: leaveNotes[leaveId] || "",
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "请假审批失败");
-      return;
+    setSavingReview(entry.id);
+    try {
+      const res = await fetch("/api/preservice", {
+        method:"POST", signal:AbortSignal.timeout(20000),
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({
+          action:"review_leave", id:entry.id, status,
+          reviewerNote:leaveNotes[entry.id] ?? entry.reviewerNote ?? "",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.leave?.id !== entry.id) {
+        setErr(data.error || "请假审批失败，请核对后重试。");
+        return;
+      }
+      setClosedPending(items => items.filter(item => item.id !== entry.id));
+      setLeaveRequests(rows => rows.map(row => row.id === entry.id ? {...row, ...data.leave} : row));
+      if (selectedCohort.current === cohortId) setMsg("请假申请已处理：" + data.leave.status);
+    } catch {
+      setErr("未收到处理结果，请刷新核对。");
+    } finally {
+      setSavingReview("");
     }
-    setMsg(`请假申请已处理为「${status}」`);
-    load(cohortId);
   };
 
   // Cohort Modal Handlers
   const openCreateCohort = () => {
-    const defTpl = templates.find((t) => t.isDefault) || templates[0];
-    setEditingCohortId(null);
+    const defTpl = templates.find(t => t.isActive && t.isDefault) || templates.find(t => t.isActive);
+    setEditingCohort(null);
+    setCohortError("");
     setCohortForm({
       name: "",
       businessLine: "素养四项目",
@@ -676,8 +836,8 @@ export default function PreServicePage() {
       endDate: new Date().toISOString().slice(0, 10),
       mode: "multi",
       projects: [...projects],
-      opsOwnerName: "付鑫",
-      leadTrainersText: "李壮, 高乐然",
+      opsOwnerName: user?.name || "",
+      leadTrainersText: "",
       templateId: defTpl?.id || "",
       pointsThreshold: defTpl?.pointsThreshold ?? 50,
     });
@@ -685,15 +845,16 @@ export default function PreServicePage() {
   };
 
   const openEditCohort = (c: CohortItem) => {
-    setEditingCohortId(c.id);
+    setEditingCohort(c);
+    setCohortError("");
     setCohortForm({
       name: c.name,
       businessLine: c.businessLine,
       startDate: c.startDate,
       endDate: c.endDate,
       mode: c.mode === "single" ? "single" : "multi",
-      projects: c.projects.length > 0 ? c.projects : [...projects],
-      opsOwnerName: c.opsOwnerName || "付鑫",
+      projects: [...c.projects],
+      opsOwnerName: c.opsOwnerName,
       leadTrainersText: c.leadTrainers.join(", "),
       templateId: c.templateId || "",
       pointsThreshold: c.pointsThreshold,
@@ -705,84 +866,70 @@ export default function PreServicePage() {
     e.preventDefault();
     setErr("");
     setMsg("");
-    const payload = {
-      ...(editingCohortId ? { id: editingCohortId } : {}),
-      name: cohortForm.name,
-      businessLine: cohortForm.businessLine,
-      startDate: cohortForm.startDate,
-      endDate: cohortForm.endDate,
-      mode: cohortForm.mode,
-      projects: cohortForm.projects,
-      opsOwnerName: cohortForm.opsOwnerName,
-      leadTrainers: cohortForm.leadTrainersText
-        .split(/[,，、\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-      templateId: cohortForm.templateId || null,
-      pointsThreshold: cohortForm.pointsThreshold,
+    if (savingCohort) return;
+    setCohortError("");
+    if (!cohortForm.name.trim()) return setCohortError("请填写期次名称。");
+    const dateChanged = cohortForm.startDate !== editingCohort?.startDate || cohortForm.endDate !== editingCohort?.endDate;
+    if (dateChanged && (!cohortForm.startDate || !cohortForm.endDate || cohortForm.endDate < cohortForm.startDate)) {
+      return setCohortError("请填写起止日期，结营日期不能早于开始日期。");
+    }
+    if (!editingCohort && !templates.some(t => t.id === cohortForm.templateId && t.isActive)) {
+      return setCohortError("请选择启用中的培养方案；暂无可选方案时请联系师训主管。");
+    }
+    const fields = {
+      name: cohortForm.name, businessLine: cohortForm.businessLine,
+      startDate: cohortForm.startDate, endDate: cohortForm.endDate,
+      mode: cohortForm.mode, projects: cohortForm.projects, opsOwnerName: cohortForm.opsOwnerName,
+      templateId: cohortForm.templateId || null, pointsThreshold: cohortForm.pointsThreshold,
     };
-    const res = await fetch("/api/cohorts", {
-      method: editingCohortId ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "保存期次失败");
+    const changes = editingCohort ? batchChanges(editingCohort, fields, frozenRules) : null;
+    if (changes && !Object.keys(changes).length) {
+      setCohortModalOpen(false);
       return;
     }
-    setCohortModalOpen(false);
-    setMsg(editingCohortId ? "已更新培训期次配置" : `已新建培训期次「${d.cohort.name}」`);
-    if (d.cohort?.id && !editingCohortId) {
-      // Register the new option before the shared hook validates the selection.
-      setCohorts((prev) => [{
-        ...d.cohort,
-        projects: payload.projects,
-        leadTrainers: payload.leadTrainers,
-        template: templates.find((t) => t.id === d.cohort.templateId) ?? null,
-      }, ...prev]);
-      setCohortId(d.cohort.id);
-    } else {
-      load(cohortId);
+    setSavingCohort(true);
+    try {
+      const res = await fetch("/api/cohorts", {
+        method: editingCohortId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(changes ? { id: editingCohortId, ...changes } : { ...fields, leadTrainers: [] }),
+      });
+      const d = await res.json();
+      if (!res.ok || !d.cohort?.id) {
+        setCohortError(d.error || "保存期次失败，请重新核对。");
+        return;
+      }
+      setCohortModalOpen(false);
+      setMsg(editingCohortId ? "已更新培训期次配置" : `已新建培训期次「${d.cohort.name}」`);
+      if (!editingCohortId) {
+        // Register the new option before the shared hook validates the selection.
+        setCohorts(prev => [{
+          ...d.cohort,
+          projects: fields.projects,
+          leadTrainers: [],
+          template: templates.find(t => t.id === d.cohort.templateId) ?? null,
+        }, ...prev]);
+        setManagementStatus("进行中");
+        setManagementQuery("");
+        setPageCount(1);
+        setCohortId(d.cohort.id);
+      } else {
+        load(cohortId);
+      }
+    } catch {
+      setCohortError("尚未收到保存结果。请刷新核对后再操作。");
+    } finally {
+      setSavingCohort(false);
     }
   };
 
-  const handleToggleCohortStatus = async (c: CohortItem) => {
-    setErr("");
-    setMsg("");
-    const nextStatus = c.status === "进行中" ? "已结营" : "进行中";
-    const res = await fetch("/api/cohorts", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: c.id, status: nextStatus }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "变更期次状态失败");
-      return;
-    }
-    setMsg(`已将「${c.name}」状态变更为「${nextStatus}」`);
-    load(cohortId);
-  };
-
-  const handleDeleteCohort = async (c: CohortItem) => {
-    setErr("");
-    setMsg("");
-    const res = await fetch(`/api/cohorts?id=${encodeURIComponent(c.id)}`, {
-      method: "DELETE",
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "删除期次失败");
-      return;
-    }
-    setMsg(`已删除空培训期次「${c.name}」`);
-    if (cohortId === c.id) setCohortId("全部");
-    else load(cohortId);
-  };
+  const [statusTarget, setStatusTarget] = useState<CohortItem | null>(null);
 
   // Template Modal Handlers
   const openCreateTemplate = () => {
+    setTemplateError("");
+    setCopyTemplateFrom(null);
+    setTemplateRevision("");
     setEditingTplId(null);
     setTplForm({
       name: "",
@@ -795,10 +942,13 @@ export default function PreServicePage() {
     setTplModalOpen(true);
   };
 
-  const openEditTemplate = (t: TemplateItem) => {
-    setEditingTplId(t.id);
+  const openEditTemplate = (t: TemplateItem, copy = false) => {
+    setTemplateError("");
+    setCopyTemplateFrom(copy ? t : null);
+    setTemplateRevision(t.updatedAt);
+    setEditingTplId(copy ? null : t.id);
     setTplForm({
-      name: t.name,
+      name: copy ? t.name + " · 副本" : t.name,
       description: t.description,
       hasOpening: t.hasOpening,
       passMode: t.passMode,
@@ -810,39 +960,82 @@ export default function PreServicePage() {
 
   const handleSaveTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (templateBusy.current) return;
+    templateBusy.current = true;
+    setSavingTemplate(true);
+    setTemplateError("");
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice/templates", {
-      method: editingTplId ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...(editingTplId ? { id: editingTplId } : {}),
+    try {
+      const copy = copyTemplateFrom;
+      const payload = {
         ...tplForm,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "保存方案模板失败");
-      return;
+        ...(editingTplId ? { id: editingTplId, expectedUpdatedAt: templateRevision } : {}),
+        ...(copy ? {
+          copyFromId: copy.id,
+          expectedUpdatedAt: copy.updatedAt,
+          // Leave unchanged scoring items to the server, preserving the original codes.
+          items: JSON.stringify(copy.items) === JSON.stringify(tplForm.items) ? undefined : tplForm.items,
+        } : {}),
+      };
+      const res = await fetch("/api/preservice/templates", {
+        method: editingTplId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setTemplateError(d.error || "保存方案失败，请刷新列表核对。");
+        return;
+      }
+      setTplModalOpen(false);
+      setMsg(copy ? "已保存「" + d.template.name + "」。新建期次时可选用，不影响原期次。" :
+        editingTplId ? "已更新职前方案模板" : "已新建方案模板「" + d.template.name + "」");
+      load(cohortId);
+    } catch {
+      setTemplateError("没收到保存结果，请先刷新列表核对，避免重复新建。");
+    } finally {
+      templateBusy.current = false;
+      setSavingTemplate(false);
     }
-    setTplModalOpen(false);
-    setMsg(editingTplId ? "已更新职前方案模板" : `已新建方案模板「${d.template.name}」`);
-    load(cohortId);
   };
 
-  const handleDeleteTemplate = async (t: TemplateItem) => {
+  const askDelete = (kind: "cohort" | "template", item: { id: string; name: string }) => {
+    setDeleteError("");
+    setDeleteTarget({ kind, id: item.id, name: item.name });
+  };
+  const closeDelete = () => {
+    if (!deleteBusy.current) setDeleteTarget(null);
+  };
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleteBusy.current) return;
+    const { kind, id, name } = deleteTarget;
+    const endpoint = kind === "cohort" ? "/api/cohorts" : "/api/preservice/templates";
+    deleteBusy.current = true;
+    setDeleting(true);
+    setDeleteError("");
     setErr("");
     setMsg("");
-    const res = await fetch(`/api/preservice/templates?id=${encodeURIComponent(t.id)}`, {
-      method: "DELETE",
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "删除方案模板失败");
-      return;
+    try {
+      const params = new URLSearchParams({ id, confirmedName: name });
+      const res = await fetch(`${endpoint}?${params}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        setDeleteError(res.status >= 500
+          ? "暂时未能确认删除结果，请关闭并刷新列表核对。"
+          : data?.error || "没有删除，请刷新列表核对这项资料是否仍可删除。");
+        return;
+      }
+      setDeleteTarget(null);
+      setMsg(`已删除${kind === "cohort" ? "空培训期次" : "方案模板"}「${name}」`);
+      if (kind === "cohort" && cohortId === id) setCohortId("全部");
+      else load(cohortId);
+    } catch {
+      setDeleteError("没收到删除结果，请关闭并刷新列表核对。");
+    } finally {
+      deleteBusy.current = false;
+      setDeleting(false);
     }
-    setMsg(`已删除模板「${t.name}」`);
-    load(cohortId);
   };
 
   const pendingWait = pendingPool.filter((p) => p.stage === "待入营");
@@ -850,10 +1043,12 @@ export default function PreServicePage() {
 
   const passedCount = filteredRows.filter((r) => {
     const rowCohort = cohorts.find((c) => c.id === r.cohortId);
-    return rowCohort?.template?.passMode === "none" || (rowCohort && r.totalPoints >= rowCohort.pointsThreshold);
+    return r.currentScores && rowCohort && rowCohort.template?.passMode !== "none" &&
+      r.totalPoints >= rowCohort.pointsThreshold;
   }).length;
+  const waivedCount = filteredRows.filter(r => cohortFor(r)?.template?.passMode === "none").length;
   const pendingReviews =
-    submissions.filter((s) => !s.reviewedBy).length +
+    submissions.filter(reflectionNeedsReview).length +
     leaveRequests.filter((l) => l.status === "待审批").length;
 
   return (
@@ -863,8 +1058,10 @@ export default function PreServicePage() {
           <h1 className="text-2xl font-extrabold tracking-tight">
             职前训练营工作台
           </h1>
-          <p className="basis-full text-sm text-secondary">按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。</p>
-          {activeCohort && (
+          <p className="basis-full text-sm text-secondary">{activeTab === "manage"
+            ? "查找进行中或往期的培训班，核对本期学员和培养方案。"
+            : "按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。"}</p>
+          {activeTab !== "manage" && activeCohort && (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
                 tone={isNoThresholdMode ? "success" : "brand"}
@@ -900,12 +1097,25 @@ export default function PreServicePage() {
         </div>
       </div>
 
+      {activeTab !== "manage" && <>
       <ScopeFilterBar
         projects={projects} projectCounts={projectCounts} projectValue={project} onProjectChange={(value) => { setSelectedPendingIds([]); setProject(value); }}
         cohorts={cohorts} cohortValue={cohortId} onCohortChange={setCohortId}
+        cohortSelector={<PeriodPicker periods={cohorts} selected={cohortId} onSelect={setCohortId} />}
         groupBy={activeTab === "scoring" ? groupBy : undefined} onGroupByChange={setGroupBy}
         onResetAll={() => { setSelectedPendingIds([]); resetScope(); }}
       />
+
+      {pendingGroups.size > 0 && <div className="surface-warm-soft rounded-xl border p-3 text-xs">
+        <strong>{showMine ? "我负责 · " : ""}已结营仍待处理（跨期）</strong>
+        <div className="mt-2 flex flex-wrap gap-2 max-h-32 overflow-auto">
+          {[...pendingGroups].map(([key,{first,count}]) =>
+            <button type="button" key={key} className="btn-secondary max-w-full text-left wrap-anywhere"
+              disabled={!!savingReview} onClick={() => inspectPending(first)}>
+              {first.cohortName} · {first.project} · {first.kind} {count} 份，查看原单 →
+            </button>)}
+        </div>
+      </div>}
 
       {/* KPI tiles */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -920,10 +1130,11 @@ export default function PreServicePage() {
             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> 积分达标
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums">{passedCount}</div>
+          <p className="text-xs text-secondary">另有免门槛 {waivedCount} 人，特批不作达标。</p>
         </BentoCard>
         <BentoCard padding="sm" tone="warm">
           <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <Hourglass className="w-3.5 h-3.5" aria-hidden="true" /> 待审心得/请假
+            <Hourglass className="w-3.5 h-3.5" aria-hidden="true" /> 近期待审心得/请假
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums">{pendingReviews}</div>
         </BentoCard>
@@ -934,6 +1145,8 @@ export default function PreServicePage() {
           <div className="mt-1 text-xl font-extrabold tabular-nums">{cohorts.length}</div>
         </BentoCard>
       </div>
+
+      </>}
 
       {/* 4 Main Tabs */}
       <SegmentedTabs
@@ -1062,6 +1275,7 @@ export default function PreServicePage() {
                                   className="max-w-full !whitespace-normal break-all" />
                               </div>
                               第{r.trainingRound}轮
+                              {primaryFor(r)}
                             </div>
                             {r.stage === "职前淘汰" && (
                               <StatusBadge tone="danger" label="未通过" className="mt-1" />
@@ -1071,9 +1285,9 @@ export default function PreServicePage() {
                           <td className="py-3 px-3">
                             <div className="mb-1 text-muted lg:hidden">积分 / 门槛</div>
                             <StatusBadge
-                              tone={passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
+                              tone={direct || !r.currentScores ? "neutral" : passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
                               icon={
-                                passed ? (
+                                direct || !r.currentScores ? undefined : passed ? (
                                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                                 ) : (
                                   <AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1081,20 +1295,20 @@ export default function PreServicePage() {
                               }
                               label={
                                 direct
-                                  ? `${r.totalPoints} 分 · 直通`
-                                  : !rowCohort
-                                    ? `${r.totalPoints} 分 · 待核期次`
+                                  ? (r.currentScores ? `${r.totalPoints} 分 · 免门槛` : "免门槛 · 分数待核对")
+                                  : !rowCohort || !r.currentScores
+                                    ? (r.specialExamOverride ? "特批 · 分数待核对" : "本期积分待核对")
                                     : !passed && r.specialExamOverride
                                       ? `${r.totalPoints} / ${threshold} 分 · 特批`
                                       : `${r.totalPoints} / ${threshold} 分`
                               }
                             />
-                            <div className="mt-1.5 h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-(--surface-subtle)">
+                            {!direct && rowCohort && r.currentScores && <div className="mt-1.5 h-1.5 w-full max-w-[180px] overflow-hidden rounded-full bg-(--surface-subtle)">
                               <div
                                 className={`h-full rounded-full ${passed ? "bg-(--growth-color)" : "bg-(--brand-color)"}`}
                                 style={{ width: `${pct}%` }}
                               />
-                            </div>
+                            </div>}
                           </td>
 
                           <td className="py-3 px-3">
@@ -1190,10 +1404,10 @@ export default function PreServicePage() {
                     const rc = cohorts.find(c => c.id === activeRow.cohortId);
                     const direct = rc?.template?.passMode === "none";
                     const passed = direct || (rc && activeRow.totalPoints >= rc.pointsThreshold);
-                    return passed ? "success" : activeRow.specialExamOverride ? "brand" : "danger";
+                    return direct || !activeRow.currentScores ? "neutral" : passed ? "success" : activeRow.specialExamOverride ? "brand" : "danger";
                   })()
                 }
-                label={`${activeRow.totalPoints} 分`}
+                label={`${activeRow.totalPoints} 分${activeRowCohort?.template?.passMode === "none" ? " · 免门槛" : !activeRow.currentScores ? " · 待核对" : ""}`}
               />
             </span>
           }
@@ -1263,6 +1477,7 @@ export default function PreServicePage() {
             {/* Section 1: 分项积分打分 */}
             <section className="space-y-3">
               <h3 className="text-sm font-extrabold">分项积分打分</h3>
+              <p className="text-xs text-secondary">模板预置分不是实评。已存分数可能沿用预置值，请对照实际观察核对后再保存。</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {drawerTemplateItems.map((item) => (
                   <ScoreStepper
@@ -1275,7 +1490,7 @@ export default function PreServicePage() {
                     max={item.maxScore}
                     disabled={!canScore}
                     label={item.label}
-                    hint={`${item.day} · 满分 ${item.maxScore}`}
+                    hint={`${item.day} · 满分 ${item.maxScore}${activeRow.templateOnly.includes(item.code) ? " · 模板预置，待核对" : ""}`}
                     quickValues={[{ label: "0", value: 0 }, { label: "满分", value: item.maxScore }]}
                   />
                 ))}
@@ -1420,6 +1635,15 @@ export default function PreServicePage() {
       {/* TAB 2: 分班与二培待入营池 */}
       {activeTab === "enrollment" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {canSeeRoster && (roster.failed ? (
+            <div role="alert" className="surface-danger-soft flex flex-wrap items-center gap-2 rounded-xl p-3 text-xs lg:col-span-2">
+              培训师名单暂未加载，分班仍可照常办理。
+              <button type="button" className="btn-secondary" onClick={roster.reload}>重试</button>
+            </div>
+          ) : roster.data ? (
+            <TrainerAssignments key={rosterScope} roster={{ ...roster.data, rows: visibleMembers }}
+              trainer={trainer} reload={roster.reload} />
+          ) : <p role="status" className="text-secondary text-xs lg:col-span-2">正在核对本期培训师…</p>)}
           {/* Left: 待入营 + 二培待分班 */}
           <BentoCard className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1427,14 +1651,15 @@ export default function PreServicePage() {
                 待入营 & 二培回流池（{pendingPool.length} 人）
               </h2>
               {canManageCohort && (
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   <SelectField
                     value={enrollCohortId}
-                    onChange={(e) => setEnrollCohortId(e.target.value)}
+                    onChange={e => { setSelectedPendingIds([]); setEnrollCohortId(e.target.value); }}
                     aria-label="入营目标期次"
-                    wrapperClassName="min-w-0"
-                    className="!w-auto text-xs font-semibold"
+                    wrapperClassName="min-w-0 max-w-full"
+                    className="!w-auto max-w-full text-xs font-semibold"
                   >
+                    <option value="">请选择入营目标期次</option>
                     {cohorts
                       .filter((c) => c.status === "进行中")
                       .map((c) => (
@@ -1544,6 +1769,7 @@ export default function PreServicePage() {
                       <span className="text-secondary ml-2">
                         {r.project} · 第{r.trainingRound}轮 · {displayStageLabel(r.stage)} · {r.totalPoints}分
                       </span>
+                      {primaryFor(r)}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {r.stage === "职前淘汰" ? (
@@ -1572,7 +1798,7 @@ export default function PreServicePage() {
                             <button
                               type="button"
                               onClick={() => {
-                                setTransferTargetCohortId(cohorts[0]?.id || "");
+                                setTransferTargetCohortId("");
                                 setActionReason("");
                                 setActionModal({
                                   type: "transfer_cohort",
@@ -1632,36 +1858,68 @@ export default function PreServicePage() {
       {activeTab === "inbox" && (
         <div className="space-y-4">
           <p className="text-xs leading-5 text-secondary">
-            及时回应学员的每日心得和请假需求，让新师从职前第一天感受到团队的温度。
+            {cohortId === "全部" || showMine || !(canScore || canException)
+              ? "及时回应学员的每日心得和请假需求，让新师从职前第一天感受到团队的温度。"
+              : "本期已关联报名的待点评心得和待审请假排在前面，之后是近期记录。"}
           </p>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <BentoCard className="space-y-3">
-            <h2 className="font-bold text-sm flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-brand" aria-hidden="true" />
-              学员培训心得提交列表（{submissions.length} 份）
-            </h2>
-            {submissions.length === 0 ? (
+            {trainer && (
+              <SegmentedTabs<"mine" | "recent"> value={inboxView} size="sm" ariaLabel="心得范围"
+                onChange={setInboxView}
+                options={[
+                  { value: "mine", label: "我负责 · 待点评心得" },
+                  { value: "recent", label: "项目近期心得" },
+                ]} />
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold text-sm flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-brand" aria-hidden="true" />
+                {showMine ? (mine.data
+                  ? "我负责 " + mine.data.assignedCount + " 人 · 待点评 " + mine.data.total + " 份"
+                  : "我负责的心得") : "学员培训心得提交列表（" + submissions.length + " 份）"}
+              </h2>
+              {showMine && <button type="button" className="btn-secondary text-xs" onClick={mine.reload}>刷新心得</button>}
+            </div>
+            {showMine && (
+              <div className="space-y-1 text-xs text-secondary wrap-anywhere">
+                <p>当前范围：{project === "全部" ? "全部授权项目" : project} · {cohortId === "全部"
+                  ? "全部在训期次" : activeCohort ? activeCohort.name + "（" + activeCohort.status + "）" : "期次待核对"}</p>
+                {(cohortId !== "全部" || project !== "全部") && (
+                  <button type="button" className="text-brand py-1 font-semibold hover:underline"
+                    onClick={() => setPersonalScope({project: "全部", cohortId: "全部"})}>查看我负责的全部在训期次</button>
+                )}
+                <p>列表只统计在训学员。本人负责的已结营未办可从批次筛选下方打开，协助处理请切换到「项目近期心得」。</p>
+              </div>
+            )}
+            {showMine && mine.failed ? (
+              <div role="alert" className="surface-danger-soft rounded-xl p-3 text-xs">待点评心得加载失败，请点击刷新心得重试。</div>
+            ) : showMine && !mine.data ? (
+              <p role="status" className="text-secondary text-xs">正在核对待点评心得…</p>
+            ) : shownSubmissions.length === 0 ? (
               <EmptyState
                 illustration="caught-up"
-                title="暂无培训心得记录"
-                description="学员在职前训练营提交心得后，将在这里等待审阅。"
+                title={!showMine ? "暂无培训心得记录" : mine.data?.assignedCount ? "当前范围内暂无待点评心得" : "当前范围内还没有分配给你的新师"}
+                description={!showMine ? "学员在职前训练营提交心得后，将在这里等待审阅。"
+                  : mine.data?.assignedCount ? "你负责的新师提交新心得后，会出现在这里。"
+                  : "可切换期次和项目，或联系师训主管核对安排。"}
               />
             ) : (
-              <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
-                {submissions.map((s) => (
-                  <BentoCard key={s.id} tone="subtle" padding="sm" className="text-xs space-y-2">
+              <div key={showMine ? "mine-" + minePage : "recent"} className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                {shownSubmissions.map((s) => (
+                  <BentoCard key={s.id} tone="subtle" padding="sm" className="text-xs space-y-2 wrap-anywhere">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <strong>{s.teacher.name}</strong>
+                        <strong id={"review-" + s.id} tabIndex={-1}>{s.teacher.name}</strong>
                         <span className="text-secondary ml-2">
-                          {s.teacher.project} · {s.dayLabel} · {s.courseTitle}
+                          {s.teacher.project} · {s.teacher.cohortName && s.teacher.cohortName + " · "}{reflectionDay(s.dayLabel)} · {s.courseTitle}
                         </span>
                       </div>
                       <StatusBadge
-                        tone={s.reviewedBy ? "success" : "warm"}
-                        label={s.reviewedBy ? `已阅 (${s.reviewedBy})` : "待审阅"}
+                        tone={reflectionNeedsReview(s) ? "warm" : "success"}
+                        label={reflectionNeedsReview(s) ? "待点评" : s.reviewedBy ? `点评人：${s.reviewedBy}` : "已点评 · 点评人待核对"}
                         icon={
-                          s.reviewedBy ? (
+                          !reflectionNeedsReview(s) ? (
                             <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                           ) : (
                             <Hourglass className="w-3 h-3" aria-hidden="true" />
@@ -1669,14 +1927,17 @@ export default function PreServicePage() {
                         }
                       />
                     </div>
-                    <p className="leading-relaxed">{s.content}</p>
+                    {primaryFor(s)}
+                    <p className="leading-relaxed wrap-anywhere">{s.content}</p>
                     {s.reviewerComment && (
                       <div className="surface-brand-soft p-2 rounded">
-                        现有批注：{s.reviewerComment}
+                        现有批注（新师可见）：{s.reviewerComment}
                       </div>
                     )}
-                    {canScore && (
+                    {s.enrollmentVerified === false && <p className="text-secondary">原报名待核对，暂不能点评。</p>}
+                    {s.enrollmentVerified !== false && (canScore || canException) && (
                       <>
+                      <p className="text-secondary">批注提交后新师可见。</p>
                       {!s.reviewedAt && (
                         <div className="flex flex-wrap gap-1.5">
                           {REFLECTION_REPLY_STARTERS.map((tip) => (
@@ -1684,7 +1945,7 @@ export default function PreServicePage() {
                               key={tip}
                               type="button"
                               onClick={() =>
-                                applyReplyStarter(setReviewComments, s.id, tip, s.reviewerComment ?? "")
+                                applyReplyStarter(setReviewComments, reviewKey(s), tip, s.reviewerComment ?? "")
                               }
                               className="surface-brand-soft inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold hover:border-(--brand-soft-border)"
                             >
@@ -1696,16 +1957,20 @@ export default function PreServicePage() {
                       )}
                       <div className="flex gap-2">
                         <input
-                          value={reviewComments[s.id] ?? s.reviewerComment ?? ""}
+                          aria-label={s.teacher.name + "的心得批注，新师可见"}
+                          disabled={savingReview === s.id}
+                          value={reviewComments[reviewKey(s)] ?? s.reviewerComment ?? ""}
                           onChange={(e) =>
-                            setReviewComments((prev) => ({ ...prev, [s.id]: e.target.value }))
+                            setReviewComments((prev) => ({ ...prev, [reviewKey(s)]: e.target.value }))
                           }
                           placeholder="填写审阅点评与改进建议..."
                           className="input-refined flex-1 px-2.5 py-1.5"
                         />
                         <button
                           type="button"
-                          onClick={() => handleReviewSubmission(s.id)}
+                          disabled={!!savingReview || !reviewComments[reviewKey(s)]?.trim() ||
+                            reviewComments[reviewKey(s)]?.trim() === s.reviewerComment.trim()}
+                          onClick={() => handleReviewSubmission(s)}
                           className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold cursor-pointer whitespace-nowrap"
                         >
                           保存批注
@@ -1715,6 +1980,15 @@ export default function PreServicePage() {
                     )}
                   </BentoCard>
                 ))}
+              </div>
+            )}
+            {showMine && mine.data && minePages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <button className="btn-secondary" type="button" disabled={minePage <= 1 || !!savingReview}
+                  onClick={() => setMinePage(minePage - 1)}>上一页</button>
+                <span>第 {minePage} / {minePages} 页</span>
+                <button className="btn-secondary" type="button" disabled={minePage >= minePages || !!savingReview}
+                  onClick={() => setMinePage(minePage + 1)}>下一页</button>
               </div>
             )}
           </BentoCard>
@@ -1736,7 +2010,7 @@ export default function PreServicePage() {
                   <BentoCard key={lv.id} tone="subtle" padding="sm" className="text-xs space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <strong>{lv.teacher.name}</strong>
+                        <strong id={"review-" + lv.id} tabIndex={-1}>{lv.teacher.name}</strong>
                         <span className="text-secondary ml-2">
                           {lv.teacher.project} · 请假日期：{lv.leaveDate}
                         </span>
@@ -1763,9 +2037,15 @@ export default function PreServicePage() {
                     </div>
                     <div className="leading-relaxed">事由：{lv.reason}</div>
                     {lv.proofNote && <div className="text-secondary">说明：{lv.proofNote}</div>}
-                    {(canScore || canException) && (
+                    {lv.status !== "待审批" && (
+                      <p className="text-secondary break-words">处理结果：{lv.status} · {lv.reviewerName || "处理人待核对"}
+                        {lv.reviewerNote && " · 意见：" + lv.reviewerNote}
+                      </p>
+                    )}
+                    {lv.enrollmentVerified === false && <p className="text-secondary">原报名待核对，暂不能审批。</p>}
+                    {lv.enrollmentVerified !== false && (canScore || canException) && lv.status === "待审批" && (
                       <>
-                      {lv.status === "待审批" && (
+                      <p className="text-secondary">处理结果和审批意见新师可见，提交前请确认。</p>
                         <div className="flex flex-wrap gap-1.5">
                           {LEAVE_REPLY_STARTERS.map((tip) => (
                             <button
@@ -1781,9 +2061,10 @@ export default function PreServicePage() {
                             </button>
                           ))}
                         </div>
-                      )}
                       <div className="flex flex-wrap gap-2">
                         <input
+                          aria-label={lv.teacher.name + "的请假审批意见，新师可见"}
+                          disabled={savingReview === lv.id}
                           value={leaveNotes[lv.id] ?? lv.reviewerNote ?? ""}
                           onChange={(e) =>
                             setLeaveNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
@@ -1793,14 +2074,16 @@ export default function PreServicePage() {
                         />
                         <button
                           type="button"
-                          onClick={() => handleReviewLeave(lv.id, "已批准")}
+                          disabled={!!savingReview}
+                          onClick={() => handleReviewLeave(lv, "已批准")}
                           className="btn-primary-glow px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         >
                           <UserCheck className="w-3 h-3 inline mr-1" /> 批准
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleReviewLeave(lv.id, "已驳回")}
+                          disabled={!!savingReview}
+                          onClick={() => handleReviewLeave(lv, "已驳回")}
                           className="surface-danger-soft border border-(--danger-border) px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
                         >
                           驳回
@@ -1834,10 +2117,26 @@ export default function PreServicePage() {
                 </button>
               )}
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <PeriodTabs matches={matchingPeriods} value={managementStatus}
+                onChange={value => { setManagementStatus(value); setPageCount(1); }} />
+              <PeriodSearch label="搜索培训期次" value={managementQuery}
+                onChange={value => { setManagementQuery(value); setPageCount(1); }} />
+            </div>
+            {!managementPeriods.length && (
+              <div role="status" className="surface-subtle rounded-xl p-4 text-sm text-secondary">
+                当前条件下没有期次。
+                {managementStatus !== "全部" && matchingPeriods.length > 0 && (
+                  <button type="button" className="ml-2 text-brand font-semibold"
+                    onClick={() => setManagementStatus("全部")}>查看其他状态的匹配期次</button>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-              {cohorts.map((c) => {
+              {managementPeriods.slice(0, 12 * pageCount).map((c) => {
                 const count = c._count?.teachers ?? 0;
                 const enrCount = c._count?.enrollments ?? 0;
+                const members = visibleMembers.filter(m => m.cohortId === c.id);
                 return (
                   <BentoCard key={c.id} tone="subtle" padding="sm" className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -1858,10 +2157,32 @@ export default function PreServicePage() {
                     </div>
                     <div className="text-muted">
                       <div className="flex flex-wrap gap-1 mb-1">
-                        {(c.projects.length ? c.projects : [c.businessLine]).map((p) => <ProjectBadge key={p} project={p} size="xs" />)}
+                        {(c.projects.length ? c.projects : [c.businessLine]).map((p) =>
+                          <ProjectBadge key={p} project={p} size="xs" className="max-w-full !whitespace-normal break-all" />)}
                       </div>
-                      运营：{c.opsOwnerName || "-"} · 在籍 {count} 人
+                      班务联系人：{c.opsOwnerName || "待确认"}
+                      <div className="mt-1">
+                        <Link className="font-semibold text-brand hover:underline" prefetch={false}
+                          href={"/teachers?cohortId=" + encodeURIComponent(c.id) + "&project=全部&stage=全部"}>
+                          查看本期关联档案 →
+                        </Link>
+                      </div>
                     </div>
+                    {canSeeRoster && c.status === "进行中" && (
+                      <div className="space-y-1 text-secondary wrap-anywhere">
+                        {members.length > 0 && <p>本期培训师：{[...new Set(members.map(m => m.trainerName).filter(Boolean))].join("、") || "待安排"}</p>}
+                        <button type="button" className="text-brand font-semibold hover:underline"
+                          onClick={() => {
+                            setSelectedPendingIds([]);
+                            setEnrollCohortId(c.id);
+                            setProject("全部");
+                            setCohortId(c.id);
+                            setActiveTab("enrollment");
+                          }}>
+                          {members.length > 0 && <>可见在训 {members.length} 人 · 待安排 {members.filter(m => !m.trainerName).length} 人，</>}去学员分班 →
+                        </button>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {canManageCohort && (
                         <button
@@ -1872,10 +2193,10 @@ export default function PreServicePage() {
                           <Edit3 className="w-3 h-3 inline mr-1" /> 编辑
                         </button>
                       )}
-                      {canException && (
+                      {canException && canManageCohort && ["进行中","已结营"].includes(c.status) && (
                         <button
                           type="button"
-                          onClick={() => handleToggleCohortStatus(c)}
+                          onClick={() => { setErr(""); setMsg(""); setStatusTarget(c); }}
                           className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
                         >
                           <Archive className="w-3 h-3 inline mr-1" />
@@ -1885,7 +2206,7 @@ export default function PreServicePage() {
                       {canException && count === 0 && enrCount === 0 && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteCohort(c)}
+                          onClick={() => askDelete("cohort", c)}
                           className="surface-danger-soft border border-(--danger-border) px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3 inline mr-1" /> 删除空期次
@@ -1896,6 +2217,10 @@ export default function PreServicePage() {
                 );
               })}
             </div>
+            {managementPeriods.length > pageCount * 12 && (
+              <button type="button" className="btn-secondary rounded-xl px-3 py-2 text-xs font-semibold"
+                onClick={() => setPageCount(value => value + 1)}>继续显示（还有 {managementPeriods.length - pageCount * 12} 期）</button>
+            )}
           </BentoCard>
 
           {/* Template CRUD */}
@@ -1904,7 +2229,7 @@ export default function PreServicePage() {
               <div>
                 <h2 className="font-bold text-sm">职前培训方案模板</h2>
                 <p className="text-[11px] text-secondary mt-0.5">
-                  支持「标准开营版」与「单项目直通免开营版」自由新建、编辑打分项，新建期次时按需绑定。
+                  已有期次使用的方案保留原标准。需要调整时，请复制为新方案，开新班时再选用。
                 </p>
               </div>
               {canManageTemplates && (
@@ -1938,21 +2263,28 @@ export default function PreServicePage() {
                       </span>
                     ))}
                   </div>
-                  <div className="flex items-center justify-between pt-1 text-muted">
-                    <span>已被 {t._count?.cohorts ?? 0} 个期次使用</span>
+                  <div className="flex flex-wrap gap-2 items-center justify-between pt-1 text-muted">
+                    <span>
+                      {t.isActive ? "" : "已停用 · "}
+                      {t._count?.cohorts === 0 ? "尚未使用" :
+                        t._count ? t._count.cohorts + " 个期次使用 · 原方案已保护" : "使用情况待核对"}
+                    </span>
                     {canManageTemplates && (
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditTemplate(t)}
-                          className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
-                        >
-                          编辑
+                      <div className="flex flex-wrap gap-1.5">
+                        <button type="button" onClick={() => openEditTemplate(t, true)}
+                          className="btn-secondary px-2.5 py-1 rounded-lg font-semibold">
+                          复制为新方案
                         </button>
-                        {!t.isDefault && (t._count?.cohorts ?? 0) === 0 && (
+                        {t._count?.cohorts === 0 && (
+                          <button type="button" onClick={() => openEditTemplate(t)}
+                            className="btn-secondary px-2.5 py-1 rounded-lg font-semibold">
+                            编辑
+                          </button>
+                        )}
+                        {!t.isDefault && t._count?.cohorts === 0 && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteTemplate(t)}
+                            onClick={() => askDelete("template", t)}
                             className="surface-danger-soft border border-(--danger-border) px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                           >
                             删除
@@ -1967,6 +2299,46 @@ export default function PreServicePage() {
           </BentoCard>
         </div>
       )}
+
+      <CohortStatusDialog
+        target={statusTarget}
+        onDismiss={() => setStatusTarget(null)}
+        onInspect={(id,tab) => {
+          setStatusTarget(null);
+          setSelectedPendingIds([]);
+          setProject("全部");
+          setCohortId(id);
+          if (tab === "inbox") setInboxView("recent");
+          else setEnrollCohortId(id);
+          setActiveTab(tab);
+          if (id === cohortId) load(id);
+        }}
+        onSaved={(name,status) => {
+          setStatusTarget(null);
+          setManagementStatus(status);
+          setMsg("「" + name + "」已" + (status === "已结营" ? "结营，仍可选择本期处理心得与请假。" : "重开，请核对本期培训师与终试安排。"));
+          load(cohortId);
+        }}
+      />
+
+      <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
+        <h2 className="text-lg font-bold">删除{deleteTarget?.kind === "cohort" ? "空培训期次" : "职前方案模板"}？</h2>
+        <p className="mt-2 text-sm text-muted break-words">
+          将删除「{deleteTarget?.name}」。
+          {deleteTarget?.kind === "cohort"
+            ? "只会删除没有学员和参训记录的期次。"
+            : "只会删除未被任何期次使用的非内置模板。"}
+          删除后无法恢复。
+        </p>
+        {deleteError && <p role="alert" className="surface-danger-soft mt-3 rounded-lg p-2 text-sm">{deleteError}</p>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={closeDelete} disabled={deleting}>取消</button>
+          <button type="button" className="surface-danger-soft rounded-lg border border-(--danger-border) px-3 py-2 font-semibold"
+            disabled={deleting || Boolean(deleteError)} onClick={confirmDelete}>
+            {deleting ? "正在删除…" : "确认删除"}
+          </button>
+        </div>
+      </ModalPortal>
 
       {/* Action Modal (调期 / 爽约 / 退营 / 特批) */}
       <ModalPortal open={Boolean(actionModal)} onClose={() => setActionModal(null)}>
@@ -1985,8 +2357,9 @@ export default function PreServicePage() {
                 value={transferTargetCohortId}
                 onChange={(e) => setTransferTargetCohortId(e.target.value)}
               >
+                <option value="">请选择调入期次</option>
                 {cohorts
-                  .filter((c) => c.status === "进行中")
+                  .filter(c => c.status === "进行中" && c.id !== rows.find(r => r.teacherId === actionModal.teacherId)?.cohortId)
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
@@ -2025,7 +2398,7 @@ export default function PreServicePage() {
       </ModalPortal>
 
       {/* Cohort Create / Edit Modal */}
-      <ModalPortal open={cohortModalOpen} onClose={() => setCohortModalOpen(false)}>
+      <ModalPortal open={cohortModalOpen} onClose={() => { if (!savingCohort) setCohortModalOpen(false); }}>
         <form onSubmit={handleSaveCohort} className="space-y-4">
           <h2 className="text-lg font-extrabold">
             {editingCohortId ? "编辑培训期次" : "新建培训期次"}
@@ -2043,6 +2416,7 @@ export default function PreServicePage() {
             </div>
             <SelectField
               label="培养方案模板 *"
+              disabled={frozenRules || savingCohort}
               value={cohortForm.templateId}
               onChange={(e) => {
                 const tpl = templates.find((x) => x.id === e.target.value);
@@ -2053,9 +2427,10 @@ export default function PreServicePage() {
                 });
               }}
             >
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
+              {!editingCohort?.templateId && <option value="" disabled>{editingCohort ? "默认标准版" : "请选择启用中的培养方案"}</option>}
+              {templates.filter(t => t.isActive || t.id === editingCohort?.templateId).map((t) => (
+                <option key={t.id} value={t.id} disabled={!t.isActive}>
+                  {t.name}{!t.isActive && "（已停用）"}
                 </option>
               ))}
             </SelectField>
@@ -2074,7 +2449,8 @@ export default function PreServicePage() {
               <input
                 type="number"
                 min={0}
-                max={100}
+                max={Math.max(200, editingCohort?.pointsThreshold ?? 0)}
+                disabled={frozenRules || savingCohort}
                 value={cohortForm.pointsThreshold}
                 onChange={(e) =>
                   setCohortForm({ ...cohortForm, pointsThreshold: Number(e.target.value) })
@@ -2086,6 +2462,7 @@ export default function PreServicePage() {
               <label className="text-secondary mb-1 block font-semibold">开始日期</label>
               <input
                 type="date"
+                aria-label="开始日期" required={!editingCohort}
                 value={cohortForm.startDate}
                 onChange={(e) => setCohortForm({ ...cohortForm, startDate: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -2095,6 +2472,7 @@ export default function PreServicePage() {
               <label className="text-secondary mb-1 block font-semibold">结营日期</label>
               <input
                 type="date"
+                aria-label="结营日期" required={!editingCohort}
                 value={cohortForm.endDate}
                 onChange={(e) => setCohortForm({ ...cohortForm, endDate: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -2103,20 +2481,23 @@ export default function PreServicePage() {
             <div>
               <label className="text-secondary mb-1 block font-semibold">师训运营负责人</label>
               <input
+                aria-label="师训运营负责人" placeholder="待确认"
                 value={cohortForm.opsOwnerName}
                 onChange={(e) => setCohortForm({ ...cohortForm, opsOwnerName: e.target.value })}
                 className="input-refined w-full px-3 py-2"
               />
             </div>
             <div>
-              <label className="text-secondary mb-1 block font-semibold">主责培训师（逗号分隔）</label>
-              <input
-                value={cohortForm.leadTrainersText}
-                onChange={(e) => setCohortForm({ ...cohortForm, leadTrainersText: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              />
+              <label className="text-secondary mb-1 block font-semibold">培训师原记录（仅供核对）</label>
+              <p className="text-xs leading-5 text-secondary wrap-anywhere">
+                {cohortForm.leadTrainersText && <span className="block">{cohortForm.leadTrainersText}（历史资料）</span>}
+                请在「学员分班」按每位新师安排本期培训师，原记录不会自动沿用。
+              </p>
             </div>
           </div>
+          {frozenRules && <p className="surface-subtle rounded-xl p-3 text-xs text-secondary">
+            本期已使用或已锁定，不能改培养方案和门槛。新标准请用于新期次。
+          </p>}
           <div className="text-xs space-y-1.5">
             <label className="text-secondary block font-semibold">覆盖项目</label>
             <div className="flex flex-wrap gap-2">
@@ -2141,32 +2522,39 @@ export default function PreServicePage() {
               })}
             </div>
           </div>
+          {cohortError && <p role="alert" className="surface-danger-soft rounded-lg p-3 text-sm">{cohortError}</p>}
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={savingCohort}
               onClick={() => setCohortModalOpen(false)}
               className="btn-secondary px-4 py-2 rounded-xl text-xs"
             >
               取消
             </button>
-            <button type="submit" className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer">
-              保存期次
+            <button type="submit" disabled={savingCohort} className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer">
+              {savingCohort ? "保存中…" : "保存期次"}
             </button>
           </div>
         </form>
       </ModalPortal>
 
       {/* Template Create / Edit Modal */}
-      <ModalPortal open={tplModalOpen} onClose={() => setTplModalOpen(false)}>
+      <ModalPortal open={tplModalOpen} onClose={() => { if (!templateBusy.current) setTplModalOpen(false); }}>
         <form onSubmit={handleSaveTemplate} className="space-y-4">
           <h2 className="text-lg font-extrabold">
-            {editingTplId ? "编辑职前方案模板" : "新建职前方案模板"}
+            {copyTemplateFrom ? "复制为新方案" : editingTplId ? "编辑职前方案模板" : "新建职前方案模板"}
           </h2>
+          {copyTemplateFrom && <p className="surface-brand-soft text-xs leading-5 p-3 rounded-xl wrap-anywhere">
+            来源：「{copyTemplateFrom.name}」。可在这里调整打分项。保存后单独选用，不会替换任何期次的原方案。
+          </p>}
+          {templateError && <p role="alert" className="surface-danger-soft rounded-xl p-3 text-sm">{templateError}</p>}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <div>
               <label className="text-secondary mb-1 block font-semibold">模板名称 *</label>
               <input
                 required
+                aria-label="模板名称"
                 value={tplForm.name}
                 onChange={(e) => setTplForm({ ...tplForm, name: e.target.value })}
                 placeholder="如：周末两天精华营"
@@ -2225,7 +2613,8 @@ export default function PreServicePage() {
                     items: [
                       ...tplForm.items,
                       {
-                        code: `item_${tplForm.items.length + 1}`,
+                        code: Array.from({ length: tplForm.items.length + 1 }, (_, i) => "item_" + (i + 1))
+                          .find(code => !tplForm.items.some(item => item.code === code))!,
                         label: "新考核项",
                         day: "Day1",
                         maxScore: 10,
@@ -2296,6 +2685,7 @@ export default function PreServicePage() {
                         ),
                       })
                     }
+                    max={it.maxScore}
                     title="默认分"
                     className="input-refined col-span-2 h-11 px-3 text-sm font-semibold text-center"
                   />
@@ -2320,13 +2710,15 @@ export default function PreServicePage() {
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={savingTemplate}
               onClick={() => setTplModalOpen(false)}
               className="btn-secondary px-4 py-2 rounded-xl text-xs"
             >
               取消
             </button>
-            <button type="submit" className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer">
-              保存方案模板
+            <button type="submit" disabled={savingTemplate}
+              className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50">
+              {savingTemplate ? "正在保存…" : copyTemplateFrom ? "保存新方案" : "保存方案模板"}
             </button>
           </div>
         </form>

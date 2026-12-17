@@ -31,7 +31,7 @@ export function qualityCheck(reports:Counts[], onboard:string|null, review:Revie
     if (isCalendarDate(date) && date<=today) anchor=date;
   }
   const period=monthBefore(anchor.slice(0,7));
-  const until=review?.status==="已锁定" && isCalendarDate(review.approvedAt) ? review.approvedAt.slice(0,7) : today.slice(0,7);
+  const until=review?.status==="已锁定" && isCalendarDate(review.approvedAt) && review.approvedAt<=today ? review.approvedAt.slice(0,7) : today.slice(0,7);
   const applicable=isCalendarDate(onboard) && onboard.slice(0,7)<=period;
   const report=applicable ? reports.find(m=>m.period===period) : undefined;
   const status=complaintStatus(report);

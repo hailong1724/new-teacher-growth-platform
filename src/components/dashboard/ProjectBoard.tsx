@@ -4,9 +4,10 @@ import { CohortBadge, ProjectBadge, ScopeFilterBar } from "@/components/ui/Scope
 import { DevelopmentBoard } from "./DevelopmentBoard";
 import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
+import { useVisit } from "./ListVisit";
 import { useState } from "react";
 import { ArrowUpRight, BookOpenCheck, ClipboardCheck, ChevronDown, Search, UsersRound } from "lucide-react";
-import { buildQueue, matchesQueueFilter, PRIMARY_QUEUE_GROUPS, queueLabels, type QueueKey } from "@/lib/workbench";
+import { buildQueue, practiceHref, matchesQueueFilter, PRIMARY_QUEUE_GROUPS, queueLabels, type QueueKey } from "@/lib/workbench";
 import { meanConversion } from "@/lib/analytics-engine";
 import type { DashboardTeacher } from "@/lib/workbench";
 
@@ -15,7 +16,7 @@ const modes = ["跟进清单", "培养成效"] as const;
 
 type Props = Parameters<typeof buildQueue>[1] & {
   teachers: DashboardTeacher[];
-  examCount: number;
+  examCount: number | null;
   analytics: boolean;
 };
 
@@ -24,8 +25,14 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
   const [filter, setFilter] = useBoardFilter("queue",
     [...PRIMARY_QUEUE_GROUPS.map(g => g.key), ...(Object.keys(queueLabels) as QueueKey[])], "all");
   const [project, setProject] = useBoardFilter("scope", ["", ...options.projects], "");
-  const [showDetailKeys, setShowDetailKeys] = useState(false);
-  const [search, setSearch] = useState("");
+  const [detail, setDetail] = useBoardFilter("queueDetail", ["on", "off"] as const, "off");
+  const showDetailKeys = detail === "on";
+  const visit = useVisit();
+  const [search, setText] = useState(visit?.filters.projectSearch ?? "");
+  const setSearch = (next: string) => {
+    if (visit) visit.filters.projectSearch = next;
+    setText(next);
+  };
   const rows = buildQueue(teachers, options).filter(r => !project || r.project === project);
   const projectPool = teachers.filter(t => options.projects.includes(t.project) && (!project || project === t.project));
   const campuses = Array.from(new Set(projectPool.map(t => t.targetCampus?.trim() || "").filter(Boolean))).sort();
@@ -64,8 +71,8 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
           </div>
         </div>
         <div className="flex flex-wrap gap-2 text-xs font-semibold">
-          <Link className="btn-secondary" href="/final-exam">终试考核 · {examCount} 人待定</Link>
-          <Link className="btn-primary-glow flex items-center gap-2 rounded-xl px-4 py-2.5" href="/admissions">录用审批 <ArrowUpRight size={15}/></Link>
+          {examCount != null && <Link className="btn-secondary" href="/final-exam">终试考核 · {examCount} 人待定</Link>}
+          <Link className="btn-primary-glow flex items-center gap-2 rounded-xl px-4 py-2.5" href={options.approve ? "/admissions?queue=transfer" : "/admissions"}>{options.approve ? "跨项目接收" : "查看录用进度"} <ArrowUpRight size={15}/></Link>
         </div>
       </header>
 
@@ -133,7 +140,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
               {g.label} <span className="ml-0.5 opacity-80">{countFilter(g.key)}</span>
             </button>
           ))}
-          <button onClick={() => setShowDetailKeys(v => !v)} aria-expanded={showDetailKeys}
+          <button onClick={() => setDetail(showDetailKeys ? "off" : "on")} aria-expanded={showDetailKeys}
             className="group text-brand inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold hover:bg-(--brand-soft)">
             按具体事项细分
             <ChevronDown aria-hidden size={15} className="transition-transform group-aria-expanded:rotate-180" />
@@ -165,10 +172,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
                 <p className="mt-1 text-muted">{date || "暂无带教记录"}</p></div>
               <div className="min-w-0 space-y-1 break-words text-xs leading-5 text-secondary">
                 <p className="line-clamp-2">{note || "暂无补充说明"}</p>
-                {practice.map(p => <p key={p.course} className={`line-clamp-1 ${p.due ? "font-semibold text-(--warm-text)" : "text-brand"}`}>
+                {practice.map(p => <Link key={p.course} href={practiceHref(t.id, p.course)}
+                  className={`block py-1 underline underline-offset-2 ${p.due ? "font-semibold text-(--warm-text)" : "text-brand"}`}>
                   {p.course} · {p.label} · {p.owner === "导师" ? t.mentorName || "待配导师" : "项目"}
-                  {p.dueDate && ` · ${p.dueDate} 复查`}
-                </p>)}
+                  {p.dueDate && ` · ${p.dueDate} 复查`}{p.due && "（已到期）"}
+                </Link>)}
                 {!keys.has("departed") && t.growthSummary && <p className="line-clamp-1 text-brand">
                   {t.mentorId && !t.growthSummary.received && "待交接 · "}
                   {t.growthSummary.open ? `进行中 ${t.growthSummary.open} · 最近验证日 ${t.growthSummary.nextDate}` :

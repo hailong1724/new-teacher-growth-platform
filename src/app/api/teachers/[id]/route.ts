@@ -1,5 +1,20 @@
+import { permitsProject } from "@/lib/role-projects";
+import { reconcileTrainerProfile } from "@/lib/preservice-trainer-service";
+import { mentorAfterChurnReversal } from "@/lib/mentor-capacity";
+import { isSelfTeacherProfile, selfTeacherProfile } from "@/lib/self-teacher-profile";
+import { profileVersionMatches } from "@/lib/teacher-profile-edit";
+import { judgeView, reviewFor } from "@/lib/judge-review";
+import { sharedRequest, teacherTicketView } from "@/lib/support-ticket";
+import { buildTerminalDossier } from "@/lib/terminal-dossier";
+import { readDossierInteraction } from "@/lib/dossier-interaction-service";
+import {
+  OFFER_WITHDRAWN, OFFER_WITHDRAWAL_AUDIT, PREHIRE_BOOKING_CANCELLED,
+  canRecordOfferWithdrawal, hasPendingOffer, withdrawalReason, pendingOnboarding, offerReviewReason,
+} from "@/lib/offer-withdrawal";
+import { OfferWithdrawalConflict, recordOfferWithdrawal, currentOfferReason, withdrawalEvidence } from "@/lib/offer-withdrawal-service";
 import { teacherDepartureKey, validDeparture } from "@/lib/departure";
-import {parseReport, protectedMonth} from "@/lib/month-report";
+import {trainingEvidence} from "@/lib/preservice-evidence";
+import {parseReport, protectedMonth, reportedMonths} from "@/lib/month-report";
 import { captureBackground, graduationYear } from "@/lib/hire-background";
 import { careerEntry, profileChanges } from "@/lib/career";
 import { businessDate, isCalendarDate } from "@/lib/retention";
@@ -7,16 +22,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   canAccessTeacher,
+  canMentorTeacher,
+  canSuperviseTeacherProject,
   getSessionUser,
+  getScopedProjects,
   hideOwnHandoffNotes,
   sanitizeTeacherForRole,
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
+import { probationDecisionVersion } from "@/lib/probation-decision";
 import { recordSensitiveAudit } from "@/lib/audit";
 import { notifyBusinessEvent } from "@/lib/notifications";
 import {
   CHURN_STAGES,
+  parseStringListJson,
   ROLES,
   calcFiscalQuarter,
   calcTenureDays,
@@ -25,7 +45,8 @@ import {
   isGraduationYearUngraduated,
   resolveDynamicOnboardWeeks,
 } from "@/lib/domain";
-import { getTeacherMatchedTrackingBadges, safeParseScoreMap } from "@/lib/analytics-engine";
+import { CandidateInputError, candidateAssessment, candidateBackground, triState } from "@/lib/candidate-intake";
+import { getTeacherMatchedTrackingBadges } from "@/lib/analytics-engine";
 import {
   deactivateTeacherAccount,
   ensureNewTeacherAccount,
@@ -50,22 +71,27 @@ export async function GET(
           enrollments: { include: { cohort: { include: { template: true } } }, orderBy: { round: "asc" } },
           submissions: { orderBy: { createdAt: "desc" } },
           leaveRequests: { orderBy: { createdAt: "desc" } },
-          admissionApprovals: { orderBy: { createdAt: "asc" } },
+          admissionApprovals: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           finalExams: { orderBy: { createdAt: "desc" } },
+          careerEvents: { where: { kind: "归属变更", NOT: { priorProject: "" } },
+            orderBy: { createdAt: "desc" }, select: { createdAt: true, project: true, priorProject: true } },
           mentorshipLogs: { orderBy: { logDate: "desc" } },
           teachingMetrics: { orderBy: { period: "desc" } },
           probationReview: true,
           churnRecord: true,
           assignmentLogs: { orderBy: { createdAt: "desc" } },
           supportTickets: { orderBy: { createdAt: "desc" } },
-          onboardingEnrollments: { include: { camp: true }, orderBy: { createdAt: "desc" } },
+          onboardingEnrollments: { where: { status: { not: PREHIRE_BOOKING_CANCELLED } },
+            include: { camp: true }, orderBy: { createdAt: "desc" } },
           onboardingPointLogs: { orderBy: { createdAt: "desc" } },
           onboardingRedemptions: { orderBy: { createdAt: "desc" } },
           observationTasks: { orderBy: { createdAt: "desc" } },
           contestScores: { orderBy: { createdAt: "desc" } },
         },
       }),
-      prisma.systemConfig.findUnique({ where: { id: "default" } }),
+      prisma.systemConfig.findUnique({ where: { id: "default" }, select: {
+        pointsThreshold:true, mentorWeight:true, businessWeight:true, dailyWeight:true, campusesJson:true,
+      }}),
     ]);
     if (!teacher) {
       return NextResponse.json({ error: "未找到该新师档案" }, { status: 404 });
@@ -75,13 +101,17 @@ export async function GET(
       return NextResponse.json({ error: "无权查看该新师档案" }, { status: 403 });
     }
 
-    const showSensitive = userHasPermission(user, "view_sensitive_gpi");
-    const savedRules = showSensitive
-      ? await prisma.savedAnalyticsMetric.findMany({
-          where: { scope: "official" },
-          orderBy: { createdAt: "desc" },
-        })
-      : [];
+    const self = isSelfTeacherProfile(user, teacher);
+    const rawMonths = teacher.teachingMetrics;
+    teacher.teachingMetrics = reportedMonths(rawMonths, businessDate());
+    const pendingMonthReports = !self && permitsProject(user, "manage_metrics", teacher.project) &&
+      (!getScopedProjects(user) || getScopedProjects(user)?.includes(teacher.project))
+      ? rawMonths.filter(m=>!teacher.teachingMetrics.includes(m)) : undefined;
+    const showSensitive = !self && userHasPermission(user, "view_sensitive_gpi");
+    const [savedRules, dossierInteraction] = await Promise.all([
+      showSensitive ? prisma.savedAnalyticsMetric.findMany({ where: { scope: "official" }, orderBy: { createdAt: "desc" } }) : [],
+      readDossierInteraction(user, teacher),
+    ]);
 
     if (showSensitive && teacher.assessment) {
       await recordSensitiveAudit({
@@ -93,6 +123,18 @@ export async function GET(
         detail: `查看新师档案及北森 GPI 测评详情（${teacher.project}）`,
       });
     }
+
+    const offerReason = !self && userHasPermission(user, "manage_teachers") && pendingOnboarding(teacher)
+      ? offerReviewReason(teacher, teacher.admissionApprovals) : undefined;
+    const eligible = offerReason === "" && canRecordOfferWithdrawal(user) && hasPendingOffer(teacher);
+    const withdrawalBlock = eligible ? (await withdrawalEvidence(prisma, teacher.id)).reason : undefined;
+    const canWithdrawOffer = eligible && !withdrawalBlock;
+    const withdrawal = !self && teacher.stage === OFFER_WITHDRAWN && canRecordOfferWithdrawal(user)
+      ? await prisma.sensitiveAuditLog.findFirst({
+          where: { action: OFFER_WITHDRAWAL_AUDIT, targetId: id, targetType: "teacher" },
+          orderBy: { createdAt: "desc" }, select: { createdAt: true, operatorName: true, detail: true },
+        })
+      : null;
 
     const threshold = teacher.cohort?.pointsThreshold ?? config?.pointsThreshold ?? 50;
     const dynamicWeeks = resolveDynamicOnboardWeeks(teacher);
@@ -124,11 +166,13 @@ export async function GET(
 
     const canSeePrivateTickets = userHasPermission(user, "handle_support_tickets");
     // 匿名工单严禁在个人档案下透出，防止通过页面/接口反向识别提交者身份
-    const visibleTickets = isOnlyNewTeacher
-      ? teacher.supportTickets.map((tk) => ({ ...tk, handlerNote: "" }))
+    const ownTickets = self;
+    const visibleTickets = ownTickets
+      ? teacher.supportTickets.map(teacherTicketView)
       : canSeePrivateTickets
         ? teacher.supportTickets.filter((tk) => !tk.isAnonymous)
-        : teacher.supportTickets.filter((tk) => !tk.hideFromMentor && !tk.isAnonymous);
+        : teacher.supportTickets.filter((tk) => !tk.hideFromMentor && !tk.isAnonymous)
+            .map(tk => ({ ...tk, content: sharedRequest(tk.content), handlerName: "", handlerNote: "", replyToTeacher: "" }));
 
     // 岗前训练营摘要：供转正审批 Tab 旁侧参考（PASS卡/累计积分/听课/赛课）
     const latestCampEnrollment = teacher.onboardingEnrollments[0] || null;
@@ -139,7 +183,7 @@ export async function GET(
       const campRedemptions = teacher.onboardingRedemptions.filter((r) => r.campId === campId);
       const campObservations = teacher.observationTasks.filter((o) => o.campId === campId);
       const campScores = teacher.contestScores.filter((s) => s.campId === campId);
-      const totalEarned = campLogs.reduce((sum, l) => sum + (l.points > 0 ? l.points : 0), 0);
+      const totalEarned = campLogs.reduce((sum, l) => sum + l.points, 0);
       const totalSpent = campRedemptions
         .filter((r) => r.status !== "已撤销")
         .reduce((sum, r) => sum + r.totalCost, 0);
@@ -162,12 +206,37 @@ export async function GET(
       };
     }
 
+    const { careerEvents, ...dossierTeacher } = teacher;
+    const { finalExams, blindReviewLocked } = reviewFor(user, teacher);
+    const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && canAccessTeacher(user, { id, project: teacher.project }) &&
+      (userHasRole(user, "training_lead", "training_specialist", "teaching_center_mgr", "director", "principal") ||
+        (userHasRole(user, "trainer", "project_manager", "project_supervisor") &&
+          getScopedProjects(user)?.includes(teacher.project)));
+    const changedAt=careerEvents.find(e => e.project !== e.priorProject)?.createdAt;
+    const terminalDossier = canSeeTerminalSummary
+      ? buildTerminalDossier(teacher, teacher.cohort?.name ?? "当前批次",changedAt) : null;
+    const training=terminalDossier?.status==="current" ? trainingEvidence(teacher,changedAt) : null;
+
     return NextResponse.json({
-      teacher: {
+      // This request already has the four settings the dossier needs. Do not require a second
+      // request for all cohorts, templates and admin logs before showing a person's profile.
+      profileOptions: {
+        pointsThreshold: threshold, mentorWeight: config?.mentorWeight ?? 60,
+        businessWeight: config?.businessWeight ?? 20, dailyWeight: config?.dailyWeight ?? 20,
+        campuses: parseStringListJson(config?.campusesJson),
+      },
+      teacher: selfTeacherProfile(user, {
         ...sanitizeTeacherForRole(
           {
-            ...hideOwnHandoffNotes(user, teacher),
+            ...hideOwnHandoffNotes(user, dossierTeacher),
+            pendingMonthReports,
+            finalExams,
+            contestScores: teacher.contestScores.map(s => judgeView(s, user.id)),
             onboardingSummary,
+            canWithdrawOffer, offerReviewReason: offerReason, withdrawalBlock,
+            offerWithdrawal: withdrawal && {
+              date: businessDate(withdrawal.createdAt), recordedBy: withdrawal.operatorName, reason: withdrawal.detail,
+            },
             hasActiveCamp: teacher.onboardingEnrollments.some(e => e.status === "在营" && e.camp.status === "进行中"),
             onboardWeeks: dynamicWeeks,
             mentorshipLogs: safeLogs,
@@ -177,10 +246,25 @@ export async function GET(
           user.roles,
           user.permissions
         ),
+        // 跟写入接口共用项目和实际带教关系。能看档案不代表能代导师提交或修改记录。
+        ...(user.roleProjects ? { projectActions: {
+          trainer: !self && user.roleProjects.trainer.includes(teacher.project),
+          mentor: !self && canMentorTeacher(user, teacher),
+          submit: !self && canMentorTeacher(user, teacher, "submit_probation"),
+          unlock: !self && permitsProject(user, "unlock_locked_records", teacher.project),
+        } } : {}),
+        ...(dossierInteraction ? { dossierInteraction } : {}),
+        ...(terminalDossier?.status==="current" && training ? {
+          terminalDossier:{...terminalDossier,points:training.points,subjectTestScore:training.subject},
+          currentEntry:training.entry,
+        } : terminalDossier ? {terminalDossier} : {}),
+        ...(teacher.probationReview && userHasPermission(user, "approve_probation") && canSuperviseTeacherProject(user, teacher)
+          ? { probationDecisionVersion: probationDecisionVersion(teacher.probationReview) } : {}),
+        id: teacher.id,
         matchedTrackingBadges: showSensitive
           ? getTeacherMatchedTrackingBadges(teacher, savedRules, threshold)
           : [],
-      },
+      }),
     });
   } catch (err) {
     console.error("GET /api/teachers/[id] error:", err);
@@ -212,68 +296,96 @@ export async function PATCH(
       if (!userHasPermission(user, "manage_teachers")) {
         return NextResponse.json({ error: "无权编辑新师基础信息" }, { status: 403 });
       }
+      if (!profileVersionMatches(existing.updatedAt, body.profileVersion)) {
+        return NextResponse.json({error:"档案已经更新，未覆盖其他人的修改。请核对最新档案。"}, {status:409});
+      }
+      const scope = getScopedProjects(user);
+      if (scope && body.project !== undefined && !scope.includes(body.project)) {
+        return NextResponse.json({error:"不能将档案改到可管理范围外的项目。"}, {status:403});
+      }
+      // 在训或审批中的调期需同时更新报名，不能通过基础资料改写成绩归属。
+      if (body.cohortId !== undefined && (body.cohortId || null) !== existing.cohortId &&
+          ["职前培训中", "待总监审批", "待人力核验", "待校长终审"].includes(existing.stage)) {
+        return NextResponse.json({ error: "在训请到职前培训办理调期；审批中请先核对原批次。" }, { status: 409 });
+      }
       const gradYear =
         body.graduationYear !== undefined
           ? graduationYear(body.graduationYear)
           : existing.graduationYear;
       const schoolTag =
         body.schoolTag !== undefined ? String(body.schoolTag) : existing.schoolTag;
-      const updated = await prisma.teacherProfile.update({
-        where: { id, updatedAt:existing.updatedAt },
-        data: {
-          careerEvents: profileChanges(existing, user.id, {
-            project: body.project !== undefined ? String(body.project) : existing.project,
-            classRole: body.classRole !== undefined ? String(body.classRole) : existing.classRole,
-          }),
-          name: body.name !== undefined ? String(body.name).trim() || existing.name : existing.name,
-          gender: body.gender !== undefined ? String(body.gender) : existing.gender,
-          age: body.age !== undefined ? Number(body.age) || existing.age : existing.age,
-          phone: body.phone !== undefined ? String(body.phone) : existing.phone,
-          email: body.email !== undefined ? String(body.email) : existing.email,
-          hometown: body.hometown !== undefined ? String(body.hometown) : existing.hometown,
-          isLocal: body.isLocal !== undefined ? Boolean(body.isLocal) : existing.isLocal,
-          residenceArea:
-            body.residenceArea !== undefined ? String(body.residenceArea) : existing.residenceArea,
-          targetCampus:
-            body.targetCampus !== undefined ? String(body.targetCampus) : existing.targetCampus,
-          university: body.university !== undefined ? String(body.university) : existing.university,
-          schoolTag,
-          isHighQualityEdu: ["指定语言类", "指定师范类", "211", "双一流"].includes(schoolTag),
-          education: body.education !== undefined ? String(body.education) : existing.education,
-          major: body.major !== undefined ? String(body.major) : existing.major,
-          majorCategory:
-            body.majorCategory !== undefined ? String(body.majorCategory) : existing.majorCategory,
-          graduationYear: gradYear,
-          isUngraduated:
-            body.isUngraduated !== undefined
-              ? Boolean(body.isUngraduated)
-              : isGraduationYearUngraduated(gradYear),
-          certStatus: body.certStatus !== undefined ? String(body.certStatus) : existing.certStatus,
-          channel: body.channel !== undefined ? String(body.channel) : existing.channel,
-          expectedSalary:
-            body.expectedSalary !== undefined ? String(body.expectedSalary) : existing.expectedSalary,
-          hasCivilServicePlan:
-            body.hasCivilServicePlan !== undefined
-              ? Boolean(body.hasCivilServicePlan)
-              : existing.hasCivilServicePlan,
-          priorBackground:
-            body.priorBackground !== undefined
-              ? String(body.priorBackground)
-              : existing.priorBackground,
-          commStyleSummary:
-            body.commStyleSummary !== undefined
-              ? String(body.commStyleSummary)
-              : existing.commStyleSummary,
-          project: body.project !== undefined ? String(body.project) : existing.project,
-          classRole: body.classRole !== undefined ? String(body.classRole) : existing.classRole,
-          contractType:
-            body.contractType !== undefined ? String(body.contractType) : existing.contractType,
-          drawGroup: body.drawGroup !== undefined ? String(body.drawGroup) : existing.drawGroup,
-          campStatus: body.campStatus !== undefined ? String(body.campStatus) : existing.campStatus,
-          cohortId: body.cohortId !== undefined ? body.cohortId || null : existing.cohortId,
-        },
+      const updated = await prisma.$transaction(async tx => {
+        const row = await tx.teacherProfile.update({
+          where: { id, updatedAt:existing.updatedAt },
+          data: {
+            updatedAt:new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)),
+            careerEvents: profileChanges(existing, user.id, {
+              project: body.project !== undefined ? String(body.project) : undefined,
+              classRole: body.classRole !== undefined ? String(body.classRole) : undefined,
+            }),
+            name: body.name !== undefined ? String(body.name).trim() || existing.name : undefined,
+            gender: body.gender !== undefined ? String(body.gender) : undefined,
+            age: body.age !== undefined ? candidateBackground({age:body.age}).age : undefined,
+            phone: body.phone !== undefined ? String(body.phone) : undefined,
+            email: body.email !== undefined ? String(body.email) : undefined,
+            hometown: body.hometown !== undefined ? String(body.hometown) : undefined,
+            isLocal: body.isLocal !== undefined ? triState(body.isLocal, "是否本地") : undefined,
+            residenceArea:
+              body.residenceArea !== undefined ? String(body.residenceArea) : undefined,
+            targetCampus:
+              body.targetCampus !== undefined ? String(body.targetCampus) : undefined,
+            university: body.university !== undefined ? String(body.university) : undefined,
+            schoolTag: body.schoolTag === undefined ? undefined : schoolTag,
+            isHighQualityEdu: body.schoolTag === undefined ? undefined : ["指定语言类", "指定师范类", "211", "双一流"].includes(schoolTag),
+            education: body.education !== undefined ? String(body.education) : undefined,
+            major: body.major !== undefined ? String(body.major) : undefined,
+            majorCategory:
+              body.majorCategory !== undefined ? String(body.majorCategory) : undefined,
+            graduationYear: body.graduationYear === undefined ? undefined : gradYear,
+            isUngraduated:
+              body.isUngraduated !== undefined
+                ? Boolean(body.isUngraduated)
+                : body.graduationYear === undefined ? undefined : isGraduationYearUngraduated(gradYear),
+            certStatus: body.certStatus !== undefined ? String(body.certStatus) : undefined,
+            channel: body.channel !== undefined ? String(body.channel) : undefined,
+            expectedSalary:
+              body.expectedSalary !== undefined ? String(body.expectedSalary) : undefined,
+            hasCivilServicePlan:
+              body.hasCivilServicePlan !== undefined
+                ? triState(body.hasCivilServicePlan, "考公考研意向")
+                : undefined,
+            priorBackground:
+              body.priorBackground !== undefined
+                ? String(body.priorBackground)
+                : undefined,
+            commStyleSummary:
+              body.commStyleSummary !== undefined
+                ? String(body.commStyleSummary)
+                : undefined,
+            project: body.project !== undefined ? String(body.project) : undefined,
+            classRole: body.classRole !== undefined ? String(body.classRole) : undefined,
+            contractType:
+              body.contractType !== undefined ? String(body.contractType) : undefined,
+            drawGroup: body.drawGroup !== undefined ? String(body.drawGroup) : undefined,
+            campStatus: body.campStatus !== undefined ? String(body.campStatus) : undefined,
+            cohortId: body.cohortId !== undefined ? body.cohortId || null : undefined,
+          },
+        });
+        await reconcileTrainerProfile(tx,existing,row,user);
+        return row;
       });
       return NextResponse.json({ teacher: updated });
+    }
+
+    if (body.action === "decline_offer") {
+      if (!canRecordOfferWithdrawal(user)) {
+        return NextResponse.json({ error: "无权登记放弃入职，请联系人力招聘团队。" }, { status: 403 });
+      }
+      const reason = withdrawalReason(body.reason);
+      if (body.confirmedByCandidate !== true || !reason) {
+        return NextResponse.json({ error: "请确认系本人明确放弃，并填写 1 至 300 字的登记说明。" }, { status: 400 });
+      }
+      return NextResponse.json(await recordOfferWithdrawal(existing, user, reason));
     }
 
     // 动作 1：办理入职
@@ -298,6 +410,8 @@ export async function PATCH(
           data: { onboardDate, contractType: body.contractType || "正式" },
         });
         if (!changed.count) return null;
+        const review = await currentOfferReason(tx, existing);
+        if (review) throw new OfferWithdrawalConflict(review);
         const enrollment = await tx.onboardingEnrollment.findFirst({
           where: { teacherId: id, status: "在营", camp: { status: "进行中" } },
         });
@@ -405,101 +519,12 @@ export async function PATCH(
       const existingAssess = await prisma.assessmentRecord.findUnique({
         where: { teacherId: id },
       });
-      const today = new Date().toISOString().slice(0, 10);
-
-      const filterNumericMap = (raw: unknown): Record<string, number> => {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-        const out: Record<string, number> = {};
-        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-          if (v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v))) {
-            out[k] = Number(v);
-          }
-        }
-        return out;
-      };
-
-      const baseScore = Number(body.gpiBaseScore ?? existingAssess?.gpiBaseScore ?? 0);
-      const stressScore = Number(body.gpiStressScore ?? existingAssess?.gpiStressScore ?? 0);
-      const willpowerScore = Number(
-        body.gpiWillpowerScore ?? existingAssess?.gpiWillpowerScore ?? 0
-      );
-      const empathyScore = Number(body.gpiEmpathyScore ?? existingAssess?.gpiEmpathyScore ?? 0);
-      const learningScore = Number(body.gpiLearningScore ?? existingAssess?.gpiLearningScore ?? 0);
-
-      const mergedRisk = {
-        ...safeParseScoreMap(existingAssess?.gpiRiskDetailsJson),
-        ...filterNumericMap(body.gpiRiskDetails),
-      };
-      const mergedComp = {
-        ...safeParseScoreMap(existingAssess?.gpiCompetencyJson),
-        ...filterNumericMap(body.gpiCompetency),
-        ...(stressScore > 0 ? { 抗压性: stressScore } : {}),
-        ...(willpowerScore > 0 ? { 意志力: willpowerScore } : {}),
-        ...(empathyScore > 0 ? { 同理心: empathyScore } : {}),
-        ...(learningScore > 0 ? { 敏锐学习: learningScore } : {}),
-      };
-      const mergedValues = {
-        ...safeParseScoreMap(existingAssess?.gpiValuesJson),
-        ...filterNumericMap(body.gpiValues),
-      };
-
+      const assessment = candidateAssessment(body, existingAssess);
+      if (!assessment) return NextResponse.json({error:"请先补充一项测评资料或上传原件。"}, {status:400});
       const updated = await prisma.assessmentRecord.upsert({
         where: { teacherId: id },
-        update: {
-          gpiPdfName:
-            body.gpiPdfName !== undefined
-              ? String(body.gpiPdfName)
-              : existingAssess?.gpiPdfName ?? "",
-          gpiPdfKey:
-            body.gpiPdfKey !== undefined
-              ? String(body.gpiPdfKey)
-              : existingAssess?.gpiPdfKey ?? "",
-          interviewPdfName:
-            body.interviewPdfName !== undefined
-              ? String(body.interviewPdfName)
-              : existingAssess?.interviewPdfName ?? "",
-          interviewPdfKey:
-            body.interviewPdfKey !== undefined
-              ? String(body.interviewPdfKey)
-              : existingAssess?.interviewPdfKey ?? "",
-          firstInterviewNotes:
-            body.firstInterviewNotes !== undefined
-              ? String(body.firstInterviewNotes)
-              : existingAssess?.firstInterviewNotes ?? "",
-          gpiRecommendation:
-            body.gpiRecommendation ?? existingAssess?.gpiRecommendation ?? "比较推荐",
-          gpiRiskLevel: body.gpiRiskLevel ?? existingAssess?.gpiRiskLevel ?? "低",
-          gpiBaseScore: baseScore,
-          gpiStressScore: stressScore,
-          gpiWillpowerScore: willpowerScore,
-          gpiEmpathyScore: empathyScore,
-          gpiLearningScore: learningScore,
-          gpiRiskDetailsJson: JSON.stringify(mergedRisk),
-          gpiCompetencyJson: JSON.stringify(mergedComp),
-          gpiValuesJson: JSON.stringify(mergedValues),
-        },
-        create: {
-          teacherId: id,
-          firstInterviewer: user.name,
-          firstInterviewDate: today,
-          firstInterviewNotes: String(body.firstInterviewNotes || ""),
-          interviewPdfName: String(body.interviewPdfName || ""),
-          interviewPdfKey: String(body.interviewPdfKey || ""),
-          secondInterviewer: "",
-          secondInterviewDate: today,
-          gpiPdfName: String(body.gpiPdfName || ""),
-          gpiPdfKey: String(body.gpiPdfKey || ""),
-          gpiRecommendation: body.gpiRecommendation || "比较推荐",
-          gpiRiskLevel: body.gpiRiskLevel || "低",
-          gpiBaseScore: baseScore,
-          gpiStressScore: stressScore,
-          gpiWillpowerScore: willpowerScore,
-          gpiEmpathyScore: empathyScore,
-          gpiLearningScore: learningScore,
-          gpiRiskDetailsJson: JSON.stringify(mergedRisk),
-          gpiCompetencyJson: JSON.stringify(mergedComp),
-          gpiValuesJson: JSON.stringify(mergedValues),
-        },
+        update: assessment,
+        create: { teacherId: id, ...assessment },
       });
       return NextResponse.json({ assessment: updated });
     }
@@ -687,11 +712,17 @@ export async function PATCH(
       }
       const reason = String(body.reason || "").trim();
       if (!reason) {
-        return NextResponse.json({ error: "请填写撤销离职的原因（必填留痕）" }, { status: 400 });
+        return NextResponse.json({ error: "请填写撤销离职的原因" }, { status: 400 });
       }
       const churn = await prisma.churnRecord.findUnique({ where: { teacherId: id } });
       if (!churn) {
         return NextResponse.json({ error: "未找到该新师的离职归档记录" }, { status: 404 });
+      }
+
+      // 新版弹窗绑定打开时看到的档案和离职记录；旧调用仍受事务内的版本校验保护。
+      if ((body.profileVersion !== undefined || body.churnId !== undefined) &&
+          (!profileVersionMatches(existing.updatedAt, body.profileVersion) || body.churnId !== churn.id)) {
+        return NextResponse.json({ error: "离职记录或档案已有变化，请刷新核对后再操作。" }, { status: 409 });
       }
 
       const restoreStage = ["独立阶段", "项目试用期", "岗前培训中"].includes(String(body.restoreStage))
@@ -711,13 +742,28 @@ export async function PATCH(
       if (restoreStage === "岗前培训中" && !await prisma.onboardingEnrollment.findFirst({
         where:{teacherId:id, status:"在营", camp:{status:"进行中"}}, select:{id:true},
       })) return NextResponse.json({error:"当前没有进行中的在营记录"}, {status:400});
-      await prisma.$transaction(async (tx) => {
-        await tx.churnRecord.delete({ where: { id: churn.id } });
+      const result = await prisma.$transaction(async (tx) => {
+        const placement = await mentorAfterChurnReversal(tx, existing, restoreStage);
+        await tx.churnRecord.delete({ where: { id: churn.id, teacherId: id } });
         await tx.teacherProfile.update({
-          where: { id, updatedAt: existing.updatedAt },
-          data: { stage: restoreStage, careerEvents:{ create:careerEntry(existing,user.id,"revert_churn","撤销离职",businessDate(),churn.leaveDate) } },
+          where: { id, updatedAt: existing.updatedAt, stage: existing.stage, mentorId: existing.mentorId },
+          data: {
+            stage: restoreStage,
+            // 姓名也用于旧档的带教关联，待配时必须同步清空。
+            ...(placement.status === "waiting" ? { mentorId: null, mentorName: "" } : {}),
+            careerEvents: { create: careerEntry(existing, user.id, "revert_churn", "撤销离职", businessDate(), churn.leaveDate) },
+          },
         });
-        await tx.user.updateMany({
+        if (placement.status === "waiting" && (existing.mentorId || existing.mentorName)) {
+          // 调整记录对带教管理人员可见，不复制人力填写的离职或撤销原因。
+          await tx.mentorAssignmentLog.create({
+            data: {
+              teacherId: id, fromMentor: existing.mentorName, toMentorId: null, toMentorName: "",
+              assignedBy: user.name, reason: `${placement.reason}，待配导师`,
+            },
+          });
+        }
+        const accounts = await tx.user.updateMany({
           where: { teacherProfileId: id },
           data: { isActive: true },
         });
@@ -726,16 +772,20 @@ export async function PATCH(
           where: { teacherId: id, status: "已锁定", supervisorDecision: "终止试用" },
           data: { status: "待主管审批", supervisorDecision: "待审批", approvedAt:null, approvedBy:"" },
         });
+        const mentorResult = placement.status === "waiting"
+          ? `${placement.reason}，已列入待配导师名单`
+          : placement.status === "continued" ? "继续由原导师带教" : "";
         await tx.configAuditLog.create({
           data: {
             operatorName: user.name,
             operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-            summary: `撤销 ${existing.name} 离职归档，恢复至「${restoreStage}」（原因：${reason}）`,
+            summary: `撤销 ${existing.name} 离职归档，恢复至「${restoreStage}」${mentorResult ? "，" + mentorResult : ""}（原因：${reason}）`,
           },
         });
+        return { placement: placement.status, mentorResult, accountLinked: accounts.count > 0 };
       });
 
-      return NextResponse.json({ ok: true, stage: restoreStage });
+      return NextResponse.json({ ok: true, stage: restoreStage, ...result });
     }
 
     // 动作 5：常规字段更新
@@ -759,20 +809,35 @@ export async function PATCH(
       if (body[k] !== undefined) data[k] = body[k];
     }
 
+    if (data.stage === OFFER_WITHDRAWN || (existing.stage === OFFER_WITHDRAWN &&
+        (data.stage !== undefined || data.onboardDate !== undefined || data.onboardWeeks !== undefined))) {
+      return NextResponse.json({ error: "放弃入职须走专用登记，不能直接改写入职状态。" }, { status: 409 });
+    }
+    if (pendingOnboarding(existing) && ((data.onboardDate !== undefined && data.onboardDate !== existing.onboardDate) ||
+        (data.stage !== undefined && data.stage !== existing.stage && ["岗前培训中","项目试用期","独立阶段"].includes(String(data.stage))))) {
+      return NextResponse.json({ error: "请在档案内通过办理入职核对正式录用记录，不能直接填写入职状态。" }, { status: 409 });
+    }
     const departed = (value: unknown) => CHURN_STAGES.some(stage => stage === value);
     if ((data.stage !== undefined && data.stage !== existing.stage && (departed(data.stage) || departed(existing.stage))) ||
         (departed(existing.stage) && data.onboardDate !== undefined && data.onboardDate !== existing.onboardDate))
       return NextResponse.json({error:"请通过离职登记、更正或撤销流程维护离职档案"}, {status:409});
     if (data.onboardDate != null && (!isCalendarDate(data.onboardDate) || data.onboardDate > businessDate()))
       return NextResponse.json({ error:"请核对入职日期" }, {status:400});
-    const updated = await prisma.teacherProfile.update({
-      where: { id, updatedAt:existing.updatedAt },
-      data: { ...data, careerEvents:profileChanges(existing,user.id,data) },
-    });
+    const updated = await prisma.$transaction(async tx => {
+      const row = await tx.teacherProfile.update({
+        where: { id, updatedAt:existing.updatedAt },
+        data: { ...data, careerEvents:profileChanges(existing,user.id,data) },
+      });
 
+      await reconcileTrainerProfile(tx,existing,row,user);
+      return row;
+    });
     return NextResponse.json({ teacher: updated });
   } catch (err) {
-    if (err && typeof err === "object" && "code" in err && err.code === "P2025")
+    if (err instanceof CandidateInputError) return NextResponse.json({error:err.message}, {status:400});
+    if (err instanceof OfferWithdrawalConflict)
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    if (err && typeof err === "object" && "code" in err && (err.code === "P2025" || err.code === "P2034" || err.code === "P2002"))
       return NextResponse.json({error:"档案已变化，请刷新后重试"}, {status:409});
     console.error("PATCH /api/teachers/[id] error:", err);
     return NextResponse.json({ error: "更新档案失败" }, { status: 500 });

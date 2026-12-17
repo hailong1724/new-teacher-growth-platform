@@ -1,14 +1,14 @@
 import { displayStageLabel } from "@/lib/ui-copy";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
-import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
-import { AnimatedNumber } from "@/components/ui/MotionPrimitives";
+import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { complaintStatus } from "@/lib/quality";
 import { CareerBoard } from "./CareerBoard";
 import { useBoardFilter } from "./useBoardFilter";
-import { useId, useState } from "react";
+import { useVisit } from "./ListVisit";
+import React, { useId, useMemo, useRef } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning } from "lucide-react";
-import { hasStarted, retentionAt } from "@/lib/retention";
+import { hasStarted, isCalendarDate, retentionDays, retentionLabels, retentionLedger, type retentionAt, type RetentionGroup } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
 import { outcome, previousMonth, type DashboardTeacher } from "@/lib/workbench";
 
@@ -16,6 +16,8 @@ import { outcome, previousMonth, type DashboardTeacher } from "@/lib/workbench";
 type Metric = "started" | "retention" | "regular" | "complaints" | "gaps";
 type Task = { label: string; count: number; href: string };
 type Window = ReturnType<typeof retentionAt>;
+const statuses = ["retained", "left", "pending", "unknown"] as const;
+const groups = ["sample", ...statuses] as const;
 
 function percent(value: number | null) {
   return value == null ? "—" : value + "%";
@@ -60,13 +62,12 @@ function Curve({ values, comparison, index, choose }: {
           {comparison[i]?.retention != null && <span style={{top: 16 + y(comparison[i].retention!) * 128/120}} className="absolute left-1/2 size-2 -translate-1/2 rounded-full bg-(--chart-muted)"/>}
           {w.retention != null && <span style={{top: 16 + y(w.retention) * 128/120}}
             className="absolute left-1/2 size-3 -translate-1/2 rounded-full border-2 border-(--surface-card) bg-(--chart-primary) shadow-sm">
-            {index === i && <span className="absolute -inset-1.5 rounded-full bg-(--chart-primary-light)/30 motion-safe:animate-ping" />}
             <b className="absolute bottom-3 left-1/2 -translate-x-1/2 text-xs text-brand sm:text-sm">{percent(w.retention)}</b>
           </span>}
           <span className="absolute inset-x-0 bottom-1 text-center text-xs font-bold text-(--page-text)">
             {w.days} 天
             <span className="mt-0.5 block text-[11px] font-normal text-muted">
-              {w.sample ? `${w.retained} / ${w.sample}` : w.unknown ? "待核对" : w.pending ? "观察中" : "无样本"}
+              {w.sample ? `${w.retained} / ${w.sample}` : w.unknown ? "待核对" : w.pending ? "观察中" : "暂无数据"}
             </span>
           </span>
         </button>)}
@@ -84,63 +85,95 @@ type ExecutiveExtraProps = {
   trackingBadge?: number;
 };
 
-export function ExecutiveBoard({ teachers, today, tasks, projects, compact, actionQueuesNode, trackingNode, trackingBadge }: {
+export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesNode, trackingNode, trackingBadge }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
 } & ExecutiveExtraProps) {
   const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], "");
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
   const index = Number(point);
-  const [detail, setDetail] = useState<Metric | null>(null);
-  const [boardTab, setBoardTab] = useState<"focus" | "cohorts" | "tracking">("focus");
-  const started = teachers.filter(t => hasStarted(t, today));
+  const [detail, setDetail] = useBoardFilter<Metric | "">("executiveMetric", ["", "started", "retention", "regular", "complaints", "gaps"], "");
+  const [boardTab, setBoardTab] = useBoardFilter<"focus" | "cohorts" | "tracking">("executiveTab",
+    trackingNode != null ? ["focus", "cohorts", "tracking"] : ["focus", "cohorts"], "focus");
+  // 曲线上的选中点只是预览；必须点“查看名单”才更换已打开名单的观察期。
+  const [rosterDays, setRosterDays] = useBoardFilter("executiveRosterDays", retentionDays.map(String), "90");
+  const [subgroup, setSubgroup] = useBoardFilter<RetentionGroup>("executiveRetentionGroup", groups, "sample");
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const started = useMemo(() => teachers.filter(t => hasStarted(t, today)), [teachers, today]);
   const months = [...new Set(started.map(t => t.onboardDate!.slice(0,7)))].sort().reverse();
-  const [month, setMonth] = useBoardFilter("month", ["", ...months], "");
+  // 同一授权访问中，若最后一人离开所选月份，保持空名单，不能静默退回全部月份。
+  const savedMonth = useVisit()?.filters.month;
+  const emptyMonth = savedMonth && isCalendarDate(`${savedMonth}-01`) &&
+    savedMonth <= today.slice(0, 7) && !months.includes(savedMonth) ? savedMonth : "";
+  const [month, setMonth] = useBoardFilter("month", ["", ...months, ...(emptyMonth ? [emptyMonth] : [])], "");
   const lastMonth = previousMonth(month);
-  const period = started.filter(t => !month || t.onboardDate!.startsWith(month));
-  const group = period.filter(t => !project || t.project === project);
-  const stats = outcome(group, today);
-  const baseline = project ? outcome(period, today).windows : month ?
-    outcome(started.filter(t => t.onboardDate!.startsWith(lastMonth)), today).windows : [];
+  const period = useMemo(() => started.filter(t => !month || t.onboardDate!.startsWith(month)), [month, started]);
+  const group = useMemo(() => period.filter(t => !project || t.project === project), [period, project]);
+  const stats = useMemo(() => outcome(group, today), [group, today]);
+  const baseline = useMemo(() => project ? outcome(period, today).windows : month ?
+    outcome(started.filter(t => t.onboardDate!.startsWith(lastMonth)), today).windows : [],
+    [project, period, month, lastMonth, started, today]);
   const baseName = project ? "同期全线" : lastMonth;
   const current = stats.windows[index];
   const base = baseline[index];
   const delta = current.retention != null && base?.retention != null ? Number((current.retention - base.retention).toFixed(1)) : null;
+  const headline = useMemo(() => retentionLedger(group, 90, today), [group, today]);
+  const windowDays = detail === "retention" ? Number(rosterDays) : 90;
+  const ledger = useMemo(() => windowDays === 90 ? headline : retentionLedger(group, windowDays, today),
+    [headline, group, today, windowDays]);
+  const { retained, sample, retention, pending, unknown } = headline.stats;
   const kpis = [
-    { id: "retention", icon: ChartSpline, label: "90 天留存率", value: stats.windows[4].retention, hint: `留存 ${stats.windows[4].retained} / 可统计 ${stats.windows[4].sample} 人` },
-    { id: "started", icon: UsersRound, label: "已入职", value: group.length, hint: `其中试用期 ${group.filter(t => t.stage === "项目试用期").length} 人` },
+    { id: "started", icon: UsersRound, label: "实际入职", value: group.length, hint: `其中试用期 ${group.filter(t => t.stage === "项目试用期").length} 人` },
     { id: "regular", icon: GraduationCap, label: "当前独立阶段", value: stats.regular.length, hint: stats.days == null ? "暂无转正周期" : `平均 ${stats.days} 天转正（${stats.dated} 人）` },
-    { id: "complaints", icon: MessageSquareWarning, label: `${stats.reportMonth} 已报客诉人数`, value: stats.complaints.length || (stats.expected.length && !stats.gaps.length ? 0 : "—"), hint: `两项填齐 ${stats.reports} / ${stats.expected.length} 人` },
+    { id: "complaints", icon: MessageSquareWarning, label: `${stats.reportMonth} 已报客诉人数`,
+      value: stats.complaints.length || (stats.expected.length && !stats.gaps.length ? 0 : "—"),
+      hint: stats.expected.length ? `两项填齐 ${stats.reports} / ${stats.expected.length} 人` : "暂无应填月报" },
   ] as const;
-  const selectedRows = detail === "retention" ? group : detail ? stats[detail] : [];
-  const selectedDays = current.days;
-  const selectClass = "!w-auto max-w-full text-sm font-medium";
+  const selectedRows = detail === "retention" ? ledger.groups[subgroup] : detail ? stats[detail] : [];
+  const selectedTitle = detail === "retention" ? `${windowDays} 天留存构成 · ${retentionLabels[subgroup]}`
+    : detail === "gaps" ? `${stats.reportMonth} 客诉待核对` : kpis.find(k => k.id === detail)?.label;
+  const scope = `当前项目：${project || "全部可见项目"} · 入职月份：${month || "全部"}`;
+  const cutoff = `截至 ${today} 北京时间零点`;
+  const pendingTasks = tasks.filter(task => task.count > 0);
+  const isOpen = (days: number, key: RetentionGroup = "sample") =>
+    detail === "retention" && windowDays === days && subgroup === key;
+
+  function toggleRoster(button: HTMLButtonElement, metric: Metric, days = 90, key: RetentionGroup = "sample") {
+    if (metric === "retention" ? isOpen(days, key) : detail === metric) {
+      setDetail("");
+      return;
+    }
+    opener.current = button;
+    if (metric === "retention") {
+      setRosterDays(String(days));
+      setSubgroup(key);
+    }
+    setDetail(metric);
+    requestAnimationFrame(() => {
+      const list = document.getElementById("outcome-roster");
+      list?.focus({ preventScroll: true });
+      list?.scrollIntoView({ block: "start" });
+    });
+  }
+
+  function closeRoster() {
+    setDetail("");
+    const target = opener.current?.isConnected ? opener.current :
+      document.querySelector<HTMLButtonElement>(`[data-outcome-metric="${detail}"]`);
+    target?.focus();
+  }
+
   return (
-    <div className="space-y-5 tabular-nums">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight">新师经营驾驶舱</h1>
-          <p className="mt-1.5 text-sm leading-6 text-secondary">先看整体留存与入职进展，有待处理事项直接点右侧去办。</p>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <span className="inline-flex items-center gap-1"><CalendarDays size={14}/> 留存统计截至 {today} 零点</span>
-            {project && <ProjectBadge project={project} size="xs" />}
-            {month && <CohortBadge kind="month" name={month} size="xs" />}
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <SelectField wrapperClassName="max-w-full" aria-label="入职月份" className={selectClass} value={month} onChange={e => setMonth(e.target.value)}>
-            <option value="">全部入职月份</option>
-            {months.map(m => <option key={m} value={m}>{m} 入职</option>)}
-          </SelectField>
-          <SelectField wrapperClassName="max-w-full" aria-label="经营项目" className={selectClass} value={project} onChange={e => setProject(e.target.value)}>
-            <option value="">全部项目</option>{projects.map(p => <option key={p}>{p}</option>)}
-          </SelectField>
-          <Link href="/analytics" className="btn-primary-glow flex items-center gap-1 rounded-xl px-4 py-2 text-xs font-bold">人才分析 <ArrowUpRight size={15}/></Link>
-        </div>
+    <div className="space-y-4 tabular-nums">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3">
+        <h1 className="text-2xl font-extrabold tracking-tight max-[360px]:text-xl">新师经营驾驶舱</h1>
+        <Link href="/analytics" className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2">人才分析 <ArrowUpRight size={15}/></Link>
+        <p className="col-span-2 text-sm leading-6 text-secondary">按项目和入职月份筛选，点数字看名单，点姓名看档案。</p>
       </header>
       <SegmentedTabs<"focus" | "cohorts" | "tracking">
         ariaLabel="经营驾驶舱分区"
         value={boardTab}
         onChange={setBoardTab}
+        className="[&_button]:min-h-11 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs max-[360px]:[&_button]:px-1"
         options={[
           { value: "focus", label: "今日聚焦" },
           { value: "cohorts", label: "入职月份与项目对比" },
@@ -149,93 +182,168 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
             : []),
         ]}
       />
+      {boardTab !== "tracking" && <div className="flex flex-wrap items-end gap-3">
+        {boardTab === "focus" && <SelectField label="当前项目" wrapperClassName="min-w-0 flex-1 sm:flex-none sm:max-w-xs" aria-label="经营项目"
+          className="min-h-11 w-full text-sm" value={project} onChange={e => setProject(e.target.value)}>
+          <option value="">全部可见项目</option>{projects.map(p => <option key={p}>{p}</option>)}
+        </SelectField>}
+        <SelectField label="入职月份" wrapperClassName="min-w-0 flex-1 sm:flex-none" aria-label="入职月份"
+          className="min-h-11 w-full text-sm" value={month} onChange={e => setMonth(e.target.value)}>
+          <option value="">全部入职月份</option>
+          {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（暂无记录）</option>}
+          {months.map(m => <option key={m} value={m}>{m} 入职</option>)}
+        </SelectField>
+        <span className="inline-flex items-center gap-1.5 text-xs text-secondary max-sm:w-full sm:ml-auto sm:min-h-11">
+          <CalendarDays size={14} aria-hidden /> 留存统计{cutoff}
+        </span>
+      </div>}
+      {boardTab !== "tracking" && emptyMonth && month === emptyMonth &&
+        <p role="status" className="text-sm text-secondary">{month} 暂无可见的入职记录，已保留原月份。可切换月份查看。</p>}
       {boardTab === "focus" && <>
-      <section id="outcome-metrics" className="scroll-mt-24 space-y-3">
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-[1.45fr_1fr_1fr_1.15fr]">
-          {kpis.map(k => {
-            const featured = k.id === "retention";
-            return <BentoCard key={k.id} interactive padding="none" tone={featured ? "brand" : "default"}>
-              <button type="button" aria-expanded={detail === k.id}
-                onClick={() => {
-                  setDetail(detail === k.id && (!featured || index === 4) ? null : k.id);
-                  if (featured) setPoint("4");
-                }}
-                className="group flex h-full w-full cursor-pointer flex-col items-start rounded-2xl p-4 text-left aria-expanded:ring-2 aria-expanded:ring-(--brand-color) sm:p-5">
-                <span className="text-secondary flex w-full items-center gap-2 text-xs font-semibold">
-                  <k.icon size={18} aria-hidden className="text-brand shrink-0" />
-                  {k.label}
-                  <ChevronRight size={14} className="ml-auto shrink-0 transition-transform group-aria-expanded:rotate-90" />
+      <section id="outcome-metrics" className="scroll-mt-24 space-y-4">
+        <div className="grid items-stretch gap-3 xl:grid-cols-[1.05fr_1fr]">
+          <BentoCard tone="brand" className="flex min-w-0 flex-col justify-between gap-3">
+            <button type="button" data-outcome-metric="retention" aria-expanded={isOpen(90)}
+              onClick={e => toggleRoster(e.currentTarget, "retention")}
+              className="group w-full cursor-pointer rounded-lg text-left">
+              <span className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-semibold"><ChartSpline size={18} aria-hidden className="text-brand"/>90 天留存率</span>
+                <span className="flex items-center gap-1 text-sm font-semibold text-brand group-hover:underline">
+                  {isOpen(90) ? "收起名单" : sample ? `查看 ${sample} 人` : "查看构成"}
+                  <ChevronRight size={16} aria-hidden className="group-aria-expanded:rotate-90" />
                 </span>
-                <span className={`my-2 font-bold tracking-tight ${featured ? "text-brand text-4xl" : "text-3xl"}`}>
-                  {typeof k.value === "number" ? <AnimatedNumber value={k.value}
-                    decimals={featured && !Number.isInteger(k.value) ? 1 : 0} suffix={featured ? "%" : ""} /> : "—"}
-                </span>
-                <span className="text-muted mt-auto text-xs">{k.hint}</span>
+              </span>
+              <span className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <strong className="text-4xl tracking-tight text-brand sm:text-5xl">{percent(retention)}</strong>
+                <span className="text-sm font-medium">{sample ? `留存 ${retained} / 可统计 ${sample} 人`
+                  : !group.length ? "暂无已入职记录" : pending && !unknown ? "入职均未满 90 天" : "暂时无人可统计"}</span>
+              </span>
+            </button>
+            <div className="border-t border-(--brand-soft-border) pt-3">
+              <p className="text-xs leading-5 text-secondary">{group.length
+                ? `实际入职 ${group.length} 人 · 暂不纳入 ${pending + unknown} 人（观察中或待核对）`
+                : "请切换项目或入职月份查看。"}</p>
+              <div role="group" aria-label="直接查看 90 天分组名单" className="mt-1 grid grid-cols-2 gap-x-2 sm:grid-cols-4">
+                {statuses.map(key => <button key={key} type="button" data-retention-shortcut={key}
+                  aria-expanded={isOpen(90, key)} onClick={e => toggleRoster(e.currentTarget, "retention", 90, key)}
+                  className="flex min-h-11 cursor-pointer flex-wrap items-center gap-1 rounded-lg px-1 text-sm hover:bg-(--surface-card) aria-expanded:bg-(--surface-card) aria-expanded:text-brand">
+                  {retentionLabels[key]} <b>{headline.groups[key].length}</b><ChevronRight size={14} aria-hidden className="text-brand" />
+                </button>)}
+              </div>
+            </div>
+          </BentoCard>
+          <BentoCard padding="none" className="flex min-w-0 flex-col divide-y divide-(--border-subtle) px-4 sm:px-5">
+            {kpis.map(k => <button key={k.id} type="button" data-outcome-metric={k.id} aria-expanded={detail === k.id}
+              onClick={e => toggleRoster(e.currentTarget, k.id)}
+              className="group flex min-h-14 w-full flex-1 cursor-pointer items-center justify-between gap-2 py-2 text-left hover:text-brand aria-expanded:text-brand">
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span className="inline-flex items-center gap-2 text-sm font-semibold"><k.icon size={16} aria-hidden className="shrink-0 text-brand"/>{k.label}</span>
+                <span className="text-xs leading-5 text-secondary">{k.hint}</span>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-xl font-bold">
+                {k.value}<ChevronRight size={15} className="text-brand group-aria-expanded:rotate-90" aria-hidden/>
+              </span>
+            </button>)}
+            <div className="flex min-h-11 items-center justify-between gap-2 text-xs">
+              <button type="button" data-outcome-metric="gaps" className="min-h-11 cursor-pointer font-semibold text-brand hover:underline"
+                aria-expanded={detail === "gaps"} onClick={e => toggleRoster(e.currentTarget, "gaps")}>
+                客诉待核对 {stats.gaps.length} 人 · {detail === "gaps" ? "收起" : "查看名单"}
               </button>
-            </BentoCard>;
-          })}
+              <InfoTip label="查看客诉统计说明" content={<p>统计上月底前已入职且目前在试用或独立阶段的教师。漏填一项且另一项有客诉时，两份名单均列出。</p>} />
+            </div>
+          </BentoCard>
         </div>
-        <div className="flex items-center px-1 text-xs leading-5 text-muted">
-          <button className="mr-2 font-semibold text-brand underline" aria-expanded={detail==="gaps"}
-            onClick={()=>setDetail(detail==="gaps"?null:"gaps")}>{stats.reportMonth} 客诉待核对 {stats.gaps.length} 人 · {detail==="gaps"?"收起":"查看名单"}</button>
-          <InfoTip label="查看客诉统计说明" content={<p>统计上月底前已入职且目前在试用或独立阶段的教师。漏填一项且另一项有客诉时，两份名单均列出。</p>} />
-        </div>
-        {detail && <BentoCard as="section" ariaLabel="指标名单">
-          <div className="flex items-center justify-between text-sm font-bold">
-            {detail === "retention" ? `${selectedDays} 天留存构成` : detail==="gaps" ? "客诉待核对" : kpis.find(k => k.id === detail)?.label}
-            <button aria-label="关闭名单" className="p-2" onClick={() => setDetail(null)}><X size={16}/></button>
+        {detail && <section id="outcome-roster" data-visit-list="executive" tabIndex={-1}
+          className="card-surface min-w-0 scroll-mt-24 px-4 pb-2 sm:px-5" aria-label="指标名单">
+          <div className="sticky top-16 z-10 flex items-start justify-between gap-2 border-b border-(--border-subtle) bg-(--surface-card) py-3">
+            <div className="min-w-0">
+              <h2 aria-live="polite" className="font-semibold">{selectedTitle} · {selectedRows.length} 人</h2>
+              <p className="mt-1 wrap-anywhere text-xs leading-5 text-secondary">
+                {scope}{detail === "retention" && ` · ${cutoff}`}
+              </p>
+            </div>
+            <button type="button" aria-label="关闭名单" className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-(--surface-hover)" onClick={closeRoster}><X size={18} aria-hidden/></button>
           </div>
-          <div className="max-h-56 divide-y divide-(--border-subtle) overflow-auto">
+          {detail === "retention" && <div className="space-y-2 py-3">
+            <div role="group" aria-label={`${windowDays} 天名单分组`} className="flex flex-wrap gap-1.5">
+              {groups.map(key => <button key={key} type="button" data-retention-group={key}
+                onClick={() => setSubgroup(key)} aria-pressed={subgroup === key}
+                className="min-h-11 cursor-pointer rounded-xl border border-(--border-subtle) px-2.5 text-sm hover:bg-(--surface-hover) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-soft) aria-pressed:text-brand aria-pressed:font-bold">
+                {retentionLabels[key]} <b>{ledger.groups[key].length}</b>
+              </button>)}
+            </div>
+            <p className="text-xs leading-5 text-secondary">
+              {subgroup === "pending" ? `即使已离开，也等入职满 ${windowDays} 天后再统计。`
+                : subgroup === "unknown" ? "这些档案的离职日期待核对，暂不计算留存率。"
+                : "可统计的人包括期末留存和期内离开。观察中和待核对的人不计入。"}
+            </p>
+          </div>}
+          <div className="divide-y divide-(--border-subtle)">
             {selectedRows.map(t => {
-              const w = retentionAt([t], selectedDays, today);
+              const result = detail === "retention" ? ledger.byId.get(t.id) : undefined;
               const report = stats.reportFor(t);
-              return <Link key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs hover:text-(--brand-text)"
-                href={`/teachers/${t.id}?tab=${detail==="gaps" ? "mentor" : detail === "complaints" || detail === "regular" ? "probation" : "profile"}`}>
-                <span className="flex flex-wrap items-center gap-1.5">
-                  {t.name} <ProjectBadge project={t.project} size="xs" /> {t.onboardDate} 入职
+              const hireProject = t.career?.hireProject;
+              return <Link key={t.id} data-retention-status={result?.group} prefetch={false}
+                className="group flex min-h-14 scroll-mt-44 items-center gap-2 rounded-md py-3 text-sm hover:bg-(--surface-hover)"
+                href={`/teachers/${t.id}?tab=${detail === "gaps" ? "mentor" : detail === "complaints" || detail === "regular" ? "probation" : "profile"}`}>
+                <span className="grid min-w-0 flex-1 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <strong className="wrap-anywhere text-brand group-hover:underline">{t.name}</strong>
+                    <ProjectBadge project={t.project} size="xs" className="max-w-full whitespace-normal! wrap-anywhere"/>
+                    <span className="text-xs text-secondary">{t.onboardDate} 入职</span>
+                    {t.career && hireProject !== t.project && <span className="wrap-anywhere text-xs text-secondary">
+                      {hireProject ? `入职项目：${hireProject}` : "入职项目待核对"}
+                    </span>}
+                  </span>
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {result ? <><b>{retentionLabels[result.group]}</b><span className="text-xs leading-5 text-secondary">{result.reason}</span></>
+                      : detail === "complaints" || detail === "gaps"
+                        ? `${stats.reportMonth} ${complaintStatus(report).label} 教学 ${report?.teachingComplaints ?? "—"} · 服务 ${report?.serviceComplaints ?? "—"}`
+                        : displayStageLabel(t.stage, "staff")}
+                  </span>
                 </span>
-                <b>{detail === "retention" ? w.pending ? "观察中" : w.unknown ? "待核对" : w.left ? "期内离开" : "期末留存" :
-                  detail === "complaints" || detail === "gaps" ? `${stats.reportMonth} ${complaintStatus(report).label} 教学 ${report?.teachingComplaints??"—"} · 服务 ${report?.serviceComplaints??"—"}` : displayStageLabel(t.stage, "staff")}</b>
+                <ChevronRight size={16} aria-hidden className="shrink-0 text-brand"/>
               </Link>;
             })}
-            {!selectedRows.length && <EmptyState compact title="当前范围没有匹配的档案" />}
+            {!selectedRows.length && <EmptyState compact title={!group.length ? "当前范围暂无已入职记录"
+              : detail === "retention" && !ledger.stats.sample && (subgroup === "sample" || subgroup === "left" || subgroup === "retained")
+                ? `暂时无人可统计 ${windowDays} 天留存`
+                : detail === "complaints" && stats.gaps.length ? "暂无已报客诉，仍有月报待核对" : "当前范围没有匹配的档案"} />}
           </div>
-        </BentoCard>}
+        </section>}
       </section>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(270px,1fr)]">
+      <div className={pendingTasks.length ? "grid gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(270px,1fr)]" : ""}>
         <section id="retention-curve" className="card-surface min-w-0 p-4 sm:p-6">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-bold">入职后留存变化</h2>
-            <div className="flex items-center gap-3 text-xs text-secondary">
-              <span className="flex items-center gap-1"><span className="h-0.5 w-5 bg-(--chart-primary)"/>{project || month || "全线"}</span>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
+              <span className="flex min-w-0 items-center gap-1 wrap-anywhere"><span className="h-0.5 w-5 bg-(--chart-primary)"/>{project || month || "全线"}</span>
               {baseName && <span className="flex items-center gap-1"><span className="w-5 border-t-2 border-dashed border-(--chart-muted)"/>{baseName}</span>}
             </div>
           </div>
           <Curve values={stats.windows} comparison={baseline} index={index} choose={i => setPoint(String(i))}/>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-(--surface-subtle) p-3 text-xs leading-5">
             <div>
-              <b>{current.days} 天内，{current.left} 人离开，{current.pending} 人观察中{current.unknown ? `，${current.unknown} 人待核对` : ""}</b>
-              <p className="text-muted">{!baseName ? "选择入职月对比上月，选择项目对比同期全线。" :
-                delta == null ? "暂无可比样本" : `${baseName} ${percent(base.retention)}（${base.retained}/${base.sample}），相差 ${delta > 0 ? "+" : ""}${delta} 个百分点`}</p>
+              <b>{current.days} 天可统计 {current.sample} 人，期内离开 {current.left} 人 · 观察中 {current.pending} 人 · 待核对 {current.unknown} 人</b>
+              <p className="text-muted">{!baseName ? "选择入职月对比上月，选择当前项目对比同期全线。" :
+                delta == null ? "暂无可比数据" : `${baseName} ${percent(base.retention)}（${base.retained}/${base.sample}），相差 ${delta > 0 ? "+" : ""}${delta} 个百分点`}</p>
             </div>
-            <button aria-expanded={detail === "retention"} className="btn-secondary font-semibold" onClick={() => {
-              if (detail !== "retention") document.getElementById("outcome-metrics")?.scrollIntoView({ block: "start" });
-              setDetail(detail === "retention" ? null : "retention");
-            }}>{detail === "retention" ? "收起名单" : "查看名单"}</button>
+            <button type="button" aria-expanded={isOpen(current.days)} data-retention-curve={current.days}
+              className="btn-secondary min-h-11 font-semibold" onClick={e => toggleRoster(e.currentTarget, "retention", current.days)}>
+              {isOpen(current.days) ? "收起名单" : `查看 ${current.days} 天名单`}
+            </button>
           </div>
         </section>
-        <aside className="card-surface p-5 sm:p-6">
+        {pendingTasks.length > 0 && <aside className="card-surface p-5 sm:p-6">
           <h2 className="font-bold">当前待办</h2>
-          <p className="mt-1 text-xs text-muted">按本人职责汇总，不随经营筛选变化</p>
+          <p className="mt-1 text-xs text-muted">按职责汇总，不随上方筛选变化</p>
           <div className="mt-4 divide-y divide-(--border-subtle)">
-            {tasks.map(task => <Link key={task.label} href={task.href} className="flex items-center justify-between gap-2 py-3 text-sm font-medium hover:text-(--brand-text)">
-              {task.label}<span className="flex items-center gap-2"><b className={task.count ? "text-brand" : "text-muted"}>{task.count}</b><ChevronRight size={16} className="text-muted"/></span>
+            {pendingTasks.map(task => <Link key={task.label} href={task.href} className="flex min-h-11 items-center justify-between gap-2 py-3 text-sm font-medium hover:text-brand">
+              {task.label}<span className="flex items-center gap-2"><b className="text-brand">{task.count}</b><ChevronRight size={16} className="text-muted"/></span>
             </Link>)}
-            {!tasks.length && <EmptyState compact illustration="caught-up" title="当前没有待办事项" />}
           </div>
-          <Link className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-brand" href="/admissions">进入录用工作台 <ArrowUpRight size={14}/></Link>
-        </aside>
+        </aside>}
       </div>
       {actionQueuesNode}
       </>}
@@ -243,12 +351,12 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
       <CareerBoard teachers={teachers} today={today} month={month}/>
       <section className="card-surface min-w-0 p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1"><h2 className="font-bold">各项目对比</h2>
+          <div className="flex items-center gap-1"><h2 className="font-bold">按当前项目对比</h2>
           <InfoTip label="查看项目对比统计说明" content={<>
             <p>括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
           </>} />
           </div>
-          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目切回今日聚焦视图</span>
+          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目返回今日聚焦</span>
         </div>
         {projects.length ? <div className="overflow-x-auto">
           <table className="w-full min-w-[690px] text-right text-sm">
@@ -260,11 +368,11 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, compact, acti
               const subset = period.filter(t => t.project === p);
               const row = outcome(subset, today);
               return <tr key={p} className={`border-t border-(--border-subtle) ${p === project ? "bg-(--brand-soft)" : ""}`}>
-                <th scope="row" className="text-left"><button aria-pressed={p === project} onClick={() => {
-                  setProject(project === p ? "" : p);
-                  // 留存曲线在「今日聚焦」页签内：先切回该页签，待提交后再滚动定位。
+                <th scope="row" className="text-left"><button type="button" onClick={() => {
+                  setProject(p);
+                  setDetail("");
                   setBoardTab("focus");
-                  setTimeout(() => document.getElementById("retention-curve")?.scrollIntoView({ block: "center" }), 0);
+                  requestAnimationFrame(() => document.getElementById("outcome-metrics")?.scrollIntoView({ block: "start" }));
                 }}
                   className="inline-flex cursor-pointer items-center gap-1 px-2 py-3.5 text-brand hover:underline">
                   <ProjectBadge project={p} size="sm" /><ChevronRight size={14} aria-hidden />

@@ -1,4 +1,8 @@
+import { IdentityError, reconcileStaffIdentity, recordStaffPasswordChange } from "@/lib/staff-identity-service";
+import { afterAccountChange, roleProjectStorageReady } from "@/lib/role-project-store";
+import { reconcileTrainerAccount } from "@/lib/preservice-trainer-service";
 import { NextRequest, NextResponse } from "next/server";
+import { isDedicatedCandidateAccount, OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser, userHasPermission } from "@/lib/auth";
 import {
@@ -20,7 +24,7 @@ function formatUserRow(u: {
   project: string;
   projectsJson: string;
   employeeCode: string;
-  email: string;
+  email?: string;
   isActive: boolean;
   department: string;
   teacherProfileId: string | null;
@@ -38,7 +42,7 @@ function formatUserRow(u: {
     project: projects[0] || "",
     projects,
     employeeCode: u.employeeCode || "",
-    email: u.email || "",
+    ...(u.email !== undefined ? { email: u.email } : {}),
     isActive: u.isActive,
     department: u.department,
     teacherProfileId: u.teacherProfileId,
@@ -64,20 +68,27 @@ const USER_SELECT = {
   createdAt: true,
 } as const;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
     if (!userHasPermission(user, "manage_users")) {
       return NextResponse.json({ error: "无权管理员工账号" }, { status: 403 });
     }
+    const accountId = req.nextUrl.searchParams.get("accountId");
+    // 企业登录邮箱仅用于编辑一名账号，不能从匹配名单批量取得。这里不读新师的个人联系方式。
+    if (accountId) {
+      const account = await prisma.user.findUnique({ where: { id: accountId }, select: USER_SELECT });
+      if (!account) return NextResponse.json({ error: "账号不存在" }, { status: 404 });
+      return NextResponse.json({ user: formatUserRow(account) }, { headers: { "Cache-Control": "private, no-store" } });
+    }
     const [rawUsers, teachers, mentors] = await Promise.all([
       prisma.user.findMany({
-        select: USER_SELECT,
+        select: { ...USER_SELECT, email: false },
         orderBy: { createdAt: "asc" },
       }),
       prisma.teacherProfile.findMany({
-        select: { id: true, name: true, project: true, stage: true },
+        select: { id: true, name: true, project: true, candidateCode: true },
         orderBy: { createdAt: "desc" },
       }),
       prisma.mentorProfile.findMany({
@@ -86,11 +97,12 @@ export async function GET() {
       }),
     ]);
 
+    const linked = new Set(rawUsers.map(u => u.teacherProfileId));
     return NextResponse.json({
       users: rawUsers.map(formatUserRow),
-      teacherOptions: teachers,
+      teacherOptions: teachers.map(t => ({ ...t, bound: linked.has(t.id) })),
       mentorOptions: mentors,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     console.error("GET /api/users error:", err);
     return NextResponse.json({ error: "加载员工账号列表失败" }, { status: 500 });
@@ -163,6 +175,10 @@ export async function POST(req: NextRequest) {
       ? String(body.teacherProfileId).trim() || null
       : null;
 
+    if (teacherProfileId && roles.length === 1 && roles[0] === "new_teacher" &&
+        (await prisma.teacherProfile.findUnique({ where: { id: teacherProfileId }, select: { stage: true } }))?.stage === OFFER_WITHDRAWN) {
+      return NextResponse.json({ error: "已放弃入职的档案不能新开候选人账号。" }, { status: 409 });
+    }
     const created = await prisma.user.create({
       data: {
         username,
@@ -183,8 +199,7 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ user: formatUserRow(created) }, { status: 201 });
-  } catch (err) {
-    console.error("POST /api/users error:", err);
+  } catch {
     return NextResponse.json({ error: "新建员工账号失败（绑定的档案可能已被占用）" }, { status: 500 });
   }
 }
@@ -215,15 +230,19 @@ export async function PATCH(req: NextRequest) {
     if (!target) return NextResponse.json({ error: "账号不存在" }, { status: 404 });
     const { id } = target;
     if (issuing) {
+      if (target.teacherProfileId && isDedicatedCandidateAccount(target) &&
+          (await prisma.teacherProfile.findUnique({ where: { id: target.teacherProfileId }, select: { stage: true } }))?.stage === OFFER_WITHDRAWN) {
+        return NextResponse.json({ error: "该候选人已放弃入职，不能生成激活码。" }, { status: 409 });
+      }
       // 保留未知角色，防止 normalizeRoles 的默认新师回退放宽签发范围。
       const targetRoles = parseStringListJson(target.rolesJson, target.role);
       if (!canIssueActivation(user, targetRoles) || (!manageUsers && target.role !== "new_teacher")) {
         return manageUsers
-          ? NextResponse.json({ error: "仅可为新师账号签发激活码" }, { status: 400 })
-          : NextResponse.json({ error: "仅可为单角色新师账号签发激活码" }, { status: 403 });
+          ? NextResponse.json({ error: "仅可为新师账号生成激活码" }, { status: 400 })
+          : NextResponse.json({ error: "仅可为单角色新师账号生成激活码" }, { status: 403 });
       }
       if (!target.isActive) {
-        return NextResponse.json({ error: "仅可为已启用的新师账号签发激活码" }, { status: 400 });
+        return NextResponse.json({ error: "仅可为已启用的新师账号生成激活码" }, { status: 400 });
       }
       const { code, stored, expiresAt } = issueActivation(id);
       const issued = await prisma.$transaction(async tx => {
@@ -319,22 +338,55 @@ export async function PATCH(req: NextRequest) {
       data.password=pendingActivation;
     if (body.password !== undefined && String(body.password) !== "") {
       if (teacher || willBeTeacher)
-        return NextResponse.json({error:"请为新师签发个人激活码"},{status:400});
+        return NextResponse.json({error:"请为新师生成个人激活码"},{status:400});
       if (String(body.password).length < 6) {
         return NextResponse.json({ error: "新密码长度至少 6 位" }, { status: 400 });
       }
       data.password = hashPassword(String(body.password));
     }
 
-    const updated = await prisma.user.update({
-      where: { id, password:target.password, rolesJson:target.rolesJson },
-      data,
-      select: USER_SELECT,
+    const nextProfileId = data.teacherProfileId === undefined ? target.teacherProfileId : data.teacherProfileId;
+    const nextActive = data.isActive ?? target.isActive;
+    const isCandidate = isDedicatedCandidateAccount({
+      role: String(data.role ?? target.role), rolesJson: String(data.rolesJson ?? target.rolesJson),
+      mentorProfileId: data.mentorProfileId === undefined ? target.mentorProfileId : String(data.mentorProfileId || ""),
+    });
+    if (typeof nextProfileId === "string" && nextActive && isCandidate &&
+        (await prisma.teacherProfile.findUnique({ where: { id: nextProfileId }, select: { stage: true } }))?.stage === OFFER_WITHDRAWN) {
+      return NextResponse.json({ error: "已放弃入职的候选人账号不能重新启用。" }, { status: 409 });
+    }
+    const updated = await prisma.$transaction(async tx => {
+      const row = await tx.user.update({
+        where: {
+          id, password: target.password, rolesJson: target.rolesJson, isActive: target.isActive,
+          AND: { teacherProfileId: target.teacherProfileId, mentorProfileId: target.mentorProfileId },
+          projectsJson: target.projectsJson, project: target.project,
+          ...(nextActive && isCandidate && nextProfileId && nextProfileId === target.teacherProfileId
+            ? { teacherProfile: { is: { stage: { not: OFFER_WITHDRAWN } } } } : {}),
+        },
+        data,
+        select: USER_SELECT,
+      });
+
+      const scoped = await afterAccountChange(tx,row,target.mentorProfileId);
+      await reconcileTrainerAccount(tx,target,scoped,user);
+      await reconcileStaffIdentity(tx,target,row,user);
+      if (!teacher && data.password !== undefined) {
+        await recordStaffPasswordChange(tx, id, user, "password_reset");
+        await tx.configAuditLog.create({ data: {
+          operatorName: user.name, operatorRole: user.role,
+          summary: (willBeTeacher ? "切换为新师激活方式" : "管理员重置登录密码") + "，账号 ID " + id,
+        } });
+      }
+      return row;
     });
 
     return NextResponse.json({ user: formatUserRow(updated) });
   } catch (err) {
-    console.error("PATCH /api/users error:", err);
+    if (err && typeof err === "object" && "code" in err && ["P2025","P2034","P2002"].includes(String(err.code))) {
+      return NextResponse.json({ error: "账号或候选人状态已变化，请刷新核对。" }, { status: 409 });
+    }
+    if (err instanceof IdentityError) return NextResponse.json({ error: err.message }, { status: err.status });
     return NextResponse.json({ error: "更新员工账号失败（绑定的档案可能已被占用）" }, { status: 500 });
   }
 }
@@ -355,7 +407,12 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: "不能删除当前登录账号" }, { status: 400 });
     }
 
-    await prisma.user.delete({ where: { id } });
+    await prisma.$transaction(async tx => {
+      const removed = await tx.user.delete({ where: { id }, select:USER_SELECT });
+      if (await roleProjectStorageReady(tx)) await tx.roleProjectPolicy.deleteMany({where:{userId:id}});
+      await reconcileTrainerAccount(tx,removed,null,user);
+      await reconcileStaffIdentity(tx,removed,null,user);
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("DELETE /api/users error:", err);

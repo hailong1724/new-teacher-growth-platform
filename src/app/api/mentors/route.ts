@@ -1,3 +1,5 @@
+import { mentorDirectory } from "@/lib/formal-mentorship";
+import { activeMentorStages, activeTrainees, lockMentors, MentorConflict } from "@/lib/mentor-capacity";
 import { supervisionDelay } from "@/lib/workbench";
 import { businessDate } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
@@ -26,7 +28,7 @@ export async function GET() {
     const scopedProjects = getScopedProjects(user);
     const mentorWhere = scopedProjects ? { project: { in: scopedProjects } } : undefined;
     const unassignedWhere = {
-      stage: { in: ["待入职", "岗前培训中", "项目试用期"] },
+      stage: { in: activeMentorStages },
       mentorId: null,
       ...(scopedProjects ? { project: { in: scopedProjects } } : {}),
     };
@@ -38,8 +40,10 @@ export async function GET() {
           include: {
             teachers: {
               include: {
+                assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true } },
+                handoffReceipts: { select: { actorId: true, mentorId: true, assignmentId: true } },
                 mentorshipLogs: { where: { logType: { not: "新师自打卡" } }, orderBy: { logDate: "desc" }, take: 1 },
-                teachingMetrics: { orderBy: { period: "desc" }, take: 1 },
+                teachingMetrics: { orderBy: { period: "desc" }, select: {period:true,trialConversionRate:true} },
                 preService: true,
                 churnRecord: true,
               },
@@ -83,9 +87,12 @@ export async function GET() {
     const mentorOverdueDaysLate = config?.mentorOverdueDaysLate ?? 14;
     const today = businessDate();
 
+    const directory = await mentorDirectory(prisma, mentors.map(m => m.id));
     const enrichedMentors = mentors.map((m) => {
+      const linked = directory.get(m.id);
+      const onlineProjects = linked?.projects.filter(p => !scopedProjects || scopedProjects.includes(p)) ?? [];
       const activeMentees = m.teachers.filter((t) =>
-        ["待入职", "岗前培训中", "项目试用期"].includes(t.stage)
+        activeMentorStages.includes(t.stage)
       );
       const regularized = m.teachers.filter((t) => t.stage === "独立阶段");
       const churned = m.teachers.filter((t) =>
@@ -126,6 +133,7 @@ export async function GET() {
         specialty: m.specialty,
         maxCapacity: m.maxCapacity,
         status: m.status,
+        onlineProjects,
         activeCount: activeMentees.length,
         activeMentees: activeMentees.map((t) => ({
           id: t.id,
@@ -133,6 +141,9 @@ export async function GET() {
           project: t.project,
           targetCampus: t.targetCampus,
           stage: t.stage,
+          handoffStatus: !onlineProjects.includes(t.project) || linked?.ownTeacherId === t.id ? "身份待关联"
+            : t.handoffReceipts.some(r => r.mentorId === m.id && r.actorId === linked?.userId &&
+                r.assignmentId === (t.assignmentLogs[0]?.id ?? "")) ? "已签收" : "待签收",
           onboardWeeks: resolveDynamicOnboardWeeks(t),
           lastLogDate: t.mentorshipLogs[0]?.logDate || "暂无",
         })),
@@ -180,7 +191,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "带教上限须为 1-20 的整数" }, { status: 400 });
     }
     const status = String(body.status || "可带教");
-    if (!["可带教", "暂休", "停用"].includes(status)) {
+    if (!["可带教", "暂停带教", "暂休", "停用"].includes(status)) {
       return NextResponse.json({ error: "导师状态不合法" }, { status: 400 });
     }
     let created;
@@ -247,15 +258,19 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "带教上限须为 1-20 的整数" }, { status: 400 });
     }
     const newStatus = body.status !== undefined ? String(body.status) : existing.status;
-    if (!["可带教", "暂休", "停用"].includes(newStatus)) {
+    if (!["可带教", "暂停带教", "暂休", "停用"].includes(newStatus)) {
       return NextResponse.json({ error: "导师状态不合法" }, { status: 400 });
     }
 
     let updated;
     try {
       updated = await prisma.$transaction(async (tx) => {
+        await lockMentors(tx, id);
+        if (body.maxCapacity !== undefined && newMaxCapacity < await activeTrainees(tx, id)) {
+          throw new MentorConflict("带教上限不能低于当前在带人数，请先改派部分新师。");
+        }
         const upd = await tx.mentorProfile.update({
-          where: { id },
+          where: { id, updatedAt: existing.updatedAt },
           data: {
             ...(body.name !== undefined ? { name: newName } : {}),
             ...(body.project !== undefined ? { project: newProject } : {}),
@@ -297,6 +312,9 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ mentor: updated });
   } catch (err) {
+    if (err instanceof MentorConflict) return NextResponse.json({ error: err.message }, { status: err.status });
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2025", "P2034", "P2028"].includes(err.code))
+      return NextResponse.json({ error: "导师资料已变化，请刷新后重试。" }, { status: 409 });
     console.error("PATCH /api/mentors error:", err);
     return NextResponse.json({ error: "更新导师信息失败" }, { status: 500 });
   }
@@ -334,13 +352,9 @@ export async function DELETE(req: NextRequest) {
 
     // 事务内完成：在带新师 / 任意绑定员工账号检查 -> 清理历史 mentorId -> 删除 -> 审计
     const blocked = await prisma.$transaction(async (tx) => {
+      await lockMentors(tx, id);
       const [activeMenteeCount, boundUserCount] = await Promise.all([
-        tx.teacherProfile.count({
-          where: {
-            mentorId: id,
-            stage: { in: ["待入职", "岗前培训中", "项目试用期"] },
-          },
-        }),
+        activeTrainees(tx, id),
         tx.user.count({ where: { mentorProfileId: id } }),
       ]);
       if (activeMenteeCount > 0 || boundUserCount > 0) {
@@ -351,7 +365,7 @@ export async function DELETE(req: NextRequest) {
         where: { mentorId: id },
         data: { mentorId: null },
       });
-      await tx.mentorProfile.delete({ where: { id } });
+      await tx.mentorProfile.delete({ where: { id, updatedAt: existing.updatedAt } });
       await tx.configAuditLog.create({
         data: {
           operatorName: user.name,
@@ -370,6 +384,9 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({ ok: true });
   } catch (err) {
+    if (err instanceof MentorConflict) return NextResponse.json({ error: err.message }, { status: err.status });
+    if (err instanceof Prisma.PrismaClientKnownRequestError && ["P2025", "P2034", "P2028"].includes(err.code))
+      return NextResponse.json({ error: "导师资料已变化，请刷新后重试。" }, { status: 409 });
     console.error("DELETE /api/mentors error:", err);
     return NextResponse.json({ error: "删除导师失败" }, { status: 500 });
   }

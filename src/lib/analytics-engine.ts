@@ -1,6 +1,57 @@
-// 最新一条月报的转化率按人平均。已记录的零值参与平均，无月报不参与。
-export function meanConversion(rows: { teachingMetrics?: { trialConversionRate: number | null }[] }[]) {
-  const values = rows.map(t => t.teachingMetrics?.[0]?.trialConversionRate)
+import { monthState } from "./month-report";
+import { businessDate, hasStarted } from "./retention";
+import { OFFER_WITHDRAWN } from "./offer-withdrawal";
+import type { TrainingEvidence } from "./preservice-evidence";
+import type { TerminalDossier } from "./terminal-dossier";
+
+type AdmissionProfile = Parameters<typeof hasStarted>[0] & {
+  cohortId: string | null; trainingRound: number;
+  enrollments: { id: string; cohortId: string; round: number; createdAt: Date }[];
+  admissionApprovals: { id: string; gate: string; decision: string; enrollmentId: string | null; round: number; createdAt: Date }[];
+  careerEvents: { kind: string; source: string }[];
+};
+
+// 按人计数，批准与其生成的录用事件只算一次。仅凭状态或孤立事件不能认领旧批次。
+export function admissionCounts(people: AdmissionProfile[], today: string) {
+  let confirmed = 0, withdrawn = 0, pendingOrStarted = 0, unverified = 0, missingEvent = 0;
+  for (const person of people) {
+    const current = person.enrollments.filter(e => e.cohortId === person.cohortId && e.round === person.trainingRound);
+    const decisions = person.admissionApprovals.filter(a => a.gate === "principal" && a.decision === "通过");
+    const matched = current.length === 1 ? decisions.filter(a =>
+      a.enrollmentId === current[0].id && a.round === person.trainingRound &&
+      a.createdAt >= current[0].createdAt && businessDate(a.createdAt) <= today) : [];
+    const events = person.careerEvents.filter(e => e.kind === "录用");
+    const active = person.stage === "待入职" || hasStarted(person, today);
+    if (active) pendingOrStarted++;
+    if (person.stage === OFFER_WITHDRAWN) withdrawn++;
+    if (matched.length) {
+      confirmed++;
+      if (!matched.some(a => events.some(e => e.source === a.id))) missingEvent++;
+    } else if (active || person.stage === OFFER_WITHDRAWN || decisions.length || events.length) unverified++;
+  }
+  return { confirmed, withdrawn, pendingOrStarted, unverified, missingEvent };
+}
+
+// 不选最后一票、不推断平均档级。档案已经核对了现项目、本期本轮、完整评分和正式审批。
+export function summarizeExam(dossier: TerminalDossier) {
+  const unavailable = "待核验";
+  if (dossier.status !== "current") return { decision: unavailable, grade: unavailable };
+  const decision = dossier.conclusion?.decision || unavailable;
+  const grades = new Set(dossier.marks.map(mark => mark.grade.trim()));
+  const [g] = grades;
+  const grade = !g || [...grades].some(v => !["A", "A-", "B+", "B", "B-", "C"].includes(v))
+    ? unavailable : grades.size > 1 ? "评委等级有分歧"
+    : g.startsWith("A") ? "A档(A/A-)" : g.startsWith("B") ? "B档(B+/B/B-)" : "C档及以下";
+  return { decision, grade };
+}
+
+// 各接口按月份倒序。仅统计已结束的业务月，最新完整月份未填不退回更早的有值月份。
+type ConversionMonth = {period:string; trialConversionRate:number|null};
+function lastConversion(rows:ConversionMonth[]|undefined,today:string) {
+  return rows?.find(m=>monthState(m.period,today)==="closed")?.trialConversionRate;
+}
+export function meanConversion(rows: { teachingMetrics?: ConversionMonth[] }[],today=businessDate()) {
+  const values = rows.map(t => lastConversion(t.teachingMetrics,today))
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
   return values.length
     ? Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(1))
@@ -19,17 +70,17 @@ export interface TeacherAnalyticsInput {
   graduationYear?: number;
   certStatus: string;
   channel: string;
-  isLocal: boolean;
+  isLocal: boolean | null;
   mentorName: string;
   isExcellent: boolean;
   assessment: {
     gpiRecommendation: string;
     gpiRiskLevel: string;
-    gpiBaseScore: number;
-    gpiStressScore: number;
-    gpiWillpowerScore: number;
-    gpiEmpathyScore: number;
-    gpiLearningScore: number;
+    gpiBaseScore: number | null;
+    gpiStressScore: number | null;
+    gpiWillpowerScore: number | null;
+    gpiEmpathyScore: number | null;
+    gpiLearningScore: number | null;
     gpiRiskDetailsJson: string;
     gpiCompetencyJson: string;
     gpiValuesJson: string;
@@ -38,12 +89,12 @@ export interface TeacherAnalyticsInput {
     totalPoints: number;
     subjectTestScore: number | null;
   } | null;
+  training?: TrainingEvidence;
+  examSummary?: ReturnType<typeof summarizeExam>;
   finalExams: Array<{
     grade: string;
   }>;
-  teachingMetrics: Array<{
-    trialConversionRate: number | null;
-  }>;
+  teachingMetrics: ConversionMonth[];
 }
 
 export type CohortScopeKey = "all_onboarded" | "closed_only" | "full_lifecycle";
@@ -113,7 +164,7 @@ export function safeParseScoreMap(jsonStr?: string | null): Record<string, numbe
 }
 
 export const MIN_GROUP_SIZE = 5;
-const MISSING_BUCKET_VALUES = new Set(["", "待补录", "未知", "未录入", "暂无数据", "未分配", "未参评", "未填"]);
+const MISSING_BUCKET_VALUES = new Set(["", "待补录", "未知", "未录入", "暂无数据", "未分配", "未参评", "未填", "待核验", "评委等级有分歧"]);
 
 function getTopValueLabel(jsonStr?: string | null): string {
   const map = safeParseScoreMap(jsonStr);
@@ -172,7 +223,7 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
     label: "生源地",
     group: "background",
     groupLabel: "基础背景与招聘",
-    extract: (t) => (t.isLocal ? "本地常住" : "外地来京"),
+    extract: (t) => (t.isLocal == null ? "未录入" : t.isLocal ? "本地常住" : "外地来京"),
   },
   {
     key: "project",
@@ -316,16 +367,24 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
   // 3. 职前培训与终试
   {
     key: "preservice_points_band",
-    label: "职前 3 日积分",
+    label: "本轮记录积分（可能含预填）",
     group: "preservice",
     groupLabel: "职前培训与终试",
-    extract: (t, pointsThreshold = 50) => {
-      const pts = t.preService?.totalPoints;
-      if (typeof pts !== "number") return "未录入";
-      if (pts < pointsThreshold) return `< ${pointsThreshold} 未达线`;
-      if (pts <= pointsThreshold + 2) return `${pointsThreshold}–${pointsThreshold + 2} 达线`;
-      return `≥ ${pointsThreshold + 3} 优秀`;
-    },
+    extract: t => t.training?.points==null ? "待核验" : t.training.points+" 分",
+  },
+  {
+    key: "preservice_threshold",
+    label: "本轮积分与本期分数线",
+    group: "preservice",
+    groupLabel: "职前培训与终试",
+    extract: t => t.training?.threshold ?? "待核验",
+  },
+  {
+    key: "preservice_exam_entry",
+    label: "本期本轮终试资格（按当前规则）",
+    group: "preservice",
+    groupLabel: "职前培训与终试",
+    extract: t => t.training?.entry ?? "待核验",
   },
   {
     key: "subject_test_band",
@@ -333,7 +392,7 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
     group: "preservice",
     groupLabel: "职前培训与终试",
     extract: (t) => {
-      const score = t.preService?.subjectTestScore;
+      const score = t.training?.subject;
       if (typeof score !== "number") return "未录入";
       if (score < 80) return "< 80 分";
       if (score < 88) return "80–87 分";
@@ -341,17 +400,18 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
     },
   },
   {
-    key: "final_exam_grade",
-    label: "终试等级",
+    key: "final_exam_decision",
+    label: "本期本轮终试正式结论",
     group: "preservice",
     groupLabel: "职前培训与终试",
-    extract: (t) => {
-      const g = t.finalExams[0]?.grade?.trim();
-      if (!g) return "未参评";
-      if (g === "A" || g === "A-") return "A档(A/A-)";
-      if (g === "B+" || g === "B" || g === "B-") return "B档(B+/B/B-)";
-      return "C档及以下";
-    },
+    extract: (t) => t.examSummary?.decision ?? "待核验",
+  },
+  {
+    key: "final_exam_grade",
+    label: "本期本轮评委等级（非正式结论）",
+    group: "preservice",
+    groupLabel: "职前培训与终试",
+    extract: (t) => t.examSummary?.grade ?? "待核验",
   },
 
   // 4. 入职带教与业务转化
@@ -364,11 +424,11 @@ export const ANALYTICS_DIMENSIONS: AnalyticsDimensionDef[] = [
   },
   {
     key: "trial_conv_band",
-    label: "体验课转化率",
+    label: "最近已结束月份的体验课转化率",
     group: "mentorship",
     groupLabel: "入职带教与业务转化",
     extract: (t) => {
-      const conv = t.teachingMetrics[0]?.trialConversionRate;
+      const conv = lastConversion(t.teachingMetrics,businessDate());
       if (typeof conv !== "number") return "暂无数据";
       if (conv < 35) return "< 35%";
       if (conv < 50) return "35%–49%";
@@ -396,6 +456,19 @@ export function resolveDimension(key: string): AnalyticsDimensionDef {
   return ANALYTICS_DIMENSIONS.find((d) => d.key === key) || ANALYTICS_DIMENSIONS[0];
 }
 
+// 只在显示时取舍精度；0 次事件与没有可比基线不是一回事。
+function percent(n: number, total: number) {
+  return total ? Number((100 * n / total).toFixed(2)) : 0;
+}
+
+function ratio(n: number, total: number, base: number, baseTotal: number) {
+  return total && base && baseTotal ? Number(((n * baseTotal) / (total * base)).toFixed(2)) : null;
+}
+
+function comparable(total: number, population: number) {
+  return total >= MIN_GROUP_SIZE && population - total >= MIN_GROUP_SIZE;
+}
+
 export interface PivotRow {
   key1: string;
   key2: string;
@@ -410,7 +483,7 @@ export interface PivotRow {
   negativeRate: number;
   regRate: number;
   avgConversion: number | null;
-  lift: number;
+  lift: number | null;
   lowSample: boolean;
 }
 
@@ -432,7 +505,7 @@ export interface PivotResult {
   rows: PivotRow[];
 }
 
-export function computePivotTable(
+function buildPivotTable(
   teachers: TeacherAnalyticsInput[],
   dim1Key: string,
   dim2Key: string,
@@ -448,7 +521,7 @@ export function computePivotTable(
   const baseRegularized = pool.filter((t) => t.stage === "独立阶段").length;
   const baseExcellent = pool.filter((t) => t.isExcellent).length;
   const baseNegCount = pool.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
-  const baseNegRate = pool.length ? Math.round((baseNegCount / pool.length) * 100) : 0;
+  const baseNegRate = percent(baseNegCount, pool.length);
   const baseRegRate = pool.length ? Math.round((baseRegularized / pool.length) * 100) : 0;
 
   const bucketMap = new Map<string, { key1: string; key2: string; items: TeacherAnalyticsInput[] }>();
@@ -475,15 +548,10 @@ export function computePivotTable(
       ).length;
       const eliminated = items.filter((t) => t.stage === "职前淘汰").length;
       const negativeCount = items.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
-      const negativeRate = total ? Math.round((negativeCount / total) * 100) : 0;
-      const regRate = total ? Math.round((regularized / total) * 100) : 0;
+      const negativeRate = percent(negativeCount, total);
+      const regRate = percent(regularized, total);
       const avgConversion = meanConversion(items);
-      const lift =
-        baseNegRate > 0
-          ? Number((negativeRate / baseNegRate).toFixed(2))
-          : negativeRate > 0
-            ? 2
-            : 0;
+      const lift = ratio(negativeCount, total, baseNegCount, pool.length);
 
       return {
         key1,
@@ -526,6 +594,17 @@ export function computePivotTable(
   };
 }
 
+// 探索计算在服务端用完整分组；响应不含小组的名称、成员、人数和比率。
+export function computePivotTable(...args: Parameters<typeof buildPivotTable>) {
+  const result = buildPivotTable(...args);
+  const rows = result.rows.filter(r => comparable(r.total, result.baseline.total));
+  const baseline = result.baseline.total < MIN_GROUP_SIZE
+    ? { total: null, inProbation: null, regularized: null, excellent: null, negativeCount: null,
+        negativeRate: null, regRate: null }
+    : result.baseline;
+  return { ...result, baseline, rows, suppressed: rows.length !== result.rows.length };
+}
+
 export interface DiscoveredSignal {
   id: string;
   label: string;
@@ -558,8 +637,8 @@ export function discoverSignificantFactors(
   pointsThreshold = 50
 ): {
   scope: CohortScopeKey;
-  baselineNegativeRate: number;
-  baselineRegRate: number;
+  baselineNegativeRate: number | null;
+  baselineRegRate: number | null;
   riskSignals: DiscoveredSignal[];
   strengthSignals: DiscoveredSignal[];
 } {
@@ -567,15 +646,14 @@ export function discoverSignificantFactors(
   const pool = teachers.filter((t) => scopeMeta.stages.includes(t.stage));
   const baseNegCount = pool.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
   const baseRegCount = pool.filter((t) => t.stage === "独立阶段").length;
-  const baseNegRate = pool.length ? Math.round((baseNegCount / pool.length) * 100) : 0;
-  const baseRegRate = pool.length ? Math.round((baseRegCount / pool.length) * 100) : 0;
+  const baseNegRate = percent(baseNegCount, pool.length);
+  const baseRegRate = percent(baseRegCount, pool.length);
 
   // 同一维度内剔除缺失值，以其余可比较人员为对照。这里只描述现状。
   const riskSignals: DiscoveredSignal[] = [];
   const strengthSignals: DiscoveredSignal[] = [];
-  const percent = (n:number, d:number) => Number((100*n/d).toFixed(1));
   function scan(dim1:string, dim2="") {
-    const result = computePivotTable(teachers,dim1,dim2,scopeMeta.key,pointsThreshold);
+    const result = buildPivotTable(teachers,dim1,dim2,scopeMeta.key,pointsThreshold);
     const rows = result.rows.filter(r => !MISSING_BUCKET_VALUES.has(r.key1.trim()) &&
       (!dim2 || !MISSING_BUCKET_VALUES.has(r.key2.trim())));
     const sum = (key:"total"|"negativeCount"|"regularized") => rows.reduce((n,r)=>n+r[key],0);
@@ -587,25 +665,26 @@ export function discoverSignificantFactors(
       if (row.lowSample || otherTotal < MIN_GROUP_SIZE) continue;
       const append = (list:DiscoveredSignal[], count:number, otherCount:number) => {
         const rate = percent(count,row.total), baselineRate = percent(otherCount,otherTotal);
-        if (rate <= baselineRate) return;
+        if (count * otherTotal <= otherCount * row.total) return;
         list.push({
           id:JSON.stringify([dim1,dim2,row.key1,row.key2]), label:row.label, categoryLabel,
           dimension1:dim1, dimension2:dim2, targetValue1:row.key1, targetValue2:row.key2,
           total:row.total, negativeCount:row.negativeCount, regularized:row.regularized,
-          rate, otherTotal, otherCount, baselineRate, gap:Number((rate-baselineRate).toFixed(1)),
+          rate, otherTotal, otherCount, baselineRate, gap:Number((100 * (count / row.total - otherCount / otherTotal)).toFixed(2)),
         });
       };
       append(riskSignals,row.negativeCount,negative-row.negativeCount);
       append(strengthSignals,row.regularized,independent-row.regularized);
     }
   }
-  for (const dim of ANALYTICS_DIMENSIONS) scan(dim.key);
+  // 预填积分、不同方案分数线和资格特批不是可以直接比较的招聘特征。
+  for (const dim of ANALYTICS_DIMENSIONS) if(!dim.key.startsWith("preservice_")) scan(dim.key);
   for (const [a,b] of KEY_PAIR_SCANS) scan(a,b);
   const top = (rows:DiscoveredSignal[]) => rows.sort((a,b)=>b.gap-a.gap || b.total-a.total).slice(0,6);
   return {
     scope: scopeMeta.key,
-    baselineNegativeRate: baseNegRate,
-    baselineRegRate: baseRegRate,
+    baselineNegativeRate: pool.length >= MIN_GROUP_SIZE ? baseNegRate : null,
+    baselineRegRate: pool.length >= MIN_GROUP_SIZE ? baseRegRate : null,
     riskSignals:top(riskSignals),
     strengthSignals:top(strengthSignals),
   };
@@ -636,6 +715,7 @@ export interface GpiCategoryBreakdown {
 
 export interface GpiDeepAnalysis {
   assessedCount: number;
+  scoreCoverage: { dimension: string; count: number }[];
   retainedCount: number;
   probationCount: number;
   lostCount: number;
@@ -664,33 +744,43 @@ function avgNums(nums: number[]): number {
   return Number((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(2));
 }
 
+type Assessment = NonNullable<TeacherAnalyticsInput["assessment"]>;
+const coreDefs: { label: string; pick: (a: Assessment) => number | null }[] = [
+  { label: "教师基础分", pick: (a) => a.gpiBaseScore },
+  { label: "抗压性", pick: (a) => a.gpiStressScore },
+  { label: "意志力", pick: (a) => a.gpiWillpowerScore },
+  { label: "同理心", pick: (a) => a.gpiEmpathyScore },
+  { label: "敏锐学习", pick: (a) => a.gpiLearningScore },
+];
+
+// 初试评语、附件或空测评行不是评分。保留明确录入的 0，不猜测旧版默认值。
+export function hasGpiData(a: Assessment | null) {
+  return !!a && (coreDefs.some(d => Number.isFinite(d.pick(a))) ||
+    [a.gpiRecommendation, a.gpiRiskLevel].some(v => !MISSING_BUCKET_VALUES.has(v.trim())) ||
+    [a.gpiRiskDetailsJson, a.gpiCompetencyJson, a.gpiValuesJson].some(v => Object.keys(safeParseScoreMap(v)).length > 0));
+}
+
 export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDeepAnalysis {
-  const assessed = teachers.filter((t) => t.assessment !== null);
+  const assessed = teachers.filter((t) => hasGpiData(t.assessment));
   const retained = assessed.filter((t) => t.stage === "独立阶段");
   const probation = assessed.filter((t) => t.stage === "项目试用期");
   const lost = assessed.filter((t) =>
     ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage)
   );
 
-  const coreDefs: Array<{ label: string; pick: (a: NonNullable<TeacherAnalyticsInput["assessment"]>) => number }> = [
-    { label: "教师基础分", pick: (a) => a.gpiBaseScore },
-    { label: "抗压性", pick: (a) => a.gpiStressScore },
-    { label: "意志力", pick: (a) => a.gpiWillpowerScore },
-    { label: "同理心", pick: (a) => a.gpiEmpathyScore },
-    { label: "敏锐学习", pick: (a) => a.gpiLearningScore },
-  ];
-
-  const core: GpiDimensionStat[] = Math.min(retained.length,lost.length) < MIN_GROUP_SIZE ? [] : coreDefs.map((d) => {
-    const rAvg = avgNums(retained.map((t) => d.pick(t.assessment!)));
-    const pAvg = avgNums(probation.map((t) => d.pick(t.assessment!)));
-    const lAvg = avgNums(lost.map((t) => d.pick(t.assessment!)));
+  const core = coreDefs.flatMap<GpiDimensionStat>((d) => {
+    const values = (rows: TeacherAnalyticsInput[]) => rows.map(t => d.pick(t.assessment!))
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const r = values(retained), p = values(probation), l = values(lost);
+    if (Math.min(r.length, l.length) < MIN_GROUP_SIZE) return [];
+    const rAvg = avgNums(r), lAvg = avgNums(l);
     const diff = Number((rAvg - lAvg).toFixed(2));
     return {
       dimension: d.label,
       category: "core",
       retainedAvg: rAvg,
-      independentN: retained.length, lostN: lost.length,
-      probationAvg: probation.length >= MIN_GROUP_SIZE ? pAvg : null,
+      independentN: r.length, lostN: l.length,
+      probationAvg: p.length >= MIN_GROUP_SIZE ? avgNums(p) : null,
       lostAvg: lAvg,
       diff,
       absDiff: Number(Math.abs(diff).toFixed(2)),
@@ -770,6 +860,8 @@ export function computeGpiDeepAnalysis(teachers: TeacherAnalyticsInput[]): GpiDe
 
   return {
     assessedCount: assessed.length,
+    scoreCoverage: coreDefs.map(d => ({ dimension: d.label,
+      count: assessed.filter(t => Number.isFinite(d.pick(t.assessment!))).length })),
     retainedCount: retained.length,
     probationCount: probation.length,
     lostCount: lost.length,
@@ -815,17 +907,19 @@ export interface EvaluatedSavedMetric {
   ownerId: string;
   note: string;
   createdBy: string;
-  total: number;
-  inProbation: number;
-  regularized: number;
-  negativeCount: number;
-  negativeRate: number;
-  regRate: number;
-  baselineNegativeRate: number;
-  baselineRegRate: number;
-  lift: number;
+  total: number | null;
+  inProbation: number | null;
+  regularized: number | null;
+  negativeCount: number | null;
+  negativeRate: number | null;
+  regRate: number | null;
+  baselineTotal: number | null;
+  baselineCount: number | null;
+  baselineNegativeRate: number | null;
+  baselineRegRate: number | null;
+  lift: number | null;
   lowSample: boolean;
-  matchedTeachers: Array<{ id: string; name: string; stage: string; project: string }>;
+  obsoletePoints: boolean;
 }
 
 export function evaluateSavedMetrics(
@@ -841,10 +935,13 @@ export function evaluateSavedMetrics(
     const pool = teachers.filter((t) => scopeMeta.stages.includes(t.stage));
     const baseNegCount = pool.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
     const baseRegCount = pool.filter((t) => t.stage === "独立阶段").length;
-    const baseNegRate = pool.length ? Math.round((baseNegCount / pool.length) * 100) : 0;
-    const baseRegRate = pool.length ? Math.round((baseRegCount / pool.length) * 100) : 0;
+    const baseNegRate = percent(baseNegCount, pool.length);
+    const baseRegRate = percent(baseRegCount, pool.length);
 
-    const matched = pool.filter((t) => {
+    // 保留旧收藏供用户修订，不能将旧全局档位改写成新规则。
+    const obsoletePoints = [[rule.dimension1,rule.targetValue1],[rule.dimension2,rule.targetValue2]]
+      .some(([key,target])=>key==="preservice_points_band" && !/^\d+(?:\.\d+)? 分$/.test(target));
+    const matched = obsoletePoints ? [] : pool.filter((t) => {
       if (dim1.extract(t, pointsThreshold) !== rule.targetValue1) return false;
       if (dim2 && rule.targetValue2 && dim2.extract(t, pointsThreshold) !== rule.targetValue2) return false;
       return true;
@@ -854,21 +951,12 @@ export function evaluateSavedMetrics(
     const inProbation = matched.filter((t) => t.stage === "项目试用期").length;
     const regularized = matched.filter((t) => t.stage === "独立阶段").length;
     const negativeCount = matched.filter((t) => scopeMeta.isNegativeOutcome(t.stage)).length;
-    const negativeRate = total ? Math.round((negativeCount / total) * 100) : 0;
-    const regRate = total ? Math.round((regularized / total) * 100) : 0;
+    const negativeRate = percent(negativeCount, total);
+    const regRate = percent(regularized, total);
 
-    const lift =
-      rule.focusTarget === "retention"
-        ? baseRegRate > 0
-          ? Number((regRate / baseRegRate).toFixed(2))
-          : regRate > 0
-            ? 2
-            : 0
-        : baseNegRate > 0
-          ? Number((negativeRate / baseNegRate).toFixed(2))
-          : negativeRate > 0
-            ? 2
-            : 0;
+    const visible = comparable(total, pool.length);
+    const baselineCount = rule.focusTarget === "retention" ? baseRegCount : baseNegCount;
+    const targetCount = rule.focusTarget === "retention" ? regularized : negativeCount;
 
     return {
       id: rule.id,
@@ -886,22 +974,18 @@ export function evaluateSavedMetrics(
       ownerId: rule.ownerId || "",
       note: rule.note,
       createdBy: rule.createdBy,
-      total,
-      inProbation,
-      regularized,
-      negativeCount,
-      negativeRate,
-      regRate,
-      baselineNegativeRate: baseNegRate,
-      baselineRegRate: baseRegRate,
-      lift,
-      lowSample: total < MIN_GROUP_SIZE,
-      matchedTeachers: matched.map((t) => ({
-        id: t.id,
-        name: t.name,
-        stage: t.stage,
-        project: t.project,
-      })),
+      total: visible ? total : null,
+      inProbation: visible ? inProbation : null,
+      regularized: visible ? regularized : null,
+      negativeCount: visible ? negativeCount : null,
+      negativeRate: visible ? negativeRate : null,
+      regRate: visible ? regRate : null,
+      baselineTotal: visible ? pool.length : null,
+      baselineCount: visible ? baselineCount : null,
+      baselineNegativeRate: visible ? baseNegRate : null,
+      baselineRegRate: visible ? baseRegRate : null,
+      lift: visible ? ratio(targetCount, total, baselineCount, pool.length) : null,
+      lowSample: !visible, obsoletePoints,
     };
   });
 }
@@ -922,6 +1006,8 @@ export function getTeacherMatchedTrackingBadges(
   for (const rule of savedRules) {
     // 仅官方全局追踪指标可反写至新师档案标签；个人收藏指标绝不污染全局档案
     if (rule.scope && rule.scope !== "official") continue;
+    if ([rule.dimension1,rule.dimension2].some(key=>key?.startsWith("preservice_") || key==="subject_test_band")) continue;
+    if (!teacher.examSummary && [rule.dimension1, rule.dimension2].some(key => key?.startsWith("final_exam_"))) continue;
     const dim1 = resolveDimension(rule.dimension1);
     if (dim1.extract(teacher, pointsThreshold) !== rule.targetValue1) continue;
 

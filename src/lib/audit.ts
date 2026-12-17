@@ -14,6 +14,7 @@ export async function recordSensitiveAudit(params: {
   targetId?: string;
   targetName?: string;
   detail?: string;
+  requirePersisted?: boolean;
 }): Promise<void> {
   try {
     const roleLabels = (params.user.roles && params.user.roles.length > 0
@@ -36,6 +37,7 @@ export async function recordSensitiveAudit(params: {
       },
     });
   } catch (err) {
+    if (params.requirePersisted) throw err;
     console.error("recordSensitiveAudit failed:", err);
   }
 }

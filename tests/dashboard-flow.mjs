@@ -1,45 +1,69 @@
 // Run after npm run build. Every write, including seed, targets a disposable SQLite database.
+import { verifyTerminalDossier } from "./terminal-dossier-flow.mjs";
+import { verifyProjectTransferReturn } from "./project-transfer-return.mjs";
+import { supportAttempt, verifyUxRepair } from "./ux-repair-flow.mjs";
+import { verifySupportTaskLoop } from "./support-task-loop.mjs";
+import { verifyCohortDeletion } from "./cohort-deletion-flow.mjs";
+import { verifyMentorAttempt } from "./mentor-attempt-flow.mjs";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { once } from "node:events";
-import { createServer } from "node:net";
-import { execFileSync, spawn } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
+import { execFileSync } from "node:child_process";
 import { PrismaClient } from "@prisma/client";
+import {
+  createDrill, prepareSource, startFixture, stopFixture, takeAndRestoreSnapshot, verifyRestoredApp, verifyRollback,
+} from "./restore-drill.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "teacher-dashboard-"));
-const url = "file:" + join(dir, "fixture.db");
-writeFileSync(join(dir, "fixture.db"), "");
-const env = { ...process.env, DATABASE_URL: url, SESSION_SECRET: randomBytes(32).toString("hex"),
-  MENSHEN_API_KEY: "", MENSHEN_KEY_FILE: "", SSO_ENABLED: "false", NEXT_TELEMETRY_DISABLED: "1" };
-const db = new PrismaClient({ datasourceUrl: url });
-let server;
+const restoredRun = process.argv.includes("--restored-fixture");
+let db, server;
 try {
+  const drill = restoredRun ? createDrill(dir) : null;
+  const url = drill?.from.DATABASE_URL ?? "file:" + join(dir, "fixture.db");
+  writeFileSync(url.slice("file:".length), "", { flag: "wx", mode: 0o600 });
+  let env = drill?.from ?? { ...process.env, DATABASE_URL: url, SESSION_SECRET: randomBytes(32).toString("hex"),
+    MENSHEN_API_KEY: "", MENSHEN_KEY_FILE: "", SSO_ENABLED: "false", NEXT_TELEMETRY_DISABLED: "1" };
+  db = new PrismaClient({ datasourceUrl: url });
   execFileSync("node_modules/.bin/prisma", ["db", "push", "--skip-generate"], { env });
-  execFileSync("node_modules/.bin/tsx", ["prisma/seed.ts"], { env });
-  const socket = createServer().listen(0, "127.0.0.1");
-  await once(socket, "listening");
-  const { port } = socket.address();
-  socket.close();
-  await once(socket, "close");
-  const base = "http://127.0.0.1:" + port;
-  server = spawn("node_modules/.bin/next", ["start", "-H", "127.0.0.1", "-p", String(port)], { env, stdio: "inherit" });
-  for (let i = 0; i < 80; i++) {
-    if (await fetch(base + "/login").then(r => r.ok, () => false)) break;
-    await delay(100);
+  const guard = drill ? join(drill.work, "loopback.cjs") : undefined;
+  if (guard) {
+    // Use the Node loader directly: tsx's CLI creates an IPC socket which can exceed macOS path limits.
+    execFileSync(process.execPath, ["--require", guard, "--import", "tsx", "prisma/seed.ts"], { env });
+  } else {
+    execFileSync("node_modules/.bin/tsx", ["prisma/seed.ts"], { env });
   }
-  async function session(username) {
+
+  if (drill) {
+    const original = await startFixture(env, drill.source.app, guard);
+    try {
+      await prepareSource(drill, original.base, db);
+    } finally {
+      await stopFixture(original.child);
+      await db.$disconnect();
+    }
+    takeAndRestoreSnapshot(drill);
+    env = drill.to;
+    db = new PrismaClient({ datasourceUrl: env.DATABASE_URL }); // never seed or db push on the restored copy
+  }
+  const running = await startFixture(env, drill?.target.app, guard);
+  server = running.child;
+  const base = running.base;
+  if (drill) await verifyRestoredApp(drill, base);
+  async function session(username, password = "123456") {
     const login = await fetch(base + "/api/auth/login", { method: "POST",
-      body: JSON.stringify({ username, password: "123456" }) });
+      body: JSON.stringify({ username, password }) });
     assert.equal(login.status, 200);
     const cookie = login.headers.get("set-cookie").split(";")[0];
     return async (path, method = "GET", body, expected = 200) => {
       const res = await fetch(base + "/api/" + path, { method, headers: { cookie, "Content-Type": "application/json" },
         body: JSON.stringify(body) });
       const data = await res.json();
+      if (Array.isArray(expected)) {
+        assert.ok(expected.includes(res.status), path + " " + res.status + " " + (data.error || ""));
+        return { status: res.status, data };
+      }
       assert.equal(res.status, expected, path + " " + (data.error || ""));
       return data;
     };
@@ -48,6 +72,7 @@ try {
   const training = await session("yundan");
   const hr = await session("wangxinrui");
   const { id } = await db.teacherProfile.findFirstOrThrow({ where: { stage: "待入职" } });
+  await prepareApprovedFixture(id);
   const { id: campId } = await db.onboardingCamp.findFirstOrThrow({ where: { status: "进行中" } });
   const teacher = () => db.teacherProfile.findUniqueOrThrow({ where: { id } });
   const before = await director("analytics");
@@ -141,9 +166,9 @@ try {
   await verifyGrowth(session, supervisor, director, transfer);
   await verifyPractice(session, supervisor);
   const learner = await session("linxiaoqing");
-  const anon = (await learner("support-tickets","POST",{
+  const anon = (await learner("support-tickets","POST",supportAttempt({
     category:"首班紧张",content:"仅供匿名测试",isAnonymous:true,
-  },201)).ticket;
+  }),201)).ticket;
   const masked = (await director("support-tickets")).tickets.find(t=>t.id===anon.id);
   assert.equal(masked.teacherId,"");
   assert.equal(masked.teacher.project,"");
@@ -166,7 +191,7 @@ try {
   assert.equal((await summary()).changes.filter(c=>c.kind==="归属变更").length,1);
   await db.probationReview.upsert({where:{teacherId:id},update:{status:"待主管审批"},
     create:{teacherId:id,status:"待主管审批",mentorScore:88,weightedTotal:88,mentorRecommend:"同意转正",mentorComment:"测试"}});
-  await director("probation","POST",{teacherId:id,step:"manager_review",businessScore:82,dailyScore:85,supervisorComment:"合成核实依据",supervisorDecision:"同意转正"});
+  await director("probation","POST",{teacherId:id,decisionVersion:(await director(path)).teacher.probationDecisionVersion,step:"manager_review",businessScore:82,dailyScore:85,supervisorComment:"合成核实依据",supervisorDecision:"同意转正"});
   const approved=(await summary()).regular;
   assert.ok(approved);
   await director(path,"PATCH",{action:"churn",leaveDate:approved});
@@ -213,16 +238,45 @@ try {
   console.log("PASS 阶段探索小样本与敏感维度权限");
   await verifyStudies({learner,director,supervisor,admin});
   await verifyExamEntry(session,training,director,hr);
+  const { verifyExamDrawing } = await import("./r05-final-exam-drawing.mjs");
+  await verifyExamDrawing({db,session,training,director});
+  const { verifyR05ImportBoundary } = await import("./r05-import-boundary.mjs");
+  await verifyR05ImportBoundary({db,session,training});
+  await verifyProjectTransferReturn({db,session,training});
   await verifyDepartures({director,admin,hr});
   await verifyActivation({admin,supervisor,base,director,hr});
+  await verifyTerminalDossier({ db, director, hr, admin, base });
   await verifyQuality({director,supervisor,mentor:await session("liujiayi")});
+  const { auditJourneys } = await import("./business-audit.mjs");
+  await auditJourneys({ db, session, director, supervisor, learner, admin, hr, training });
+  const { verifyPreserviceContinuity } = await import("./preservice-continuity.mjs");
+  await verifyPreserviceContinuity({ db, learner, training, session });
+  const { verifyCandidatePreview } = await import("./candidate-preview-flow.mjs");
+  await verifyCandidatePreview({ db, admin, supervisor, learner, base, storageDir: env.STORAGE_LOCAL_DIR });
+  await verifyUxRepair({ db, session, admin, learner, director });
+  await verifySupportTaskLoop({ db, session, director, learner, admin, hr, supervisor });
+  await verifyCohortDeletion({ db, training, learner });
+  await verifyMentorAttempt({ base, db });
+  const { verifyDossierInteraction } = await import("./dossier-interaction-flow.mjs");
+  await verifyDossierInteraction({ db, session, director, hr });
+  if (drill) verifyRollback(drill);
 } finally {
-  if (server && server.exitCode === null && server.signalCode === null) {
-    server.kill();
-    await once(server, "exit");
-  }
-  await db.$disconnect();
+  await stopFixture(server);
+  await db?.$disconnect();
   rmSync(dir, { recursive: true, force: true });
+}
+
+// 仅在本脚本创建的临时合成库中，为后续入职正例准备明确的本轮终审凭据。
+// 真实四级流转与缺证拒绝另在 business-audit 中覆盖，不为旧库推断或补录审批。
+async function prepareApprovedFixture(teacherId) {
+  const {trainingRound} = await db.teacherProfile.update({
+    where:{id:teacherId},data:{admissionGate:"approved",pendingTransferProject:""},
+  });
+  const principal=await db.user.findFirstOrThrow({where:{role:"principal",isActive:true}});
+  await db.admissionApproval.create({data:{
+    teacherId, round:trainingRound, gate:"principal", decision:"通过", comment:"隔离验收入职正例",
+    actorId:principal.id, actorName:principal.name, actorRole:principal.role,
+  }});
 }
 
 async function verifyGrowth(session, supervisor, director, transfer) {
@@ -304,6 +358,11 @@ async function verifyGrowth(session, supervisor, director, transfer) {
   });
   await assign("liujiayi");
   assert.equal((await summary()).received, true);
+  // 跨项目借调须在目标项目具备导师身份，借调原因本身不能授予权限。
+  const assigneeAccount = await account("ganwenhui");
+  await db.user.update({where:{id:assigneeAccount.id},data:{
+    projectsJson:JSON.stringify([assigneeAccount.project, original.project]),
+  }});
   await assign("ganwenhui");
   await mentor(path, "GET", undefined, 403);
   await mentor(path, "POST", create, 403);
@@ -312,6 +371,7 @@ async function verifyGrowth(session, supervisor, director, transfer) {
   assert.equal(next.goals.length, 2);
   await assignee(path, "POST", { ...ack, assignmentId: next.assignmentId });
   await assign("liujiayi");
+  await db.user.update({where:{id:assigneeAccount.id},data:{projectsJson:assigneeAccount.projectsJson}});
   await mentor(path, "POST", ack, 409);
   const back = await mentor(path);
   assert.equal(back.handoff.receipt, null);
@@ -484,6 +544,16 @@ async function verifyAdaptation(session,director,learner) {
   await post({key:follow.key,answer:"仍有困难",share:"reopen"});
   const reopened=await db.teacherSupportTicket.findUniqueOrThrow({where:{id:ticket.id}});
   assert.ok(reopened.isAnonymous && reopened.status==="待跟进" && !reopened.resolvedAt);
+  assert.equal(reopened.replyToTeacher, "");
+  assert.ok(reopened.content.includes("已提供支持"));
+  assert.ok(!reopened.content.includes("内部保密"));
+  const getReopened=async()=> (await learner("support-tickets")).tickets.find(t=>t.id===ticket.id);
+  assert.equal((await getReopened()).handlerNote, "");
+  assert.ok(!JSON.stringify(await getReopened()).includes("内部保密"));
+  await director("support-tickets","PATCH",{id:ticket.id,status:"已解决",handlerNote:"准备好"},400);
+  await director("support-tickets","PATCH",{id:ticket.id,status:"已解决",replyToTeacher:"已提供支持"},400);
+  await director("support-tickets","PATCH",{id:ticket.id,status:"已解决",replyToTeacher:"本轮跟进答复"},200);
+  assert.equal((await getReopened()).replyToTeacher, "本轮跟进答复");
   assert.equal(await count(),before+1);
   console.log("PASS 适应回访权限、本人记录、重复提交、匿名合并、回复隔离与原单再求助");
 }
@@ -546,14 +616,21 @@ async function verifyExamEntry(session, training, director, hr) {
     {action:"batch_enroll",teacherIds:[id],cohortId:c.id},status);
   const decide=(teacherId,status=200,extra={})=>trainer("admissions","POST",
     {gate:"trainer",decision:"通过",comment:"本轮终试",teacherId,...extra},status);
+  const score = async (teacherId, trainingRound = 1) => {
+    const current = await db.teacherProfile.findUniqueOrThrow({where:{id:teacherId}, include:{cohort:true}});
+    return trainer("final-exam", "POST", {
+      teacherId, trainingRound, cohortId:current.cohortId, drawLockedAt:current.cohort.drawLockedAt,
+      teachingContent: "合格", teachingForm: "合格", teachingState: "优秀",
+    }, 201);
+  };
   const queued=async id=>(await trainer("admissions")).trainerQueue.some(t=>t.id===id);
   const blocked=await create("低分");
   await enroll(blocked);
   await decide(blocked,400);
-  await trainer("final-exam","POST",{teacherId:blocked},400);
+  await trainer("final-exam","POST",{teacherId:blocked,cohortId:cohort.id,trainingRound:1,drawLockedAt:cohort.drawLockedAt},400);
   await db.teacherProfile.update({where:{id:blocked},data:{pendingTransferProject:"科学素养"}});
-  await director("final-exam","PATCH",{teacherId:blocked,action:"accept_transfer"},400);
-  await director("final-exam","PATCH",{teacherId:blocked,action:"reject_transfer"});
+  await director("final-exam","PATCH",{teacherId:blocked,action:"accept_transfer", transferVersion:(await profile(blocked)).updatedAt.toISOString()},400);
+  await director("final-exam","PATCH",{teacherId:blocked,action:"reject_transfer", transferVersion:(await profile(blocked)).updatedAt.toISOString()});
   assert.equal(await queued(blocked),false);
   await trainer("final-exam","PATCH",{teacherId:blocked,decision:"通过",note:"合成"},400);
   await decide(blocked,400,{suggestedTransferProject:"科学素养"});
@@ -562,12 +639,16 @@ async function verifyExamEntry(session, training, director, hr) {
   await enroll(direct,free);
   assert.ok(await queued(direct));
   await decide(blocked,400,{teacherIds:[blocked,direct]});
+  await decide(direct,400);
+  await score(direct);
   await decide(direct);
   assert.equal((await profile(direct)).stage,"待总监审批");
   await training("preservice","POST",{action:"override_exam_entry",teacherId:blocked,reason:"专项考核通过"});
   assert.ok(await queued(blocked));
+  await decide(blocked,400,{suggestedTransferProject:"科学素养"});
+  await score(blocked);
   await decide(blocked,200,{suggestedTransferProject:"科学素养"});
-  await director("final-exam","PATCH",{teacherId:blocked,action:"accept_transfer"});
+  await director("final-exam","PATCH",{teacherId:blocked,action:"accept_transfer", transferVersion:(await profile(blocked)).updatedAt.toISOString()});
   assert.equal((await profile(blocked)).stage,"待总监审批");
   console.log("PASS 低分单批审批、终试入口与转岗拦截，免门槛、留痕特批及接收");
 
@@ -588,6 +669,7 @@ async function verifyExamEntry(session, training, director, hr) {
   assert.equal((await db.preServiceScore.findUniqueOrThrow({where:{teacherId:candidate}})).totalPoints,79);
   await decide(candidate,400);
   await db.preServiceEnrollment.updateMany({where:{teacherId:candidate},data:{totalPoints:cohort.pointsThreshold}});
+  await score(candidate);
   await decide(candidate,200,{decision:"二培"});
   await training("preservice","POST",{action:"batch_enroll",teacherIds:[candidate],cohortId:cohort.id,rounds:{[candidate]:1}},409);
   await enroll(candidate);
@@ -604,7 +686,10 @@ async function verifyExamEntry(session, training, director, hr) {
   await db.preServiceEnrollment.updateMany({where:{teacherId:candidate,round:2},data:{totalPoints:cohort.pointsThreshold}});
   assert.ok(await queued(candidate));
   await decide(candidate,409,{trainingRound:1});
-  await trainer("final-exam","POST",{teacherId:candidate,trainingRound:1},409);
+  await trainer("final-exam","POST",{teacherId:candidate,cohortId:cohort.id,trainingRound:1,drawLockedAt:cohort.drawLockedAt},409);
+  await decide(candidate,400); // 首轮有评分，本轮仍须补评。
+  assert.equal(await db.admissionApproval.count({where:{teacherId:candidate,round:2}}),0);
+  await score(candidate,2);
   await decide(candidate);
   for(const [gate,actor] of [["director",director],["hr",hr],["principal",principal]]){
     await actor("admissions","POST",{gate,teacherId:candidate,decision:"通过",comment:"合成"});
@@ -623,6 +708,7 @@ async function verifyDepartures({director,admin,hr}) {
   const onboardDate="2026-01-01", leaveDate="2026-03-31", future="2099-01-01";
   async function hire(code,name="同日同名测试") {
     const t=await db.teacherProfile.create({data:{...base,candidateCode:"exit-"+code,name,stage:"待入职",onboardDate:null}});
+    await prepareApprovedFixture(t.id);
     await hr("teachers/"+t.id,"PATCH",{action:"onboard",onboardDate});
     return t.id;
   }
@@ -662,7 +748,7 @@ async function verifyDepartures({director,admin,hr}) {
 
   for(const teacherId of [a,b]){
     await db.probationReview.create({data:{teacherId,status:"待主管审批",mentorScore:60,weightedTotal:60,mentorRecommend:"延期",mentorComment:"合成"}});
-    await director("probation","POST",{teacherId,step:"manager_review",businessScore:82,dailyScore:85,supervisorComment:"合成核实依据",supervisorDecision:"终止试用",churnReason:teacherId});
+    await director("probation","POST",{teacherId,decisionVersion:(await director("teachers/"+teacherId)).teacher.probationDecisionVersion,step:"manager_review",businessScore:82,dailyScore:85,supervisorComment:"合成核实依据",supervisorDecision:"终止试用",churnReason:teacherId});
     assert.equal((await record(teacherId)).rawReason,teacherId);
   }
   assert.equal((await record(a)).rawReason,a);
@@ -710,7 +796,9 @@ async function verifyQuality({director,supervisor,mentor}) {
     const t=await db.teacherProfile.create({data:{...base,mentorId:mentorProfileId,candidateCode:"quality-"+code,name:"合成",project:"双语故事",
       stage:"项目试用期",onboardDate:"2025-01-01",pendingTransferProject:""}});
     await db.probationReview.create({data:{teacherId:t.id,status:"待主管审批",mentorScore:88,weightedTotal:88,mentorRecommend:"同意转正",mentorComment:"合成"}});
-    return {teacherId:t.id,step:"supervisor_approve",businessScore:82,dailyScore:85,supervisorDecision:"同意转正"};
+    const decisionVersion=(await supervisor("teachers/"+t.id)).teacher.probationDecisionVersion;
+    assert.ok(decisionVersion);
+    return {teacherId:t.id,decisionVersion,step:"supervisor_approve",businessScore:82,dailyScore:85,supervisorDecision:"同意转正"};
   };
   const report=(t,month,teachingComplaints,serviceComplaints)=>db.teachingMetrics.create({data:{
     teacherId:t.teacherId,period:month,uniqueKey:t.teacherId+"-"+month,teachingComplaints,serviceComplaints}});
@@ -723,7 +811,8 @@ async function verifyQuality({director,supervisor,mentor}) {
   const quality=JSON.parse(pending.review.reviewHistoryJson).at(-1).quality;
   assert.equal(quality.period,period);
   assert.equal(quality.label,"缺月报");
-  const review={...missing,step:"manager_review",quality};
+  const review={...missing,step:"manager_review",quality,
+    decisionVersion:(await director("teachers/"+missing.teacherId)).teacher.probationDecisionVersion};
   await supervisor("probation","POST",review,403);
   await director("probation","POST",review,400);
   const locked=await director("probation","POST",{...review,supervisorComment:"合成核实依据"});
@@ -736,10 +825,29 @@ async function verifyQuality({director,supervisor,mentor}) {
   await report(partial,period,null,0);
   await report(partial,today.slice(0,7),0,0);
   assert.equal((await supervisor("probation","POST",partial)).review.status,"待复核");
-  const back={...partial,step:"supervisor_return",supervisorComment:"补录客诉"};
+  const back={...partial,step:"supervisor_return",supervisorComment:"补录客诉",
+    decisionVersion:(await director("teachers/"+partial.teacherId)).teacher.probationDecisionVersion};
   await supervisor("probation","POST",back,400);
   assert.equal((await director("probation","POST",back)).review.status,"已退回重评");
   assert.equal((await mentor("probation","POST",{teacherId:partial.teacherId,step:"mentor_submit",mentorScore:90})).review.status,"待主管审批");
+  // A still sees the earlier mentor assessment. The status and round now look identical again.
+  const load=async()=> (await supervisor("teachers/"+partial.teacherId)).teacher;
+  const revised=await load();
+  assert.notEqual(revised.probationDecisionVersion,partial.decisionVersion);
+  const notices=()=>db.notification.count({where:{linkUrl:"/teachers/"+partial.teacherId+"?tab=probation"}});
+  const previousCount=await notices();
+  for (const payload of [partial, {...partial,decisionVersion:undefined},
+    {...partial,step:"supervisor_return",supervisorComment:"来自旧窗口"}]) {
+    assert.match((await supervisor("probation","POST",payload,409)).error,/核对导师/);
+  }
+  await director("probation","POST",{...partial,step:"manager_review",supervisorComment:"旧复核"},409);
+  assert.equal(await notices(),previousCount);
+  const unchanged=await load();
+  assert.deepEqual(unchanged.probationReview,revised.probationReview);
+  assert.equal(unchanged.stage,"项目试用期");
+  const fresh=await supervisor("probation","POST",{...partial,decisionVersion:revised.probationDecisionVersion});
+  assert.equal(fresh.review.status,"待复核");
+  console.log("PASS 同轮重评后旧窗口审批、退回、复核和缺版本均不改档、不发通知，刷新后可受理");
   const later=await make("later");
   await report(later,period,0,0);
   await report(later,today.slice(0,7),1,null);
@@ -751,6 +859,7 @@ async function verifyActivation({admin,supervisor,base,director,hr}) {
   const {id,createdAt,updatedAt,...template}=await db.teacherProfile.findFirstOrThrow();
   const t=await db.teacherProfile.create({data:{...template,candidateCode:"activation-test",name:"激活合成",stage:"待入职",onboardDate:null}});
   const path="teachers/"+t.id;
+  await prepareApprovedFixture(t.id);
   await hr(path,"PATCH",{action:"onboard",onboardDate:"2026-01-01"});
   const linked=()=>db.user.findUniqueOrThrow({where:{teacherProfileId:t.id}});
   const u=await linked();

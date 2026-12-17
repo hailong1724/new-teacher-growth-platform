@@ -1,4 +1,5 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
+import { fixtureSeedUrl, requireEmptyFixture } from "../src/lib/fixture-seed";
 import { hashPassword } from "../src/lib/security";
 import {
   CAMPUSES,
@@ -10,7 +11,7 @@ import {
   PROJECTS,
 } from "../src/lib/domain";
 
-const prisma = new PrismaClient();
+
 
 function makeGpiJson(stress: number, willpower: number, empathy: number, learning: number, anxiety: number) {
   return {
@@ -57,38 +58,8 @@ function makeGpiJson(stress: number, willpower: number, empathy: number, learnin
   };
 }
 
-async function main() {
-  // 岗前训练营（FK-safe 顺序：子表 → 主表）
-  await prisma.contestScore.deleteMany();
-  await prisma.observationTask.deleteMany();
-  await prisma.onboardingRedemption.deleteMany();
-  await prisma.onboardingPointLog.deleteMany();
-  await prisma.onboardingEnrollment.deleteMany();
-  await prisma.onboardingCamp.deleteMany();
-  await prisma.admissionApproval.deleteMany();
-  await prisma.leaveRequest.deleteMany();
-  await prisma.preServiceSubmission.deleteMany();
-  await prisma.preServiceEnrollment.deleteMany();
-  await prisma.sensitiveAuditLog.deleteMany();
-  await prisma.configAuditLog.deleteMany();
-  await prisma.webhookDeliveryLog.deleteMany();
-  await prisma.notification.deleteMany();
-  await prisma.savedAnalyticsMetric.deleteMany();
-  await prisma.teacherSupportTicket.deleteMany();
-  await prisma.mentorAssignmentLog.deleteMany();
-  await prisma.user.deleteMany();
-  await prisma.probationReview.deleteMany();
-  await prisma.teachingMetrics.deleteMany();
-  await prisma.mentorshipLog.deleteMany();
-  await prisma.finalExamRecord.deleteMany();
-  await prisma.preServiceScore.deleteMany();
-  await prisma.assessmentRecord.deleteMany();
-  await prisma.churnRecord.deleteMany();
-  await prisma.teacherProfile.deleteMany();
-  await prisma.mentorProfile.deleteMany();
-  await prisma.cohort.deleteMany();
-  await prisma.preServiceTemplate.deleteMany();
-  await prisma.systemConfig.deleteMany();
+async function populate(prisma: Prisma.TransactionClient) {
+  await requireEmptyFixture(prisma);
 
   await prisma.systemConfig.create({
     data: {
@@ -1931,15 +1902,20 @@ async function main() {
       improvements: "展课音量与节奏需加强；磨服环节续班话术需再演练",
     },
   });
-
-  console.log("Stage 1-4 Real Org Seed completed successfully!");
 }
 
-main()
-  .catch((e) => {
-    console.error(e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+async function main() {
+  // Validate before constructing a client; do not use a URL picked up from the project's .env.
+  const client = new PrismaClient({ datasourceUrl: fixtureSeedUrl(process.env.DATABASE_URL) });
+  try {
+    await client.$transaction(populate, { timeout: 60_000 });
+    console.log("已生成一次性测试数据。");
+  } finally {
+    await client.$disconnect();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

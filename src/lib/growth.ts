@@ -1,3 +1,4 @@
+import { permitsProject } from "./role-projects";
 import type { SessionUser } from "./auth";
 
 export const growthStages = ["待入职", "岗前培训中", "项目试用期", "独立阶段"];
@@ -5,16 +6,17 @@ export const openGoals = ["待练习", "待验证", "继续练习"];
 export const goalSources = ["导师观察", "职前培训", "终试反馈", "岗前赛课"] as const;
 
 type Profile = { id: string; mentorId: string | null; project: string; stage: string };
-type Viewer = Pick<SessionUser, "roles" | "permissions" | "teacherProfileId" | "mentorProfileId" | "projects">;
+type Viewer = Pick<SessionUser, "roles" | "permissions" | "teacherProfileId" | "mentorProfileId" | "projects" | "roleProjects">;
 
 export function growthAccess(user: Viewer, teacher: Profile) {
   const self = user.roles.includes("new_teacher") && user.teacherProfileId === teacher.id;
-  const assigned = !!teacher.mentorId && user.roles.includes("mentor") && user.mentorProfileId === teacher.mentorId;
+  const assigned = !!teacher.mentorId && user.roles.includes("mentor") && user.mentorProfileId === teacher.mentorId &&
+    (!user.roleProjects || user.roleProjects.mentor.includes(teacher.project));
   const supervisor = user.roles.some(r => ["director", "teaching_center_mgr", "mentor_supervisor", "principal"].includes(r)) ||
     (user.roles.some(r => ["project_manager", "project_supervisor"].includes(r)) && user.projects.includes(teacher.project));
   const active = growthStages.includes(teacher.stage);
   const staff = !self && (assigned || supervisor);
-  return { self, staff, active, write: staff && active && assigned && user.permissions.includes("record_mentorship") };
+  return { self, staff, active, write: staff && active && assigned && permitsProject(user, "record_mentorship", teacher.project, "mentor") };
 }
 
 export type GrowthSummary = {

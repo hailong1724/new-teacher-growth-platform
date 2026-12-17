@@ -9,7 +9,7 @@ const choice = "inline-flex items-center gap-1.5 rounded-xl border border-(--con
 const primary = "btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold";
 const secondary = "btn-secondary rounded-xl px-4 py-2 text-sm font-semibold";
 const endpoint = "/api/adaptation";
-export function AdaptationCheck({ changed, onOpenTickets }: { changed: () => void; onOpenTickets?: () => void }) {
+export function AdaptationCheck({ changed, onOpenTickets }: { changed: () => void; onOpenTickets?: (id?: string) => void }) {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [answer, setAnswer] = useState("");
   const [topic, setTopic] = useState("");
@@ -17,6 +17,7 @@ export function AdaptationCheck({ changed, onOpenTickets }: { changed: () => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [linkedTicket, setLinkedTicket] = useState<string>();
   const [reload, setReload] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -36,7 +37,8 @@ export function AdaptationCheck({ changed, onOpenTickets }: { changed: () => voi
       const data = await res.json();
       if (!res.ok) { setError(data.error); return; }
       setPrompt(null);
-      setMessage(data.linked ? "已顺利转给支持团队，他们会私下跟进并在 48 小时内回复你。" :
+      setLinkedTicket(data.linked && typeof data.ticketId === "string" ? data.ticketId : undefined);
+      setMessage(data.linked ? "已转给支持团队，你可以在「我的求助记录」里看回复、补充情况。" :
         value === "跳过" ? "已跳过，不影响打卡。" : "已为你记录，没有通知其他人。你也可以随时打开「备课与求助 → 成长小树洞」找支持团队聊聊。");
       if (data.linked) changed();
     } catch { setError("暂时无法确认提交结果，请刷新查看。"); }
@@ -48,8 +50,8 @@ export function AdaptationCheck({ changed, onOpenTickets }: { changed: () => voi
     <div className="flex items-center gap-2 font-semibold"><HeartHandshake size={18}/>近况小关怀</div>
     {message && <div role="status" className="surface-growth-soft space-y-2 rounded-lg border px-3 py-2">
       <p>{message}</p>
-      {message.startsWith("已顺利转给") && onOpenTickets &&
-        <button type="button" onClick={onOpenTickets}
+      {linkedTicket && onOpenTickets &&
+        <button type="button" onClick={() => onOpenTickets(linkedTicket)}
           className="text-(--brand-text) font-semibold underline underline-offset-2 cursor-pointer">
           查看我的求助与回复 →
         </button>}

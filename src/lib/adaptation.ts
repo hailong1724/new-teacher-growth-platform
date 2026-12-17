@@ -1,3 +1,4 @@
+import { isAnsweredClosure } from "./support-ticket";
 import { canRecordPractice, courses, courseState } from "./practice";
 import { businessDate, isCalendarDate } from "./retention";
 import type { EventFields } from "./practice";
@@ -26,7 +27,7 @@ export function nextPrompt(t:Profile, today:string): Prompt|null {
   if (history.some(r=>r.answeredOn===today)) return null;
   const answered = new Set(history.map(r=>r.triggerKey));
   for (const ticket of t.supportTickets) {
-    if (ticket.status !== "已解决") continue;
+    if (!isAnsweredClosure(ticket)) continue;
     const age = days(businessDate(ticket.updatedAt),today);
     const key = "reply:"+ticket.id+":"+ticket.updatedAt.getTime();
     if (age >= 0 && age < 14 && !answered.has(key)) return {
@@ -65,7 +66,7 @@ export function nextPrompt(t:Profile, today:string): Prompt|null {
     if (r.ticketId || r.triggerKey.startsWith("retry:") || age<3 || age>=10 ||
         !["有些吃力","仍有困难","还需观察"].includes(r.answer)) continue;
     const ticket=t.supportTickets.find(t=>r.triggerKey==="reply:"+t.id+":"+t.updatedAt.getTime());
-    if (r.triggerKey.startsWith("reply:") && ticket?.status!=="已解决") continue;
+    if (r.triggerKey.startsWith("reply:") && (!ticket || !isAnsweredClosure(ticket))) continue;
     due.push({date:r.answeredOn,priority:4,prompt:{
       key:"retry:"+r.id, topic:r.topic || undefined, follow:true,
       title:r.topic ? "上次提到的「"+r.topic+"」现在怎么样了？" : "上次的支持有改善你的工作情况吗？",

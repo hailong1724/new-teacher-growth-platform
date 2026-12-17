@@ -1,5 +1,7 @@
 "use client";
 
+import { activationDeadline, activationInvitation } from "@/lib/activation-invitation";
+
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
@@ -23,6 +25,7 @@ export interface AuthUser {
   teacherStage?: string | null;
   mentorProfileId: string | null;
   permissions: PermissionKey[];
+  roleProjects?: import("@/lib/role-projects").RoleScope;
   authSource?: "sso" | "password";
 }
 
@@ -144,6 +147,7 @@ export function IssueActivationButton({ teacherProfileId, name }: { teacherProfi
   };
 
   const closeConfirm = () => {
+    if (issuing) return;
     setConfirmOpen(false);
     setIssueError("");
   };
@@ -173,10 +177,7 @@ export function IssueActivationButton({ teacherProfileId, name }: { teacherProfi
     }
   };
 
-  const loginUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
-  const invitationText = activation
-    ? `${activation.name}老师你好！欢迎加入素质素养大家庭 🌱\n请使用以下信息登录「新教师成长管理平台」并设置个人密码（24小时内有效）：\n· 登录入口：${loginUrl}\n· 登录账号：${activation.username}\n· 一次性激活码：${activation.code}\n打开登录页点击底部「新师首次激活或重置密码」，按提示输入即可完成。`
-    : "";
+  const invitationText = activation ? activationInvitation(activation, window.location.origin) : "";
 
   return (
     <>
@@ -197,8 +198,8 @@ export function IssueActivationButton({ teacherProfileId, name }: { teacherProfi
           <div role="dialog" aria-modal="true" aria-label="邀请新师激活" className="space-y-4 text-sm">
             <h2 className="text-lg font-extrabold">邀请「{name}」激活个人账号</h2>
             <p className="text-secondary text-xs leading-relaxed">
-              点击生成后，系统会创建一枚 24 小时有效的一次性激活码。请私信发给「{name}」，TA
-              可在登录页自行设置个人密码（若之前设过密码，原密码与登录状态会同步失效）。
+              请先核对「{name}」的身份。激活码自生成起 24 小时有效，仅私发给本人。
+              生成后原密码和旧激活码立即失效，已登录设备会退出，企业登录不受影响。
             </p>
             {issueError && (
               <div role="alert" className="p-2.5 rounded-xl surface-danger-soft text-xs font-semibold">
@@ -240,11 +241,11 @@ export function IssueActivationButton({ teacherProfileId, name }: { teacherProfi
               <dt className="font-semibold text-secondary">一次性激活码</dt>
               <dd className="font-mono font-bold text-brand select-all break-all">{activation.code}</dd>
               <dt className="font-semibold text-secondary">有效期至</dt>
-              <dd className="break-all">{new Date(activation.expiresAt).toLocaleString("zh-CN")}</dd>
+              <dd className="break-all">{activationDeadline(activation.expiresAt)}</dd>
             </dl>
             <div className="space-y-1.5">
               <p className="text-xs font-semibold text-secondary">完整欢迎指引（可直接私信发送）：</p>
-              <pre className="whitespace-pre-wrap break-words text-xs leading-relaxed rounded-xl border border-(--border-subtle) surface-subtle p-3 font-sans">{invitationText}</pre>
+              <pre className="whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed rounded-xl border border-(--border-subtle) surface-subtle p-3 font-sans">{invitationText}</pre>
             </div>
             <p className="p-2.5 rounded-xl surface-warm-soft text-xs font-semibold">
               仅本次展示，关闭弹窗后无法再次查看，建议直接复制下方完整欢迎指引私发给本人。

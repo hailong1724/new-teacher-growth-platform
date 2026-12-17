@@ -4,6 +4,7 @@ import {useEffect,useState} from "react";
 import {Play, BookmarkPlus} from "lucide-react";
 import {courses,dimensions as items} from "@/lib/practice";
 import {researchScenes,defaults, dimensions, goals, type Study, type StudyResult} from "@/lib/research";
+import type {CoverageResult} from "@/lib/preservice-coverage";
 import {measures} from "@/lib/month-report";
 
 type Plan={name:string;id:string;config:Study};
@@ -15,12 +16,13 @@ export function ResearchCenter(){
   const [c,set]=useState(defaults);
   const [name,setName]=useState("");
   const [id,select]=useState("");
-  const [result,show]=useState<StudyResult>();
+  const [result,show]=useState<StudyResult|CoverageResult>();
   const [status,notify]=useState("");
   const [busy,lock]=useState(false);
   const [reload,refresh]=useState(0);
   const [error,fail]=useState("");
   const sustained=c.goal==="sustained",early=c.axis==="early";
+  const evidence=c.axis==="preservice_evidence";
   const measure=measures.find(d=>d.id===c.goal);
   useEffect(()=>{
     const abort=new AbortController();
@@ -32,7 +34,7 @@ export function ResearchCenter(){
     return ()=>abort.abort();
   },[reload]);
   function change(patch:Partial<Study>){
-    set({...c,...patch});show(undefined);fail("");notify("");
+    set({...c,...patch,...(patch.axis==="preservice_evidence"?{goal:"exit",days:90,months:3,anchor:"入职"}:{})});show(undefined);fail("");notify("");
   }
   function load(value:string){
     const plan=catalog.plans.find(p=>p.id===value);
@@ -71,6 +73,7 @@ export function ResearchCenter(){
           onChange={e=>{setName(e.target.value);notify("");}}/></label>
       </div>
       <div className="rounded-xl bg-(--surface-subtle) p-3">
+        {evidence ? <p className="leading-6">核对入职前的试讲记录、入职后 90 天内离开和入职次月起 3 个完整月的续班资料。可按入职项目、岗位和月份缩小范围。</p> : <>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
           {field("专题目标","goal",goals.map(g=>[g.id,g.title]))}
           {c.goal==="exit" && number("入职后天数","days",730)}
@@ -99,7 +102,7 @@ export function ResearchCenter(){
             {early && "按入职第 1–14 天内已录入的最后一次观察分组。第 15 天起统计离开或转正结果，月度专题从分组和所选起点均结束后的次月开始。"}
           </p>
           } />}
-        </div>
+        </div></>}
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         {field("入职项目","project",[["","全部项目"],...catalog.projects.map(v=>[v,v])])}
@@ -107,10 +110,10 @@ export function ResearchCenter(){
         {(["from","to"] as const).map(k=><label key={k} className="min-w-0">{k==="from"?"入职起月":"入职止月"}
           <input type="month" className={input} value={c[k]} onChange={e=>change({[k]:e.target.value})}/></label>)}
         {field("分组依据","axis",Object.entries(dimensions))}
-        {field("对比组","control",[["其余组","其他可对比新师"],["总体","全体（含本组）"]])}
+        {!evidence && field("对比组","control",[["其余组","其他可对比新师"],["总体","全体（含本组）"]])}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={()=>submit("run")} className="btn-primary-glow flex items-center gap-2 rounded-lg px-4 py-2.5 font-semibold text-white"><Play size={14}/>开始对比</button>
+        <button type="button" onClick={()=>submit("run")} className="btn-primary-glow flex items-center gap-2 rounded-lg px-4 py-2.5 font-semibold text-white"><Play size={14}/>{evidence?"核对资料":"开始对比"}</button>
         <button type="button" onClick={()=>submit("save")} className="btn-secondary py-2.5"><BookmarkPlus size={15}/>{id?"更新专题":"保存专题"}</button>
         {id && <button type="button" onClick={()=>submit("save",true)} className="btn-secondary font-semibold">另存为新专题</button>}
         <span className="text-muted">专题使用独立筛选，仅比较你能查看的档案。保存时只保留条件，不保存人员名单。</span>
@@ -118,7 +121,7 @@ export function ResearchCenter(){
       <p role="status">{busy?"正在处理…":status}</p>
       {error && <p className="text-(--danger-text)" role="alert">{error} <button className="underline" onClick={()=>{fail("");refresh(n=>n+1);}}>刷新列表</button></p>}
     </fieldset>
-    {result && <div className="space-y-3 border-t border-(--border-subtle) pt-4 text-sm" aria-label="专题结果">
+    {result && ("preHireCoverage" in result ? <EvidenceCoverage result={result}/> : <div className="space-y-3 border-t border-(--border-subtle) pt-4 text-sm" aria-label="专题结果">
       <h3 className="font-bold">{goals.find(g=>g.id===c.goal)?.title} · {measure?"达标教师占比":sustained?"连续独立占比":"结果占比"}　<span className="text-xs font-normal">截至 {result.today}</span>
         <InfoTip label="结果统计说明" content={
           <>本组和其他可对比新师各满 {result.limit} 人才展示。差异按实际人数计算，仅反映当前分组的情况，无法判断原因或预测个人表现。</>
@@ -143,6 +146,26 @@ export function ResearchCenter(){
           </tbody>
         </table>
       </div> : <EmptyState compact illustration="compass" title="当前没有满足人数要求的分组" description="请查看未计入的原因或扩大观察范围。" />}
-    </div>}
+    </div>)}
   </SmoothDisclosure>;
+}
+
+function EvidenceCoverage({result}:{result:CoverageResult}){
+  const {population,preHireCoverage:r}=result;
+  return <div className="space-y-3 border-t border-(--border-subtle) pt-4 text-sm leading-6" aria-label="职前试讲资料核对">
+    <h3 className="font-semibold">试讲记录能接上入职后的表现吗？ · 截至 {result.today}</h3>
+    <p>能确认入职项目和岗位的有 {population} 人，其中入职前有同项目同岗位试讲记录 {r.verified} 人
+      {population>0 && "（"+Math.round(100*r.verified/population)+"%）"}，其余 {population-r.verified} 人待核对。
+      {result.missingScope>0 && "另有 "+result.missingScope+" 人入职资料不完整，不能确定是否属于所选范围。"}</p>
+    <p>入职已满 90 天且去留可核对 {r.sample} 人{r.left!=null && "，其中期内离开 "+r.left+" 人"}，同时有试讲记录 {r.joined90} 人。
+      未满期 {r.pending} 人{r.early!=null && "（其中已知提前离开 "+r.early+" 人）"}，离开日期异常 {r.unknown} 人。</p>
+    <div>
+      <h4 className="font-semibold">入职次月起 3 个完整月 · 续班资料</h4>
+      {r.renewals && <div className="mt-1 flex flex-wrap gap-2">{Object.entries(r.renewals).map(([k,n])=>n!=null && n>0 &&
+        <StatusBadge key={k} tone="warm" label={k+" "+n+" 人"}/>)}</div>}
+      <p>现有月报未注明当月项目和课型，不能把个人续班人数算作入职项目的贡献。试讲记录也缺少可对照的评分标准版本，暂不比较高低。</p>
+    </div>
+    <p className="text-xs leading-5 text-secondary">只认有明确期次、轮次、评委和三项完整评价的入职前试讲。无记录不代表表现差。任一对照组少于 {r.limit} 人时不单列去留或实续人数。</p>
+    <p className="text-sm font-semibold">下次面试可复核：请用一个例子讲清新知识，再演示学生没听懂时，你会怎么换一种讲法？</p>
+  </div>;
 }

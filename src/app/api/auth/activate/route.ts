@@ -5,7 +5,7 @@ import { normalizeRoles } from "@/lib/domain";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/security";
 
-const invalid=()=>NextResponse.json({error:"账号或激活码无效，请联系账号管理员重新签发"}, {status:400});
+const invalid=()=>NextResponse.json({error:"账号或激活码无效，请核对最新邀请；如已过期，请联系账号管理员重新生成。"}, {status:400});
 
 export async function POST(req:NextRequest) {
   try {

@@ -1,3 +1,5 @@
+import { withRoleProjects } from "@/lib/role-project-store";
+import { confirmedScope } from "@/lib/role-projects";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -7,9 +9,11 @@ import {
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
-import { RoleKey, parseStringListJson } from "@/lib/domain";
+import { markNotificationsRead, notificationPage, ReceiptChanged } from "@/lib/notification-inbox";
+import { mentorDirectory, formalAttendanceReason } from "@/lib/formal-mentorship";
 import { growthStages, growthSummary } from "@/lib/growth";
 import { canRecordPractice, practiceQueue, type EventFields } from "@/lib/practice";
+import { supportTicketTaskState } from "@/lib/support-ticket";
 import { businessDate } from "@/lib/retention";
 import { notifyBusinessEvent, sendWebhookNotification } from "@/lib/notifications";
 
@@ -44,25 +48,7 @@ function countPractice(
   }, 0);
 }
 
-function isNotificationVisibleToUser(
-  n: { targetUserId: string | null; targetRole: string; targetProject: string },
-  user: { id: string; roles: RoleKey[] },
-  globalScope: boolean,
-  scopedProjects: string[] | null
-): boolean {
-  if (n.targetUserId) {
-    return n.targetUserId === user.id;
-  }
-  if (!n.targetRole || !user.roles.includes(n.targetRole as RoleKey)) {
-    return false;
-  }
-  if (!n.targetProject || globalScope) {
-    return true;
-  }
-  return Boolean(scopedProjects && scopedProjects.includes(n.targetProject));
-}
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) {
@@ -71,6 +57,7 @@ export async function GET() {
 
     const globalScope = hasGlobalTeacherScope(user);
     const scopedProjects = getScopedProjects(user);
+    const canHandleSupport = userHasPermission(user, "handle_support_tickets");
     const todos: TodoItem[] = [];
     const today = businessDate();
     const excludeSelf = userHasRole(user, "new_teacher") && user.teacherProfileId
@@ -151,7 +138,9 @@ export async function GET() {
         todos.push({
           id: "todo-gate3-hr",
           category: "人力待入职核验",
-          title: `有 ${c} 位候选人待人力核验确认后提交校长`,
+          title: userHasPermission(user, "submit_admission_hr")
+            ? `有 ${c} 位候选人待人力核验，确认后提交校长`
+            : `有 ${c} 位候选人待核对资料，可补齐后交招聘主管`,
           count: c,
           linkUrl: "/admissions",
           severity: "warning",
@@ -191,7 +180,10 @@ export async function GET() {
       const inbox = {
         teacher: {
           stage: "职前培训中",
-          ...(globalScope ? {} : { project: { in: scopedProjects ?? [] } }),
+          ...(user.roleProjects && !user.roles.some(r => r !== "trainer" && r !== "mentor" &&
+            user.roleProjects?.byRole[r]?.includes("score_preservice"))
+            ? { project: { in: user.roleProjects.trainer } }
+            : globalScope ? {} : { project: { in: scopedProjects ?? [] } }),
           ...excludeSelf,
         },
         OR: [{ enrollmentId: null }, { enrollment: { status: "已入营" } }],
@@ -239,17 +231,18 @@ export async function GET() {
       }
     }
 
-    if (userHasPermission(user, "handle_support_tickets")) {
-      const ticketCount = await prisma.teacherSupportTicket.count({
-        where: { status: "待跟进" },
+    if (canHandleSupport) {
+      const states = await prisma.teacherSupportTicket.findMany({
+        select: { status: true, replyToTeacher: true },
       });
+      const ticketCount = states.filter(t => supportTicketTaskState(t) === "needs_reply").length;
       if (ticketCount > 0) {
         todos.push({
           id: "todo-support-tickets",
           category: "适应求助",
-          title: `有 ${ticketCount} 条新师私密适应求助待跟进`,
+          title: `有 ${ticketCount} 条新师私密求助待回复`,
           count: ticketCount,
-          linkUrl: "/",
+          linkUrl: "/support",
           severity: "urgent",
         });
       }
@@ -257,12 +250,17 @@ export async function GET() {
 
     if (userHasRole(user, "mentor")) {
       const menteeFilter = user.mentorProfileId
-        ? { mentorId: user.mentorProfileId }
-        : { mentorId: null, mentorName: user.name };
+        ? { mentorId: user.mentorProfileId, ...(user.roleProjects ? { project: { in: user.roleProjects.mentor } } : {}) }
+        : user.roleProjects ? { project: { in: [] } } : { mentorId: null, mentorName: user.name };
+
+      const linked = user.mentorProfileId
+        ? (await mentorDirectory(prisma, [user.mentorProfileId])).get(user.mentorProfileId) : null;
+      const onlineFilter = { ...excludeSelf, mentorId: user.mentorProfileId,
+        project: { in: linked?.userId === user.id ? linked.projects : [] } };
 
       // 与 /mentor 的成长计划一致，仅按当前绑定的导师档案匹配，不能凭同名认领交接。
       if (user.mentorProfileId) {
-        const activeMentees = { ...menteeFilter, ...excludeSelf, stage: { in: growthStages } };
+        const activeMentees = { ...onlineFilter, stage: { in: growthStages } };
         const [mentees, pending] = await Promise.all([
           prisma.teacherProfile.findMany({
             where: activeMentees,
@@ -271,7 +269,7 @@ export async function GET() {
               mentorId: true,
               assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true } },
               handoffReceipts: {
-                where: { mentorId: user.mentorProfileId },
+                where: { mentorId: user.mentorProfileId, actorId: user.id },
                 select: { mentorId: true, assignmentId: true },
               },
             },
@@ -308,18 +306,19 @@ export async function GET() {
         });
       }
 
-      const unrepliedCheckins = await prisma.mentorshipLog.count({
-        where: {
-          logType: "新师自打卡",
-          mentorReply: "",
-          teacher: menteeFilter,
-        },
+      // 纯出勤不是问题。历史未入职打卡保留在档案，但不生成无法回复的待办。
+      const questions = await prisma.mentorshipLog.findMany({
+        where: { logType: "新师自打卡", mentorReply: "", improvements: { not: "" }, teacher: onlineFilter },
+        select: { logDate: true, teacher: { select: {
+          stage: true, onboardDate: true, churnRecord: { select: { id: true } },
+        } } },
       });
+      const unrepliedCheckins = questions.filter(q => !formalAttendanceReason(q.teacher, q.logDate, today)).length;
       if (unrepliedCheckins > 0) {
         todos.push({
           id: "todo-unreplied-checkins",
           category: "每日打卡",
-          title: `名下新师有 ${unrepliedCheckins} 条自打卡待回应`,
+          title: `名下新师有 ${unrepliedCheckins} 条打卡附言待回应`,
           count: unrepliedCheckins,
           linkUrl: "/mentor",
           severity: "info",
@@ -327,40 +326,18 @@ export async function GET() {
       }
     }
 
-    const rawNotifications = await prisma.notification.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
-
-    const visibleNotifications = rawNotifications
-      .filter((n) => isNotificationVisibleToUser(n, user, globalScope, scopedProjects))
-      .slice(0, 30)
-      .map((n) => {
-        const isRead = n.targetUserId
-          ? n.isRead
-          : parseStringListJson(n.readByIdsJson).includes(user.id);
-        return {
-          id: n.id,
-          eventType: n.eventType,
-          title: n.title,
-          body: n.body,
-          linkUrl: n.linkUrl,
-          severity: n.severity,
-          isRead,
-          createdAt: n.createdAt,
-        };
-      });
-
-    const unreadNotificationsCount = visibleNotifications.filter((n) => !n.isRead).length;
+    const page = await notificationPage(prisma, {
+      id: user.id, roles: user.roles, roleProjects: user.roleProjects, globalScope, scopedProjects, canHandleSupport,
+    }, req.nextUrl.searchParams.get("before"));
+    if (!page) return NextResponse.json({ error: "请刷新后重新查看消息。" }, { status: 404 });
     const todoTotalCount = todos.reduce((sum, t) => sum + t.count, 0);
 
     return NextResponse.json({
       todos,
-      notifications: visibleNotifications,
-      unreadNotificationsCount,
+      ...page,
       todoTotalCount,
-      badgeCount: unreadNotificationsCount + todoTotalCount,
-    });
+      badgeCount: page.unreadNotificationsCount + todoTotalCount,
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     console.error("GET /api/notifications error:", err);
     return NextResponse.json({ error: "加载通知中心失败" }, { status: 500 });
@@ -374,59 +351,18 @@ export async function PATCH(req: NextRequest) {
 
     const body = await req.json();
     const id = typeof body.id === "string" ? body.id.trim() : "";
-    const markAll = Boolean(body.markAll);
-    const globalScope = hasGlobalTeacherScope(user);
-    const scopedProjects = getScopedProjects(user);
-
-    const markRowRead = async (n: {
-      id: string;
-      targetUserId: string | null;
-      readByIdsJson: string;
-    }) => {
-      if (n.targetUserId) {
-        await prisma.notification.update({
-          where: { id: n.id },
-          data: { isRead: true },
-        });
-      } else {
-        const readIds = parseStringListJson(n.readByIdsJson);
-        if (!readIds.includes(user.id)) {
-          readIds.push(user.id);
-          await prisma.notification.update({
-            where: { id: n.id },
-            data: { readByIdsJson: JSON.stringify(readIds) },
-          });
-        }
-      }
+    const markAll = body.markAll === true;
+    if (!markAll && !id) return NextResponse.json({ error: "缺少通知 ID" }, { status: 400 });
+    const scope = {
+      id: user.id, roles: user.roles, roleProjects: user.roleProjects, globalScope: hasGlobalTeacherScope(user),
+      scopedProjects: getScopedProjects(user), canHandleSupport: userHasPermission(user, "handle_support_tickets"),
     };
-
-    if (markAll) {
-      const recent = await prisma.notification.findMany({
-        orderBy: { createdAt: "desc" },
-        take: 100,
-      });
-      const visible = recent.filter((n) =>
-        isNotificationVisibleToUser(n, user, globalScope, scopedProjects)
-      );
-      for (const n of visible) {
-        await markRowRead(n);
-      }
-      return NextResponse.json({ success: true });
-    }
-
-    if (!id) {
-      return NextResponse.json({ error: "缺少通知 ID" }, { status: 400 });
-    }
-    const existing = await prisma.notification.findUnique({ where: { id } });
-    if (
-      !existing ||
-      !isNotificationVisibleToUser(existing, user, globalScope, scopedProjects)
-    ) {
-      return NextResponse.json({ error: "通知不存在或无权操作" }, { status: 404 });
-    }
-    await markRowRead(existing);
+    const found = await prisma.$transaction(tx => markNotificationsRead(tx, scope, markAll ? null : id),
+      { timeout: 30_000 });
+    if (!found) return NextResponse.json({ error: "通知不存在或无权操作" }, { status: 404 });
     return NextResponse.json({ success: true });
   } catch (err) {
+    if (err instanceof ReceiptChanged) return NextResponse.json({ error: "消息已更新，请刷新后重试。" }, { status: 409 });
     console.error("PATCH /api/notifications error:", err);
     return NextResponse.json({ error: "标记已读失败" }, { status: 500 });
   }
@@ -484,7 +420,7 @@ export async function POST(req: NextRequest) {
 
       const mentorUser = await prisma.user.findFirst({
         where: { mentorProfileId: mentor.id, isActive: true },
-        select: { id: true },
+        select: { id:true, role:true, rolesJson:true, project:true, projectsJson:true },
       });
 
       const title = `导师带教记录超期催办：请 ${mentor.name} 老师尽快补交磨课/督课记录`;
@@ -496,7 +432,7 @@ export async function POST(req: NextRequest) {
         body: bodyText,
         linkUrl: "/mentor",
         severity: "warning",
-        targets: mentorUser ? [{ userId: mentorUser.id }] : [{ role: "mentor_supervisor" }],
+        targets: mentorUser && (confirmedScope(await withRoleProjects(prisma,mentorUser))?.mentor.includes(mentor.project) ?? true) ? [{ userId: mentorUser.id }] : [{ role: "mentor_supervisor" }],
         webhookLines: [
           `待催办导师：${mentor.name}（${mentor.project}）`,
           `超期未记录新师：${menteeLabel}`,

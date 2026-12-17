@@ -141,7 +141,7 @@ export default function LoginPage() {
               )}
               {activating && (
                 <p className="text-secondary text-sm leading-relaxed">
-                  首次使用或忘记密码，请联系师训老师或 HR 领取一次性激活码（24 小时内有效）。
+                  首次使用或忘记密码，请联系师训老师或 HR 领取一次性激活码。自生成起 24 小时内有效，请以最新邀请的截止时间为准。
                 </p>
               )}
               {error && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm font-medium">{error}</p>}

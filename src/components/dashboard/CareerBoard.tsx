@@ -1,7 +1,6 @@
 import { InfoTip, SegmentedTabs, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import Link from "next/link";
-import { useState } from "react";
 import { displayStageLabel } from "@/lib/ui-copy";
 import { retentionAt } from "@/lib/retention";
 import { careerCohort, unknownProject } from "@/lib/career";
@@ -18,9 +17,11 @@ export function CareerBoard({ teachers, today, month }: {
   const projects = Array.from(new Set(teachers.flatMap(t => t.career?.hireProject || []))).sort();
   const [project, setProject] = useBoardFilter("hireProject", ["", ...projects, unknownProject], "");
   const [period, setPeriod] = useBoardFilter("careerDays", periods, "90");
-  const [metric, setMetric] = useState("");
   const report = careerCohort(teachers,month,project,Number(period),today);
   const retentionTitle = (end: number) => `入职第 ${end} 天仍在职`;
+  const [metric, setMetric] = useBoardFilter("careerMetric", ["",
+    ...report.metrics.map(m => m.title), ...report.quality.map(m => m.title),
+    ...report.stages.flatMap(s => [retentionTitle(s.end), ...s.cells.map(c => c.title)])], "");
   const retentionStage = report.stages.find(s => retentionTitle(s.end) === metric);
   const selected = retentionStage ? {
     title: metric,
@@ -38,8 +39,9 @@ export function CareerBoard({ teachers, today, month }: {
             <p>按实际入职月份分组，与职前培训批次无关。可按入职时的项目筛选。{report.unassigned > 0 && `其中 ${report.unassigned} 人未记录入职项目，不用现项目代替。`}
               入职已满 {period} 天且能确认在职或离职情况的新师都会计入，包括这段时间内离开的同事。</p>
           </>} /></div>
-        <p className="mt-1 text-sm leading-6 text-secondary">按入职月份看看这批新师留下来多少、多久能独立带班；点击表格数字可直接看名单。</p>
-        <p className="mt-1 text-xs leading-5 text-secondary">共入职 {report.total} 人 · 观察中 {report.pending} 人 · 离职日期待核对 {report.unknown} 人</p>
+        <p className="mt-1 text-sm leading-6 text-secondary">按入职时的项目复盘留存和带班进度，点数字看名单。</p>
+        <p className="mt-1 text-xs leading-5 text-secondary">共入职 {report.total} 人 · 观察中 {report.pending} 人 · 离职日期待核对 {report.unknown} 人
+          {report.unassigned > 0 && ` · 入职项目待核对 ${report.unassigned} 人（不以当前项目代替）`}</p>
       </div>
       <div className="flex flex-wrap gap-2 text-xs">
         <SelectField wrapperClassName="max-w-full" aria-label="入职时所属项目" value={project} onChange={e=>{setMetric("");setProject(e.target.value);}}
@@ -118,7 +120,7 @@ export function CareerBoard({ teachers, today, month }: {
         </div>
       </SmoothDisclosure>
     </div>
-    {selected && <div className="max-h-96 divide-y divide-(--border-subtle) overflow-auto text-sm">
+    {selected && <div className="divide-y divide-(--border-subtle) text-sm md:max-h-96 md:overflow-auto">
       <h3 className="pb-2 font-semibold">{careerLabel(selected.title)} · {selected.rows.length} 人</h3>
       {selected.rows.map(t => {
         const c = t.career!;

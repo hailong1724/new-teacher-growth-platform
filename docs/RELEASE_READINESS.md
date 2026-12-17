@@ -75,3 +75,54 @@ A–D 为修复前独立合成场景复现，E 为源码核查。A、B 本地修
 - 激活码暂定 24 小时有效，仅保留绑定账号的摘要与失效时间，激活时原子替换为个人密码哈希。签发有审计记录，补发立即替代旧码和原本地密码，并使新师之前的本地会话失效。离职停用作废未使用的激活码，撤销离职后按需重发。重新入营沿用已关联账号。
 - 类型检查、生产构建、63 项单测、25 组隔离 SQLite 接口回归通过。覆盖签发权限、摘要与有效期、补发、并发只成功一次、停用和恢复、二次入营复用账号。Chrome 在 390 和 1440 像素均跑通签发、激活、密码登录。未设真实账号、发码、迁库或部署。
 - 预发布仍需核对 SSO 映射与网关配置、正式会话密钥、演示入口关闭和演示账号隔离、个人交付渠道、旧库备份与恢复。真实环境不得运行演示 seed。签发能力涉及包含新师角色的多角色账号，需按其全部权限核验身份。
+
+## 9. R26 隔离备份恢复演练（2026-12-15）
+
+**本地 SQLite 与本地附件恢复已验证，不是生产发布放行。** 在当前工作区的干净源码副本（不是干净 Git 检出）构建，初始化一次合成 SQLite。用实际上传及档案保存入口写入三份 PDF，分别关联测评与面试附件。停源实例后用 SQLite `.backup` 生成一致性快照，保存附件和带 SHA-256 的清单。用 `.restore` 恢复到另一个数据库、附件根、应用目录、进程和本机端口；目标不重新造数或补库。
+
+| 核对点 | 本次实测 |
+|---|---|
+| 数据库和文件 | SQLite 完整性及外键检查通过；38 张表、200 行的行内容指纹相同。含 16 个档案、7 条录用审批、24 个合成账号、3 单转正及 2 条求助。3 个附件引用都能找到，字节数与 SHA-256 一致 |
+| 失败保护 | 篡改合成副本中的附件字节，恢复前拒绝写目标；错误清单引用被拦截。恢复端只移开测试文件后读取返回 404，放回后下载指纹恢复一致 |
+| 登录与权限 | 9 类夹具角色重新登录通过；源会话在目标无效，错误密码和无会话的 SSO 请求均未得到登录态。校验有权下载、角色无权、同角色跨项目无权和匿名拒绝 |
+| 恢复后的可用性 | 30 组默认接口断言及扩展 A/F 在恢复后的实例通过，含录用 H0、求助 G、延期 H1 和放弃入职 D。业务测试后从原快照在第三个临时目录重新恢复并比对，源库和源文件仍一致。未做生产流量切换 |
+
+**复跑**：在项目根目录执行 `node tests/restore-drill.mjs`，需要现有 Node 依赖及 `sqlite3` 命令。脚本自行创建、清理一次性目录，不接受外部数据库、路径参数、账号或备份文件，不复制真实库、附件或环境配置。源和目标生成独立会话密钥，应用进程只允许本机回环连接，测试不开企业登录、外部模型或通知。正常的单测、类型检查、构建及新建合成库回归也独立通过。
+
+**演练边界**：本节只证明 SQLite 与本地附件在隔离环境可恢复。新空库的 PostgreSQL 初始迁移及制品验证见第十节，不等于旧库迁移、托管数据库或对象存储恢复。
+
+
+## 10. PostgreSQL 初始迁移与无数据发布制品（2026-12-15）
+
+这一步只建立**空库初始化和可复建制品**，不搬迁旧库、不导入真实用户，也不代表可上线。平时继续使用 SQLite；发布制品的 PostgreSQL schema 由同一份 `prisma/schema.prisma` 在隔离目录生成，SQLite 原件不动。版本化迁移位于 `prisma/postgresql/migrations/`；首次迁移文件不应在已应用后修改。后续 schema 变更须同步新增 PostgreSQL 迁移，并在空库复跑迁移和结构一致性检查。
+
+从已审查的检出目录创建全新的白名单上下文，勿对仓库根目录或旧 `.deploy` 目录直接构建：
+
+```sh
+release="$(mktemp -d)"
+node scripts/prepare-postgres-release.mjs "$release/context"
+docker build --target app -t kt-app:pg-local "$release/context"
+docker build --target migrator -t kt-migrator:pg-local "$release/context"
+```
+
+`app` 和 `migrator` 使用锁定的 Node 22.24.0 基础镜像及 npm 锁文件。构建上下文只容许应用源码、运行配置样板代码、锁文件和迁移；不复制本地数据库、历史附件、上传目录、日志、环境文件和旧部署包，遇到相关符号链接或明显的凭据标记即报错。镜像不内置 `DATABASE_URL`、`SESSION_SECRET` 或现有业务数据。迁移和启动是两个步骤：由单次迁移任务注入专用数据库连接，成功后再启动应用；应用启动不迁移、不 seed，使用正常运行账号。运行时由外部提供 PostgreSQL `DATABASE_URL` 和独立的至少 32 字符 `SESSION_SECRET`；演示账号禁用，SSO 默认关闭，附件仍用独立持久目录（容器默认 `/var/lib/kt/uploads`，仅适合单实例验证）。不要沿用忽略的本地部署草案，也不要运行 `npm run db:seed` 初始化发布库。
+
+没有容器服务时可复现原生独立包（需同一目标操作系统/架构的 Node 22.24.0；不能把 macOS 包当作 Linux 容器）。仍在上面生成的干净上下文中构建，不提供数据库或会话密钥：
+
+```sh
+(
+  cd "$release/context"
+  npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+  node node_modules/@prisma/engines/scripts/postinstall.js
+  node node_modules/prisma/build/index.js generate --schema prisma/postgresql/schema.prisma
+  KT_RELEASE_STANDALONE=1 NEXT_TELEMETRY_DISABLED=1 npm run build
+  mkdir -p .next/standalone/.next
+  cp -R .next/static .next/standalone/.next/static
+  cp scripts/start-production.mjs .next/standalone/start-production.mjs
+  tar -cf ../kt-postgres-app-standalone.tar -C .next/standalone .
+)
+```
+
+**已验**（隔离环境、合成内容）：实际 PostgreSQL 17.12 从空库应用一次初始迁移，得到 38 张业务表并核对 Prisma 迁移表的 SHA-256；再次执行无待应用迁移，schema diff 为空。Node 22.24.0 macOS arm64 上在无运行数据库、连接串和会话密钥的环境完成冷构建，把 Next standalone 运行文件、静态文件、启动器独立打包，核对不含本机数据库、环境文件、密钥文件、日志和附件；解包后启动生产入口，验证合成账号登录、候选人 API 写入/读取及统计使用同一 PostgreSQL。SQLite 开发构建、109 项单测、30 组业务回归及同一套隔离恢复演练仍通过。
+
+**尚待验证**：实际 Linux OCI 镜像的构建、层内容与两镜像运行未完成；Mac 没有可用容器服务，隔离 Linux 的无特权 BuildKit 被执行环境拦截。原生独立包的结果不能替代 OCI 验证。另待验证跨服务数据库访问、生产托管 PostgreSQL 迁移与恢复、对象存储读写/恢复、企业身份、真实投递及跨实例并发。旧 SQLite 实际数据、对象存储、真实身份和试运行均不在本轮范围。

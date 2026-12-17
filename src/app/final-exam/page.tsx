@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { groupByProject } from "@/lib/project-cohort";
+import { examExportMatches, examExportSnapshot } from "@/lib/exam-export";
 import * as XLSX from "xlsx";
 import {
   Award,
@@ -19,7 +20,10 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { DRAW_GROUPS, PROJECTS, RubricLevel, evaluateFinalExamRule } from "@/lib/domain";
+import { DRAW_GROUPS, PROJECTS, RubricLevel, evaluateFinalExamRule, hasCompleteRubric, isRubricLevel } from "@/lib/domain";
+import { DecisionGroup, useDecisionGroups } from "@/components/FinalDecisionOwner";
+import { canAssignTrainer } from "@/lib/preservice-trainer";
+import { permitsProject } from "@/lib/role-projects";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import { BentoCard } from "@/components/ui/Primitives";
@@ -35,7 +39,18 @@ interface CohortItem {
   template?: { passMode?: string; pointsThreshold?: number } | null;
 }
 
+type DrawSnapshot = {
+  cohortId: string;
+  drawVersion: string;
+  canManageDraw?: boolean;
+  drawLocked: boolean;
+  drawLockedAt: string | null;
+  status: string;
+};
+type DrawContext = Pick<DrawSnapshot, "cohortId" | "drawVersion"> & { cohortName: string };
+
 interface ExamTeacher {
+  updatedAt: string;
   id: string;
   name: string;
   project: string;
@@ -46,7 +61,7 @@ interface ExamTeacher {
   drawGroup?: string;
   drawOrder: number | null;
   specialExamOverride?: boolean;
-  examEntry: { eligible: boolean; points: number };
+  examEntry: { eligible: boolean; points: number; hasCurrentScore: boolean };
   finalDecisionStatus: string;
   finalDecisionBy: string;
   pendingTransferProject?: string | null;
@@ -55,10 +70,12 @@ interface ExamTeacher {
   blindReviewLocked?: boolean;
   priorBackground?: string;
   commStyleSummary?: string;
-  assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
+  assessment?: { gpiRiskLevel: string; gpiStressScore: number | null } | null;
   preService?: { totalPoints: number } | null;
   finalExams: Array<{
-    round: number;
+    isCurrent: boolean;
+    isMine: boolean;
+    judgeUnverified: boolean;
     id: string;
     judgeName: string;
     examRole: string;
@@ -98,13 +115,25 @@ export default function FinalExamPage() {
   const [adjustOrder, setAdjustOrder] = useState(1);
   const [adjustGroup, setAdjustGroup] = useState("双语故事");
   const [adjustReason, setAdjustReason] = useState("");
-  const [showResetDraw, setShowResetDraw] = useState(false);
+  const [withdraw, setWithdraw] = useState<{ id: string; name: string } | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [resetContext, setResetContext] = useState<DrawContext | null>(null);
+  const [adjustContext, setAdjustContext] = useState<DrawContext | null>(null);
+  const [drawSnapshot, setDrawSnapshot] = useState<DrawSnapshot | null>(null);
+  const [drawSnapshotError, setDrawSnapshotError] = useState("");
+  const [drawModalError, setDrawModalError] = useState("");
+  const [drawDraftStale, setDrawDraftStale] = useState(false);
+  const [drawBusy, setDrawBusy] = useState(false);
+  const drawInFlight = React.useRef(false);
   const [resetReason, setResetReason] = useState("");
+  const [judgeDraftContext, setJudgeDraftContext] = useState<{
+    teacherId: string; cohortId: string; trainingRound: number; drawLockedAt: string | null;
+  } | null>(null);
   const [form, setForm] = useState({
     examRole: "主班",
-    teachingContent: "合格" as RubricLevel,
-    teachingForm: "合格" as RubricLevel,
-    teachingState: "合格" as RubricLevel,
+    teachingContent: "",
+    teachingForm: "",
+    teachingState: "",
     grade: "B+",
     result: "通过",
     transferProject: "宝贝素养",
@@ -122,6 +151,28 @@ export default function FinalExamPage() {
   const [error, setError] = useState("");
 
   const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const canDraw = can("draw_final_exam");
+  const canManageDecision = !!user && canAssignTrainer(user);
+  const gateState = useDecisionGroups(canManageDecision || can("decide_final_exam") ? user?.id : undefined,cohortId,revision);
+  const gate = gateState?.data;
+  const gateGroups = gate?.groups.filter(g => projectFilter === "全部" || g.project === projectFilter) ?? [];
+  useEffect(() => {
+    setDrawSnapshot(null);
+    setDrawSnapshotError("");
+    if (!user?.id || !canDraw || !cohortId) return;
+    const controller = new AbortController();
+    fetch(`/api/final-exam?cohortId=${encodeURIComponent(cohortId)}`, {
+      signal: controller.signal, cache: "no-store",
+    }).then(async (res) => {
+      if (!res.ok) throw new Error();
+      const value = await res.json() as DrawSnapshot;
+      if (value.cohortId !== cohortId || typeof value.drawVersion !== "string" || !value.drawVersion) throw new Error();
+      if (!controller.signal.aborted) setDrawSnapshot(value);
+    }).catch(() => {
+      if (!controller.signal.aborted) setDrawSnapshotError("未能读取本期抽签状态，请刷新后重试。");
+    });
+    return () => controller.abort();
+  }, [canDraw, cohortId, revision, user?.id]);
   useEffect(() => {
     let cancelled = false;
     if (!user?.id) return;
@@ -152,7 +203,7 @@ export default function FinalExamPage() {
       if (cancelled) return;
       const allTeachers = ((tRes.teachers || []) as ExamTeacher[])
         .filter(t => t.cohortId === currentCohort.id)
-        .map(t => ({...t, finalExams:t.finalExams.filter(ex => ex.round === t.trainingRound)}));
+        .map(t => ({...t, finalExams:t.finalExams.filter(ex => ex.isCurrent)}));
       setTransferQueue(allTeachers.filter(t => Boolean(t.pendingTransferProject)));
       const list = allTeachers
         .filter(t => t.examEntry.eligible && !["待入营", "二培待分班"].includes(t.stage))
@@ -169,7 +220,6 @@ export default function FinalExamPage() {
 
   const teachers = candidates.filter((t) => t.cohortId === currentCohort?.id);
   const orderById = new Map(teachers.map((t, index) => [t.id, t.drawOrder ?? index + 1]));
-  const matchesProject = (t: ExamTeacher) => projectFilter === "全部" || t.project === projectFilter;
   const matchesTransferProject = (t: ExamTeacher) =>
     projectFilter === "全部" ||
     t.project === projectFilter ||
@@ -177,8 +227,7 @@ export default function FinalExamPage() {
   const transferQueue = transfers.filter((t) => t.cohortId === currentCohort?.id && matchesTransferProject(t));
   const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
   for (const t of teachers) projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
-  const visibleTeachers = teachers.filter((t) => matchesProject(t) &&
-    (groupFilter === "全部组别" || (t.drawGroup || "默认组") === groupFilter));
+  const visibleTeachers = teachers.filter(t => examExportMatches(t, projectFilter, groupFilter));
   const groupedSections = groupBy === "project"
     ? groupByProject(visibleTeachers, (t) => t.project, projects)
     : [{ key: "all", label: "", items: visibleTeachers }];
@@ -198,14 +247,22 @@ export default function FinalExamPage() {
   }, [selectedId]);
 
   useEffect(() => {
-    if (!selectedTeacher || !user) return;
-    const mine = selectedTeacher.finalExams.find((ex) => ex.judgeName === user.name);
+    if (!selectedTeacher?.cohortId || !selectedTeacher.trainingRound || !user ||
+        !currentCohort || currentCohort.id !== selectedTeacher.cohortId) {
+      setJudgeDraftContext(null);
+      return;
+    }
+    setJudgeDraftContext({
+      teacherId: selectedTeacher.id, cohortId: selectedTeacher.cohortId,
+      trainingRound: selectedTeacher.trainingRound, drawLockedAt: currentCohort.drawLockedAt ?? null,
+    });
+    const mine = selectedTeacher.finalExams.find((ex) => ex.isMine);
     if (mine) {
       setForm({
         examRole: mine.examRole || "主班",
-        teachingContent: (mine.teachingContent as RubricLevel) || "合格",
-        teachingForm: (mine.teachingForm as RubricLevel) || "合格",
-        teachingState: (mine.teachingState as RubricLevel) || "合格",
+        teachingContent: isRubricLevel(mine.teachingContent) ? mine.teachingContent : "",
+        teachingForm: isRubricLevel(mine.teachingForm) ? mine.teachingForm : "",
+        teachingState: isRubricLevel(mine.teachingState) ? mine.teachingState : "",
         grade: mine.grade || "B+",
         result: mine.result || "通过",
         transferProject: mine.transferProject || selectedTeacher.project || "宝贝素养",
@@ -216,9 +273,9 @@ export default function FinalExamPage() {
     } else {
       setForm({
         examRole: "主班",
-        teachingContent: "合格",
-        teachingForm: "合格",
-        teachingState: "合格",
+        teachingContent: "",
+        teachingForm: "",
+        teachingState: "",
         grade: "B+",
         result: "通过",
         transferProject: selectedTeacher.project || "宝贝素养",
@@ -227,7 +284,7 @@ export default function FinalExamPage() {
         improvements: "",
       });
     }
-  }, [selectedId, selectedTeacher, user]);
+  }, [currentCohort, selectedId, selectedTeacher, user]);
 
   const drawGroups = Array.from(
     new Set([
@@ -236,131 +293,164 @@ export default function FinalExamPage() {
     ])
   );
   const isSelectedFinalized = Boolean(
-    selectedTeacher && !["待定", "待目标项目确认接收"].includes(selectedTeacher.finalDecisionStatus)
+    selectedTeacher && (selectedTeacher.stage !== "职前培训中" ||
+      !["待定", "待目标项目确认接收"].includes(selectedTeacher.finalDecisionStatus))
   );
-  const myExistingExam = selectedTeacher?.finalExams.find((ex) => ex.judgeName === user?.name);
+  const myExistingExam = selectedTeacher?.finalExams.find((ex) => ex.isMine);
   const ruleCheck = evaluateFinalExamRule(
     form.teachingContent,
     form.teachingForm,
     form.teachingState
   );
-  const needsOverride = !ruleCheck.passed && form.result !== "不通过";
-  const canFinalize = can("decide_final_exam");
+  const complete = hasCompleteRubric(form);
+  const needsOverride = complete && !ruleCheck.passed && form.result !== "不通过";
+  const gateGroup = gateGroups.find(g => g.project === selectedTeacher?.project && g.round === selectedTeacher?.trainingRound);
+  const owner = gateGroup?.rows.find(r => r.teacherId === selectedId);
+  const pendingDecision = !!user && !!selectedTeacher && permitsProject(user,"decide_final_exam",selectedTeacher.project) &&
+    selectedTeacher.stage === "职前培训中" && selectedTeacher.finalDecisionStatus === "待定" && !selectedTeacher.pendingTransferProject;
+  const canFinalize = pendingDecision && (gate?.storageReady === false ||
+    (owner?.canDecide && owner.observedAt === selectedTeacher.updatedAt));
   const canAcceptTransfer = can("approve_probation");
   const canResetDraw = can("approve_preservice_exception");
-  const canDraw = can("draw_final_exam");
-  const canJudge = can("judge_final_exam");
+  const canJudge = !!user && !!selectedTeacher && permitsProject(user,"judge_final_exam",selectedTeacher.project);
+
+  const selectedDraw = drawSnapshot?.cohortId === cohortId ? drawSnapshot : null;
+  const drawStatus = selectedDraw ?? (!canDraw ? currentCohort : null);
+  const editableDraw = canDraw && selectedDraw?.status === "进行中" ? selectedDraw : null;
+  const canManageDraw = editableDraw?.canManageDraw !== false;
+  const selectedDrawContext = editableDraw && currentCohort ? {
+    cohortId: editableDraw.cohortId,
+    drawVersion: editableDraw.drawVersion,
+    cohortName: currentCohort.name,
+  } : null;
+
+  const submitDrawAction = async (
+    context: DrawContext, fields: Record<string, unknown>, fallback: string, modal = false
+  ) => {
+    if (drawInFlight.current || (modal && drawDraftStale)) return null;
+    drawInFlight.current = true;
+    setDrawBusy(true);
+    const showError = modal ? setDrawModalError : setError;
+    showError("");
+    setMessage("");
+    try {
+      const response = await fetch("/api/final-exam", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...fields, cohortId: context.cohortId, drawVersion: context.drawVersion }),
+      });
+      const data = await response.json();
+      if (response.status === 409) {
+        showError(modal ? "本期抽签或名单已经更新。请关闭此窗口，核对最新状态后再操作。" :
+          "本期抽签或名单已经更新。已重新读取，请核对最新状态后再操作。");
+        if (modal) setDrawDraftStale(true);
+        setDrawSnapshot(null);
+        refresh();
+        return null;
+      }
+      if (!response.ok) {
+        showError(data.error || fallback);
+        return null;
+      }
+      setDrawSnapshot(null);
+      refresh();
+      return data;
+    } catch {
+      showError("未收到操作结果。请先核对最新抽签状态，不要直接重复提交。");
+      if (modal) setDrawDraftStale(true);
+      setDrawSnapshot(null);
+      refresh();
+      return null;
+    } finally {
+      drawInFlight.current = false;
+      setDrawBusy(false);
+    }
+  };
 
   const handleResetDraw = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cohortId) return;
-    setError("");
-    setMessage("");
-    const res = await fetch("/api/final-exam", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "reset_draw", cohortId, reason: resetReason || "排考微调重抽" }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "重置抽签失败");
-      return;
-    }
-    setMessage("已重置本期次抽签锁定状态，可重新分组抽签");
-    setShowResetDraw(false);
+    if (!resetContext || !resetReason.trim()) return;
+    const data = await submitDrawAction(resetContext, { action: "reset_draw", reason: resetReason.trim() },
+      "重置抽签失败", true);
+    if (!data) return;
+    setMessage(`已重置「${resetContext.cohortName}」的抽签，可重新安排出场顺序`);
+    setResetContext(null);
     setResetReason("");
-    refresh();
   };
 
-  const handleDeleteMyExam = async (examId: string) => {
+  const handleDeleteMyExam = async () => {
+    if (!withdraw || withdrawing) return;
+    setWithdrawing(true);
     setError("");
     setMessage("");
-    const res = await fetch(`/api/final-exam?id=${encodeURIComponent(examId)}`, {
-      method: "DELETE",
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "删除评分失败");
-      return;
+    try {
+      const res = await fetch(`/api/final-exam?id=${encodeURIComponent(withdraw.id)}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "撤回评分失败");
+        return;
+      }
+      setMessage("已撤回本人终试评分");
+      setWithdraw(null);
+      refresh();
+    } catch {
+      setError("撤回评分失败，请刷新后重试");
+    } finally {
+      setWithdrawing(false);
     }
-    setMessage("已撤回本人未定稿终试评分");
-    refresh();
   };
 
   const handleDrawAndLock = async () => {
-    if (!cohortId) return;
-    setError("");
-    setMessage("");
-    const res = await fetch("/api/final-exam", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cohortId,
-        drawGroup: groupFilter !== "全部组别" ? groupFilter : undefined,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "抽签失败");
-      return;
-    }
-    setMessage(`已完成${groupFilter !== "全部组别" ? `「${groupFilter}」` : "本期"} ${data.count} 人分组抽签并锁定顺位（${data.lockedAt}）`);
-    refresh();
+    if (!selectedDrawContext || !canManageDraw || selectedDraw?.drawLocked) return;
+    const drawGroup = groupFilter !== "全部组别" ? groupFilter : undefined;
+    const data = await submitDrawAction(selectedDrawContext, { drawGroup }, "抽签失败");
+    if (!data) return;
+    setMessage(`已为${drawGroup ? `「${drawGroup}」` : "本期"} ${data.count} 人抽签，整个「${selectedDrawContext.cohortName}」已锁定（${String(data.lockedAt ?? "").replace("T", " ").slice(0, 16)}）`);
   };
 
   const handleAdjustOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adjustTarget) return;
-    setError("");
-    const res = await fetch("/api/final-exam", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "adjust_order",
-        teacherId: adjustTarget.id,
-        drawOrder: adjustOrder,
-        drawGroup: adjustGroup,
-        reason: adjustReason,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "微调失败");
-      return;
-    }
+    if (!adjustTarget || !adjustContext || !adjustReason.trim() || !adjustTarget.trainingRound) return;
+    const data = await submitDrawAction(adjustContext, {
+      action: "adjust_order", teacherId: adjustTarget.id, trainingRound: adjustTarget.trainingRound,
+      drawOrder: adjustOrder, drawGroup: adjustGroup, reason: adjustReason.trim(),
+    }, "微调失败", true);
+    if (!data) return;
     setMessage(`已微调「${adjustTarget.name}」的组别与签号`);
     setAdjustTarget(null);
+    setAdjustContext(null);
     setAdjustReason("");
-    refresh();
   };
 
-  const handleTransferDecision = async (teacherId: string, action: "accept_transfer" | "reject_transfer") => {
+  const handleTransferDecision = async (teacher: ExamTeacher, action: "accept_transfer" | "reject_transfer") => {
     setError("");
     setMessage("");
     const res = await fetch("/api/final-exam", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, teacherId }),
+      body: JSON.stringify({ action, teacherId: teacher.id, cohortId: teacher.cohortId, trainingRound: teacher.trainingRound, transferVersion: teacher.updatedAt }),
     });
     const data = await res.json();
     if (!res.ok) {
       setError(data.error || "处理失败");
       return;
     }
-    setMessage(action === "accept_transfer" ? "已接收跨项目转岗并纳入待入职池" : "已退回跨项目转岗申请");
+    setMessage(action === "accept_transfer" ? "已确认接收转岗，等待总监审批" : "已退回跨项目转岗申请");
     refresh();
   };
 
   const handleSubmitJudge = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!judgeDraftContext || judgeDraftContext.teacherId !== selectedTeacher?.id ||
+        judgeDraftContext.cohortId !== selectedTeacher?.cohortId ||
+        judgeDraftContext.trainingRound !== selectedTeacher?.trainingRound || !complete || isSelectedFinalized) return;
     setError("");
     setMessage("");
     const res = await fetch("/api/final-exam", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId,
+        ...judgeDraftContext,
         drawOrder: selectedTeacher?.drawOrder ?? 1,
         ...form,
       }),
@@ -377,13 +467,14 @@ export default function FinalExamPage() {
 
   const handleFinalize = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!canFinalize || !selectedId || (decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore)) return;
     setError("");
     setMessage("");
     const res = await fetch("/api/final-exam", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId, ...decisionForm }),
+      body: JSON.stringify({ teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId,
+        observedAt:selectedTeacher.updatedAt, decisionVersion:owner?.decisionVersion, ...decisionForm }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -403,39 +494,73 @@ export default function FinalExamPage() {
     refresh();
   };
 
-  const handleExportExamSummary = () => {
-    const exportRows = teachers.map((t, idx) => ({
-      抽签顺位: t.drawOrder ?? idx + 1,
-      姓名: t.name,
-      归属项目: t.project,
-      定岗: t.classRole,
-      职前积分: t.examEntry.points,
-      综合评定结论: t.finalDecisionStatus,
-      评定人: t.finalDecisionBy || "-",
-      评委人数: t.finalExams.length,
-      评委打分明细: t.finalExams
-        .map(
-          (ex) =>
-            `[${ex.judgeName}] ${ex.teachingContent}/${ex.teachingForm}/${ex.teachingState} (${ex.grade} · ${ex.result})`
-        )
-        .join("；"),
-      优点汇总: t.finalExams.map((ex) => ex.strengths).filter(Boolean).join("；"),
-      待改进汇总: t.finalExams.map((ex) => ex.improvements).filter(Boolean).join("；"),
-    }));
-    const ws = XLSX.utils.json_to_sheet(exportRows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "终试评委汇总表");
-    XLSX.writeFile(wb, `${currentCohort?.name || "终试"}_评委打分汇总表.xlsx`);
-    fetch("/api/audit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "export_final_exam",
-        targetId: currentCohort?.id || "",
-        targetName: currentCohort?.name || "全部期次",
-        detail: `导出终试评委汇总表（${exportRows.length} 人）`,
-      }),
-    }).catch(() => {});
+  const exportRequest = React.useRef<AbortController | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const canExport = can("export_reports");
+
+  // 等待记录时切换账号、期次、项目、组别或刷新名单，不允许迟到的回执下载旧表。
+  React.useLayoutEffect(() => {
+    setExporting(false);
+    setExportError("");
+    return () => {
+      exportRequest.current?.abort();
+      exportRequest.current = null;
+    };
+  }, [user?.id, canExport, cohortId, projectFilter, groupFilter, candidates, revision]);
+
+  const handleExportExamSummary = async () => {
+    if (!user || !currentCohort || !canExport || !queue.length || exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    setExporting(true);
+    setExportError("");
+    let confirmed = false;
+    try {
+      const response = await fetch("/api/audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          action: "export_final_exam", targetId: currentCohort.id, targetName: currentCohort.name,
+          viewerId: user.id, project: projectFilter, group: groupFilter, snapshot: examExportSnapshot(queue),
+        }),
+      });
+      const result = await response.json();
+      if (exportRequest.current !== controller) return;
+      if (controller.signal.aborted || !response.ok || result?.ok !== true ||
+          result.targetId !== currentCohort.id || result.count !== queue.length) {
+        setExportError(response.status === 409 ? "名单或评分已变化，未下载。请刷新核对后重试。" :
+          response.status === 403 ? "当前账号没有导出权限，未下载。" : "未能确认导出记录，未下载。请重试。");
+        return;
+      }
+      confirmed = true;
+      const exportRows = queue.map(t => ({
+        职前批次: currentCohort.name, 轮次: t.trainingRound, 考核组: t.drawGroup || "默认组",
+        抽签顺位: t.drawOrder ?? "未抽签", 姓名: t.name, 归属项目: t.project, 定岗: t.classRole,
+        职前积分: t.examEntry.points, 综合评定结论: t.finalDecisionStatus, 评定人: t.finalDecisionBy || "-",
+        评委记录数: t.finalExams.length,
+        评委打分明细: t.blindReviewLocked ? "盲评中" : t.finalExams.map(ex =>
+          `[${ex.judgeName}] ${ex.teachingContent}/${ex.teachingForm}/${ex.teachingState} (${ex.grade} · ${ex.result})`
+        ).join("；"),
+        优点汇总: t.blindReviewLocked ? "" : t.finalExams.map(ex => ex.strengths).filter(Boolean).join("；"),
+        待改进汇总: t.blindReviewLocked ? "" : t.finalExams.map(ex => ex.improvements).filter(Boolean).join("；"),
+      }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(exportRows), "终试评委汇总表");
+      XLSX.writeFile(wb, `${currentCohort.name}_评委打分汇总表.xlsx`);
+    } catch {
+      if (exportRequest.current === controller) {
+        setExportError(confirmed ? "导出申请已记录，但未能生成表格。请重试。" : "未能确认导出记录，未下载。请重试。");
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (exportRequest.current === controller) {
+        exportRequest.current = null;
+        setExporting(false);
+      }
+    }
   };
 
   return (
@@ -445,7 +570,7 @@ export default function FinalExamPage() {
           <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
             终试抽签与评委打分
           </h1>
-          <p className="basis-full text-sm text-secondary">选择职前批次和考核组，点击候选人填写评分。按项目筛选只改变名单显示，抽签仍覆盖所选批次和考核组。</p>
+          <p className="basis-full text-sm text-secondary">选择职前批次和考核组，点击候选人填写评分。导出只包含当前筛选名单。选定考核组后只给该组抽签，但锁定会覆盖整个批次。</p>
           <select
             value={groupFilter}
             onChange={(e) => setGroupFilter(e.target.value)}
@@ -461,26 +586,36 @@ export default function FinalExamPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {can("export_reports") && (
+          {canExport && (
             <button
               type="button"
               onClick={handleExportExamSummary}
-              disabled={teachers.length === 0}
+              disabled={exporting || !queue.length || !currentCohort}
               className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5" /> 导出本期汇总表 (.xlsx)
+              <Download className="w-3.5 h-3.5" /> {exporting ? "正在确认导出…" : `导出当前名单（${queue.length} 人）.xlsx`}
             </button>
           )}
-          {currentCohort?.drawLocked ? (
+          {exportError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{exportError}</p>}
+          {drawSnapshotError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{drawSnapshotError}</p>}
+          {editableDraw && !canManageDraw && <p className="text-xs text-secondary">你可以微调自己负责的学员；整期抽签和重置由负责本期的同事操作。</p>}
+          {drawStatus?.status === "已结营" && <p className="text-xs text-secondary">本期已结营，只可以查看抽签结果。</p>}
+          {drawStatus?.drawLocked ? (
             <div className="flex flex-wrap items-center gap-2">
               <div className="surface-subtle inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold text-secondary">
                 <Lock className="w-3.5 h-3.5" />
-                抽签已锁定（{currentCohort.drawLockedAt || "已完成"}）
+                抽签已锁定（{drawStatus.drawLockedAt?.replace("T", " ").slice(0, 16) || "已完成"}）
               </div>
-              {canResetDraw && (
+              {canResetDraw && canManageDraw && selectedDrawContext && (
                 <button
                   type="button"
-                  onClick={() => setShowResetDraw(true)}
+                  disabled={drawBusy}
+                  onClick={() => {
+                    setResetContext(selectedDrawContext);
+                    setResetReason("");
+                    setDrawModalError("");
+                    setDrawDraftStale(false);
+                  }}
                   className="surface-warm-soft px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> 重置抽签
@@ -488,9 +623,9 @@ export default function FinalExamPage() {
               )}
             </div>
           ) : (
-            canDraw && (
+            canManageDraw && selectedDrawContext && (
               <button
-                disabled={!currentCohort}
+                disabled={drawBusy}
                 onClick={handleDrawAndLock}
                 className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
@@ -520,6 +655,28 @@ export default function FinalExamPage() {
         </div>
       )}
 
+      {gateState?.error && <div role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
+        {gateState.error} <button type="button" className="underline" onClick={refresh}>重新读取</button>
+      </div>}
+      {canManageDecision && gate?.storageReady === false &&
+        <p className="surface-warm-soft p-3 rounded-xl text-xs">升级完成前暂不能指定初判培训师，原初判方式不变。</p>}
+      {gate?.canManage && gateGroups.length > 0 && (
+        <details className="card-surface p-4 text-sm space-y-3 min-w-0">
+          <summary className="font-semibold cursor-pointer">
+            初判培训师安排
+            {gateGroups.some(g => g.enabled && g.rows.some(r => !r.ownerId)) &&
+              <span className="ml-2 text-xs surface-warm-soft px-2 py-1 rounded-xl">有人待安排</span>}
+          </summary>
+          <p className="text-xs text-secondary">
+            仅内部可见，新师不可见。这里安排谁来综合评定，不改变主带培训师。通过后仍需总监、人力和校长审批。
+          </p>
+          {gateGroups.map(g => <DecisionGroup key={JSON.stringify([user?.id,g.cohortId,g.project,g.round,revision])}
+            group={g} cohort={currentCohort?.name ?? "本期"} onSaved={note => {
+              setError(""); setMessage(note); refresh();
+            }} />)}
+        </details>
+      )}
+
       {/* Plain-language workflow strip */}
       <div className="surface-subtle rounded-xl border px-4 py-2.5 text-xs font-medium text-secondary leading-relaxed">
         终试流程：1. 锁定抽签出场顺序 → 2. 评委独立从内容/形式/状态三维度打分并留下鼓励与建议 → 3. 汇总评语并在「录用审批」评定。
@@ -546,7 +703,7 @@ export default function FinalExamPage() {
                       </span>
                       {can("view_sensitive_gpi") && t.assessment && (
                         <span className="surface-brand-soft px-2 py-0.5 rounded-full border text-[10px] font-bold">
-                          GPI抗压 {t.assessment.gpiStressScore}分 · 风险{t.assessment.gpiRiskLevel}
+                          GPI抗压 {t.assessment.gpiStressScore == null ? "待补录" : t.assessment.gpiStressScore + "分"} · 风险{t.assessment.gpiRiskLevel || "待补录"}
                         </span>
                       )}
                     </div>
@@ -559,14 +716,15 @@ export default function FinalExamPage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleTransferDecision(t.id, "accept_transfer")}
-                        className="btn-primary-glow px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
+                        disabled={!t.examEntry.hasCurrentScore}
+                        onClick={() => handleTransferDecision(t, "accept_transfer")}
+                        className="btn-primary-glow px-2.5 py-1 rounded-lg font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         接受转入
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleTransferDecision(t.id, "reject_transfer")}
+                        onClick={() => handleTransferDecision(t, "reject_transfer")}
                         className="surface-danger-soft px-2.5 py-1 rounded-lg border font-semibold cursor-pointer"
                       >
                         退回原项目
@@ -575,12 +733,15 @@ export default function FinalExamPage() {
                   )}
                 </div>
 
+                {!t.examEntry.hasCurrentScore && (
+                  <p className="text-xs text-secondary">本期本轮缺少完整评分，暂不能接收。可退回原项目补评。</p>
+                )}
                 {t.finalExams.length > 0 && (
                   <div className="surface-subtle p-2.5 rounded-lg border space-y-1 text-[11px]">
                     <div className="font-semibold text-secondary">终试评委三维评分汇总：</div>
                     {t.finalExams.map((ex) => (
                       <div key={ex.id} className="text-secondary">
-                        <strong className="text-(--page-text)">{ex.judgeName}</strong>：内容 {ex.teachingContent} / 形式{" "}
+                        <strong className="text-(--page-text)">{ex.judgeName}{ex.isMine ? "（本人）" : ex.judgeUnverified ? "（账号待核对）" : ""}</strong>：内容 {ex.teachingContent} / 形式{" "}
                         {ex.teachingForm} / 状态 {ex.teachingState} · <strong>{ex.grade}</strong>
                         {ex.strengths ? `（亮点：${ex.strengths}）` : ""}
                         {ex.improvements ? `（建议：${ex.improvements}）` : ""}
@@ -616,7 +777,7 @@ export default function FinalExamPage() {
         <div className="lg:hidden -mx-1 px-1 flex gap-2 overflow-x-auto pb-2 snap-x">
           {queue.map((t) => {
             const active = t.id === selectedId;
-            const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.judgeName === user.name));
+            const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.isMine));
             return (
               <button
                 key={`mob-${t.id}`}
@@ -688,13 +849,18 @@ export default function FinalExamPage() {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {canDraw && (
+                        {selectedDrawContext && t.trainingRound && t.stage === "职前培训中" &&
+                         t.examEntry.eligible && !t.pendingTransferProject && (
                           <button
                             type="button"
                             title="微调签号/组别"
+                            disabled={drawBusy}
                             onClick={(e) => {
                               e.stopPropagation();
                               setAdjustTarget(t);
+                              setAdjustContext(selectedDrawContext);
+                              setDrawModalError("");
+                              setDrawDraftStale(false);
                               setAdjustOrder(orderById.get(t.id) ?? 1);
                               setAdjustGroup(t.drawGroup || DRAW_GROUPS[0]);
                               setAdjustReason("");
@@ -750,6 +916,8 @@ export default function FinalExamPage() {
                         <button
                           key={lv}
                           type="button"
+                          aria-pressed={active}
+                          disabled={isSelectedFinalized}
                           onClick={() => setForm({ ...form, [dim.key]: lv })}
                           className={`h-10 px-4 rounded-xl text-sm font-bold border cursor-pointer transition-colors ${
                             active
@@ -772,10 +940,10 @@ export default function FinalExamPage() {
 
             <div
               className={`p-3 rounded-xl border flex items-center gap-2 text-xs font-bold ${
-                ruleCheck.passed ? "surface-growth-soft" : "surface-danger-soft"
+                !complete ? "surface-subtle text-secondary" : ruleCheck.passed ? "surface-growth-soft" : "surface-danger-soft"
               }`}
             >
-              {ruleCheck.passed ? (
+              {!complete ? null : ruleCheck.passed ? (
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
               ) : (
                 <XCircle className="w-4 h-4 shrink-0" />
@@ -844,7 +1012,7 @@ export default function FinalExamPage() {
                   <Eye className="w-3.5 h-3.5 text-brand" /> 新师可见 · 鼓励与成长建议
                 </span>
                 <span className="text-[11px] font-medium leading-relaxed">
-                  这段文字会在终试结束后展示在新师的「我的成长」档案中，欢迎写下具体肯定与温和建议。
+                  本期本轮的终试由培训师正式确认通过且没有跨项目转岗后，这两项文字会显示在新师的「我的成长」。请写具体的肯定和练习建议，不要填写分数、录用意见或内部备注。
                 </span>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
@@ -874,16 +1042,16 @@ export default function FinalExamPage() {
             <div className="sticky bottom-3 z-20 md:static bg-(--surface-card)/95 md:bg-transparent backdrop-blur-xs p-2.5 md:p-0 rounded-xl border border-(--border-subtle) md:border-none flex flex-wrap items-center justify-between gap-2 shadow-lg md:shadow-none">
               <span className="text-[11px] text-secondary">
                 {isSelectedFinalized
-                  ? "当前候选人已完成终审，评委打分已自动锁定"
+                  ? "当前阶段不可修改评分"
                   : myExistingExam
                     ? "您已提交过评分，评定前可随时修改后重新提交"
-                    : "每位评委独立打分，互不锚定"}
+                    : "每个账号独立评分，同名评委的评分不会互相覆盖"}
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {myExistingExam && !isSelectedFinalized && (
+                {myExistingExam && !isSelectedFinalized && selectedTeacher.finalDecisionStatus === "待定" && (
                   <button
                     type="button"
-                    onClick={() => handleDeleteMyExam(myExistingExam.id)}
+                    onClick={() => { setError(""); setWithdraw({ id: myExistingExam.id, name: selectedTeacher.name }); }}
                     className="px-3 py-2 rounded-xl surface-danger-soft text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" /> 撤回本人评分
@@ -891,7 +1059,7 @@ export default function FinalExamPage() {
                 )}
                 <button
                   type="submit"
-                  disabled={isSelectedFinalized}
+                  disabled={isSelectedFinalized || !complete}
                   className="btn-primary-glow w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {myExistingExam ? "更新本人评分" : "提交本人评分"}
@@ -906,9 +1074,25 @@ export default function FinalExamPage() {
             <div className="card-surface p-6 space-y-4">
               <h3 className="font-bold text-(--page-text) text-sm flex items-center gap-2">
                 <Gavel className="w-4 h-4 text-brand" />
-                已收评委评分汇总（{selectedTeacher.finalExams.length} 位）与综合评定
+                本期本轮评分（{selectedTeacher.finalExams.length} 份）与综合评定
               </h3>
 
+              <p className="text-xs text-secondary">仅内部可见，新师不可见</p>
+              {pendingDecision && gateGroup?.enabled && (
+                <p className="surface-subtle p-3 rounded-xl text-xs break-words">
+                  初判培训师：{owner?.ownerName || "待师训主管安排"}{canFinalize ? "（我负责）" : ""}
+                </p>
+              )}
+              {pendingDecision && owner && owner.observedAt !== selectedTeacher.updatedAt && (
+                <p role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
+                  名单有变动，请<button type="button" className="underline" onClick={refresh}>重新核对</button>后初判。
+                </p>
+              )}
+              {canFinalize && !selectedTeacher.examEntry.hasCurrentScore && (
+                <p className="surface-warm-soft p-3 rounded-xl border text-xs">
+                  本期本轮还没有完整的评委评分。补齐评分后才能通过或转岗；仍可选择二培或不通过。
+                </p>
+              )}
               {selectedTeacher.blindReviewLocked ? (
                 <div className="surface-subtle p-4 rounded-xl border text-secondary text-xs flex items-center gap-2">
                   <EyeOff className="w-4 h-4 shrink-0" />
@@ -925,7 +1109,7 @@ export default function FinalExamPage() {
                         className="surface-subtle p-3 rounded-xl border text-xs flex flex-wrap justify-between gap-2"
                       >
                         <div>
-                          <strong>{ex.judgeName}</strong>：{ex.teachingContent} / {ex.teachingForm} / {ex.teachingState} · 等级 <strong>{ex.grade}</strong> · 建议 <strong>{ex.result}</strong>
+                          <strong>{ex.judgeName}{ex.isMine ? "（本人）" : ex.judgeUnverified ? "（账号待核对）" : ""}</strong>：{ex.teachingContent} / {ex.teachingForm} / {ex.teachingState} · 等级 <strong>{ex.grade}</strong> · 建议 <strong>{ex.result}</strong>
                           {ex.overrideReason && (
                             <span className="surface-danger-soft rounded-full border px-1.5 py-0.5 text-[10px] font-bold ml-2">（特批：{ex.overrideReason}）</span>
                           )}
@@ -954,7 +1138,7 @@ export default function FinalExamPage() {
                         }
                         className="input-refined w-full px-2.5 py-2 font-semibold"
                       >
-                        <option value="通过">通过（推送总监把关审批）</option>
+                        <option value="通过" disabled={!selectedTeacher.examEntry.hasCurrentScore}>通过（提交总监审批）</option>
                         <option
                           value="二培"
                           disabled={(selectedTeacher.trainingRound ?? 1) > maxRetrainRounds}
@@ -1002,7 +1186,8 @@ export default function FinalExamPage() {
                     )}
                     <button
                       type="submit"
-                      className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer"
+                      disabled={decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore}
+                      className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       确认结论
                     </button>
@@ -1029,12 +1214,13 @@ export default function FinalExamPage() {
       </div>
 
       {/* Adjust Order Modal */}
-      <ModalPortal open={Boolean(adjustTarget)} onClose={() => setAdjustTarget(null)}>
+      <ModalPortal open={Boolean(adjustTarget)} onClose={() => { if (!drawBusy) { setAdjustTarget(null); setAdjustContext(null); } }}>
         {adjustTarget && (
           <form onSubmit={handleAdjustOrder} className="space-y-4">
             <h2 className="text-lg font-extrabold text-(--page-text)">
               微调签号与分组：{adjustTarget.name}
             </h2>
+            <p className="text-xs text-secondary">当前操作批次：{adjustContext?.cohortName}</p>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>
                 <label className="block text-xs font-semibold text-secondary mb-1">考核组别</label>
@@ -1072,29 +1258,50 @@ export default function FinalExamPage() {
                 className="input-refined w-full px-3 py-2 text-sm"
               />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            {drawModalError && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs">{drawModalError}</p>}
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setAdjustTarget(null)}
+                disabled={drawBusy}
+                onClick={() => { setAdjustTarget(null); setAdjustContext(null); }}
                 className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                disabled={drawBusy || drawDraftStale}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                确认调整
+                {drawBusy ? "正在调整…" : "确认调整"}
               </button>
             </div>
           </form>
         )}
       </ModalPortal>
 
+      <ModalPortal open={!!withdraw} onClose={() => { if (!withdrawing) setWithdraw(null); }}>
+        <div className="space-y-4">
+          <h2 className="text-lg font-bold text-(--page-text)">撤回本人评分？</h2>
+          <p className="text-sm text-secondary">
+            将删除你给「{withdraw?.name}」的本次评分。若本期本轮没有其他完整评分，须补评后才能继续录用。
+          </p>
+          {error && <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs">{error}</div>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={withdrawing} onClick={() => setWithdraw(null)}
+              className="btn-secondary px-4 py-2 rounded-xl text-sm">取消</button>
+            <button type="button" disabled={withdrawing} onClick={handleDeleteMyExam}
+              className="surface-danger-soft px-4 py-2 rounded-xl border text-sm font-bold disabled:opacity-50">
+              {withdrawing ? "撤回中…" : "确认撤回"}
+            </button>
+          </div>
+        </div>
+      </ModalPortal>
+
       {/* Reset Draw Modal */}
-      <ModalPortal open={showResetDraw} onClose={() => setShowResetDraw(false)}>
+      <ModalPortal open={Boolean(resetContext)} onClose={() => { if (!drawBusy) setResetContext(null); }}>
         <form onSubmit={handleResetDraw} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">重置本期次终试抽签锁定</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">重置「{resetContext?.cohortName}」的抽签</h2>
           <p className="text-xs text-secondary">
             仅在尚未开始任何评委打分前可重置本期抽签结果，操作将记入系统配置审计日志。
           </p>
@@ -1108,19 +1315,22 @@ export default function FinalExamPage() {
               className="input-refined w-full px-3 py-2 text-sm"
             />
           </div>
+          {drawModalError && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs">{drawModalError}</p>}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowResetDraw(false)}
+              disabled={drawBusy}
+              onClick={() => setResetContext(null)}
               className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
-              className="surface-warm-soft px-5 py-2 rounded-xl border text-sm font-semibold cursor-pointer"
+              disabled={drawBusy || drawDraftStale}
+              className="surface-warm-soft px-5 py-2 rounded-xl border text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
-              确认重置
+              {drawBusy ? "正在重置…" : "确认重置"}
             </button>
           </div>
         </form>

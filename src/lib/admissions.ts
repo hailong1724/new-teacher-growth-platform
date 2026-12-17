@@ -1,5 +1,9 @@
+import { verifyDecisionOwner } from "./final-decision-owner-service";
+import { permitsProject } from "./role-projects";
+import { retireTrainer } from "./preservice-trainer-service";
 import type { Prisma } from "@prisma/client";
-import { entryInclude, entryError, examEntry } from "@/lib/exam-entry";
+import { entryError, examEntry } from "@/lib/exam-entry";
+import { hasCurrentScore, missingScore, scoreEvidenceInclude } from "@/lib/final-exam-score";
 import { profileChanges, careerEntry } from "./career";
 import { businessDate } from "./retention";
 import { prisma } from "@/lib/prisma";
@@ -7,6 +11,7 @@ import { ROLES } from "@/lib/domain";
 import {
   SessionUser,
   canTrainTeacherProject,
+  canAccessTeacher,
   userHasPermission,
   userHasRole,
 } from "@/lib/auth";
@@ -15,6 +20,37 @@ import { notifyBusinessEvent } from "@/lib/notifications";
 
 export type AdmissionGate = "trainer" | "director" | "hr" | "principal";
 export type AdmissionDecision = "通过" | "二培" | "不通过" | "退回补资料" | "核验备注";
+
+const hrDisputePrefix = "补件仍有疑问：";
+
+// Both list and decision reads order events by createdAt, then id. A follow-up
+// note updates the review version but does not resolve an outstanding request.
+export function currentHrReview(t: {
+  trainingRound: number; cohortId: string | null; hrVerifyNote: string; updatedAt: Date;
+  enrollments: { id: string; round: number; cohortId: string }[];
+  admissionApprovals: {
+    id: string; gate: string; round: number; enrollmentId: string | null; decision: string; comment: string;
+  }[];
+}) {
+  const enrollment = t.enrollments.find(e => e.round === t.trainingRound && e.cohortId === t.cohortId);
+  const events = t.admissionApprovals.filter(a => a.gate === "hr");
+  const current = events.filter(a => a.round === t.trainingRound &&
+    (!a.enrollmentId || a.enrollmentId === enrollment?.id));
+  const latest = current.at(-1);
+  const action = current.findLast(a => a.decision === "退回补资料" || a.decision === "通过");
+  // Pre-history legacy files may only have the system marker. Never carry a
+  // previous round's review into a later one.
+  const legacy = !events.length && t.hrVerifyNote.startsWith("待补资料：");
+  return {
+    hrReviewId: latest?.id ?? (legacy ? t.updatedAt.toISOString() : null),
+    // The submitted HR approval, not the editable summary, is authoritative.
+    hrDispute: action?.decision === "通过" && action.comment.startsWith(hrDisputePrefix)
+      ? action.comment.slice(hrDisputePrefix.length).trim() || "请核对本轮人力核验说明"
+      : null,
+    pendingSupplement: action?.decision === "退回补资料" ? action.comment.trim() || "请核对补件记录"
+      : legacy ? t.hrVerifyNote : null,
+  };
+}
 
 export interface GateActionInput {
   teacherId: string;
@@ -26,6 +62,11 @@ export interface GateActionInput {
   finalClassRole?: string;
   suggestedTransferProject?: string;
   hrVerifyNote?: string;
+  observedAt?: string;
+  decisionVersion?: string;
+  hrReviewId?: string | null;
+  supplementResolution?: string;
+  batch?: boolean;
 }
 
 export async function applyAdmissionGateDecision(
@@ -34,11 +75,31 @@ export async function applyAdmissionGateDecision(
 ): Promise<{ ok: true; teacher: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   const teacher = await prisma.teacherProfile.findUnique({
     where: { id: input.teacherId },
-    include: entryInclude,
+    include: {
+      ...scoreEvidenceInclude,
+      enrollments: { select: { ...scoreEvidenceInclude.enrollments.select, id: true } },
+      admissionApprovals: {
+        where: { gate: "hr" },
+        select: { id: true, gate: true, round: true, enrollmentId: true, decision: true, comment: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
+    },
   });
   if (!teacher) {
     return { ok: false, status: 404, error: "候选人档案不存在" };
   }
+
+  if (!canAccessTeacher(user, teacher) || (user.teacherProfileId === teacher.id && userHasRole(user, "new_teacher"))) {
+    return { ok: false, status: 403, error: "无权审批此候选人" };
+  }
+
+  if (input.gate !== "hr" && !["通过", "不通过", "二培"].includes(input.decision)) {
+    return { ok: false, status: 400, error: "此审批环节不支持人力核验操作" };
+  }
+  const stale = {ok:false, status:409, error:"学员状态已变化，请刷新后重试"} as const;
+  if ((input.observedAt !== undefined && input.observedAt !== teacher.updatedAt.toISOString()) ||
+      (input.trainingRound !== undefined && teacher.trainingRound !== input.trainingRound) ||
+      (input.cohortId !== undefined && teacher.cohortId !== input.cohortId)) return stale;
 
   const config = await prisma.systemConfig.findUnique({ where: { id: "default" } });
   const maxRetrainRounds = config?.maxRetrainRounds ?? 1;
@@ -56,28 +117,45 @@ export async function applyAdmissionGateDecision(
         orderBy: { createdAt: "desc" },
       });
 
-  // 同时提交本轮结论、报名状态和档案，过期操作不产生孤立审批记录。
-  const commitDecision = async (decision: "通过" | "二培" | "不通过",
-    data: Prisma.TeacherProfileUncheckedUpdateInput, suggestedTransferProject = "") => {
+  // 四个环节共用推进条件。补资料、备注、二培和否决不受缺评限制。
+  const commitDecision = async (decision: AdmissionDecision,
+    data: Prisma.TeacherProfileUncheckedUpdateInput, comment = cleanComment, suggestedTransferProject = "") => {
+    if (decision === "通过" && !hasCurrentScore(teacher)) {
+      return { ok: false, status: 400, error: missingScore } as const;
+    }
     return prisma.$transaction(async tx => {
+      if (input.gate === "trainer") {
+        const error = await verifyDecisionOwner(tx,user,teacher,input);
+        if (error) return error;
+      }
+      // 评分的增删改也锁定同一份档案；并发撤回评分后，旧页面不能继续推进。
       const claim = await tx.teacherProfile.updateMany({
-        where: {id:teacher.id, stage:teacher.stage, trainingRound:currentRound, updatedAt:teacher.updatedAt},
+        where: {
+          id: teacher.id, stage: teacher.stage, admissionGate: teacher.admissionGate,
+          cohortId: teacher.cohortId, trainingRound: currentRound, updatedAt: teacher.updatedAt,
+        },
         data: {updatedAt:new Date()},
       });
-      if (!claim.count) return null;
-      await tx.admissionApproval.create({data:{
+      if (!claim.count) return stale;
+      const approval = await tx.admissionApproval.create({data:{
         teacherId:teacher.id, enrollmentId:currentEnrollment?.id ?? null, round:currentRound,
-        gate:input.gate, decision, comment:cleanComment, suggestedTransferProject,
+        gate:input.gate, decision, comment, suggestedTransferProject,
         actorId:user.id, actorName:user.name, actorRole:actorRoleLabel,
       }});
-      if (currentEnrollment) await tx.preServiceEnrollment.update({
-        where:{id:currentEnrollment.id}, data:{status:"完成"},
-      });
+      if (currentEnrollment && (input.gate === "trainer" || decision === "二培" || decision === "不通过")) {
+        await tx.preServiceEnrollment.update({ where:{id:currentEnrollment.id}, data:{status:"完成"} });
+        if (input.gate === "trainer") await retireTrainer(tx,teacher,user,"本轮职前培训结束",true);
+      }
       if (decision === "不通过") await deactivateTeacherAccount(teacher.id, tx);
-      return tx.teacherProfile.update({where:{id:teacher.id},data});
+      const updated = await tx.teacherProfile.update({
+        where: { id: teacher.id },
+        data: input.gate === "principal" && decision === "通过"
+          ? { ...data, careerEvents:{ create:careerEntry(teacher,user.id,approval.id,"录用",today) } }
+          : data,
+      });
+      return { ok: true as const, teacher: updated as Record<string, unknown> };
     });
   };
-  const stale = {ok:false, status:409, error:"学员状态已变化，请刷新后重试"} as const;
 
   // 辅助：进入二培回流池
   const handleRetrain = async (gateLabel: string) => {
@@ -107,7 +185,7 @@ export async function applyAdmissionGateDecision(
       finalDecisionNote: `${gateLabel}建议二培：${cleanComment}`,
       finalDecisionAt: today,
     });
-    if (!updated) return stale;
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_retrain",
@@ -128,13 +206,13 @@ export async function applyAdmissionGateDecision(
       ],
     });
 
-    return { ok: true as const, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   };
 
   // 辅助：一票否决淘汰
   const handleReject = async (gateLabel: string) => {
     if (!cleanComment) {
-      return { ok: false as const, status: 400, error: "一票否决「不通过」必须填写否决评价理由" };
+      return { ok: false as const, status: 400, error: "选择「不通过」必须填写原因" };
     }
 
     const updated = await commitDecision("不通过", {
@@ -146,11 +224,11 @@ export async function applyAdmissionGateDecision(
       finalDecisionNote: `${gateLabel}否决：${cleanComment}`,
       finalDecisionAt: today,
     });
-    if (!updated) return stale;
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
-      title: `一票否决未通过：${teacher.name}（${teacher.project}）`,
+      title: `审批未通过：${teacher.name}（${teacher.project}）`,
       body: `${gateLabel} ${user.name} 否决（${cleanComment}），已归档至职前淘汰并停用账号`,
       linkUrl: `/teachers/${teacher.id}`,
       severity: "warning",
@@ -163,22 +241,19 @@ export async function applyAdmissionGateDecision(
       skipWebhook: true,
     });
 
-    return { ok: true as const, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   };
 
-  // Gate 1：培训师终试拍板
+  // Gate 1：培训师终试初判
   if (input.gate === "trainer") {
-    if (!userHasPermission(user, "decide_final_exam") || !canTrainTeacherProject(user, teacher)) {
-      return { ok: false, status: 403, error: "无权对该项目的候选人执行培训师终试拍板" };
+    if (!userHasPermission(user, "decide_final_exam") || !canTrainTeacherProject(user, teacher) ||
+        !permitsProject(user,"decide_final_exam",teacher.project)) {
+      return { ok: false, status: 403, error: "无权对该项目的候选人执行培训师终试初判" };
     }
     if (teacher.stage !== "职前培训中") {
-      return { ok: false, status: 400, error: `当前阶段为「${teacher.stage}」，不可执行终试拍板` };
+      return { ok: false, status: 400, error: `当前阶段为「${teacher.stage}」，不可执行终试初判` };
     }
-    if ((input.trainingRound !== undefined && teacher.trainingRound !== input.trainingRound) ||
-        (input.cohortId !== undefined && teacher.cohortId !== input.cohortId) ||
-        teacher.pendingTransferProject || teacher.finalDecisionStatus !== "待定") {
-      return { ok: false, status: 409, error: "终试状态已变化，请刷新后重试" };
-    }
+    if (teacher.pendingTransferProject || teacher.finalDecisionStatus !== "待定") return stale;
     if (!examEntry(teacher).eligible) return { ok: false, status: 400, error: entryError };
     if (input.decision === "二培") return handleRetrain("培训师终试");
     if (input.decision === "不通过") return handleReject("培训师终试");
@@ -199,8 +274,8 @@ export async function applyAdmissionGateDecision(
         finalDecisionNote: cleanComment,
         finalDecisionAt: today,
         ...(input.finalClassRole ? { classRole: input.finalClassRole, careerEvents:profileChanges(teacher,user.id,{classRole:input.finalClassRole},"admission") } : {}),
-      }, transferTarget);
-      if (!updated) return stale;
+      }, cleanComment, transferTarget);
+      if (!updated.ok) return updated;
       await notifyBusinessEvent({
         eventType: "cross_transfer",
         title: `跨项目转岗待接收：${teacher.name}（${teacher.project} → ${transferTarget}）`,
@@ -213,7 +288,7 @@ export async function applyAdmissionGateDecision(
           { role: "teaching_center_mgr" },
         ],
       });
-      return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+      return updated;
     }
 
     const updated = await commitDecision("通过", {
@@ -226,12 +301,12 @@ export async function applyAdmissionGateDecision(
       finalDecisionAt: today,
       ...(input.finalClassRole ? { classRole: input.finalClassRole, careerEvents:profileChanges(teacher,user.id,{classRole:input.finalClassRole},"admission") } : {}),
     });
-    if (!updated) return stale;
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
       title: `待总监审批：${teacher.name}（${teacher.project}）`,
-      body: `培训师 ${user.name} 终试拍板通过（${cleanComment}），请总监裴维森二道把关`,
+      body: `培训师 ${user.name} 终试初判通过（${cleanComment}），请部门总监审批`,
       linkUrl: "/admissions",
       severity: "urgent",
       targets: [{ role: "director" }],
@@ -242,13 +317,13 @@ export async function applyAdmissionGateDecision(
       ],
     });
 
-    return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   }
 
   // Gate 2：总监审批（裴维森）
   if (input.gate === "director") {
     if (!userHasPermission(user, "approve_admission_director")) {
-      return { ok: false, status: 403, error: "无权执行 Gate 2 总监录用审批" };
+      return { ok: false, status: 403, error: "无权执行部门总监录用审批" };
     }
     if (teacher.stage !== "待总监审批") {
       return { ok: false, status: 400, error: `当前阶段为「${teacher.stage}」，不在待总监审批状态` };
@@ -257,27 +332,10 @@ export async function applyAdmissionGateDecision(
     if (input.decision === "不通过") return handleReject("总监审批");
 
     const commentText = cleanComment || "总监审批通过";
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: "director",
-        decision: "通过",
-        comment: commentText,
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
-    });
-
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "待人力核验",
-        admissionGate: "hr",
-      },
-    });
+    const updated = await commitDecision("通过", {
+      stage: "待人力核验", admissionGate: "hr",
+    }, commentText);
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
@@ -293,7 +351,7 @@ export async function applyAdmissionGateDecision(
       ],
     });
 
-    return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   }
 
   // Gate 3：人力核验（韩芷晴辅助核验备注，王欣蕊主责提交校长；不设一票否决）
@@ -305,10 +363,12 @@ export async function applyAdmissionGateDecision(
       return {
         ok: false,
         status: 400,
-        error: "人力核验阶段不设一票否决，若资料或背调存疑请标记「退回补资料」或备注提交校长裁定",
+        error: "人力核验不能直接决定录用结果，若资料或背调存疑请标记「退回补资料」或备注提交校长裁定",
       };
     }
 
+    const review = currentHrReview(teacher);
+    if (input.hrReviewId !== undefined && input.hrReviewId !== review.hrReviewId) return stale;
     const verifyNote = String(input.hrVerifyNote ?? cleanComment).trim();
     const nowTime = new Date().toISOString().slice(0, 16).replace("T", " ");
 
@@ -319,28 +379,13 @@ export async function applyAdmissionGateDecision(
       if (!verifyNote) {
         return { ok: false, status: 400, error: "请填写人力核验情况或背调/材料核对备注" };
       }
-      await prisma.admissionApproval.create({
-        data: {
-          teacherId: teacher.id,
-          enrollmentId: currentEnrollment?.id ?? null,
-          round: currentRound,
-          gate: "hr",
-          decision: "核验备注",
-          comment: verifyNote,
-          actorId: user.id,
-          actorName: user.name,
-          actorRole: actorRoleLabel,
-        },
-      });
-      const updated = await prisma.teacherProfile.update({
-        where: { id: teacher.id },
-        data: {
-          hrVerifiedBy: user.name,
-          hrVerifiedAt: nowTime,
-          hrVerifyNote: verifyNote,
-        },
-      });
-      return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+      if (review.pendingSupplement && !teacher.admissionApprovals.length) {
+        return { ok: false, status: 409, error: "旧档只有待补说明，请先用「标记补资料」核对原记录，或单独处理补件" };
+      }
+      const updated = await commitDecision("核验备注", {
+        hrVerifiedBy: user.name, hrVerifiedAt: nowTime, hrVerifyNote: verifyNote,
+      }, verifyNote);
+      return updated;
     }
 
     if (input.decision === "退回补资料") {
@@ -350,28 +395,10 @@ export async function applyAdmissionGateDecision(
       if (!verifyNote) {
         return { ok: false, status: 400, error: "请说明需要补充或核实的资料内容" };
       }
-      await prisma.admissionApproval.create({
-        data: {
-          teacherId: teacher.id,
-          enrollmentId: currentEnrollment?.id ?? null,
-          round: currentRound,
-          gate: "hr",
-          decision: "退回补资料",
-          comment: verifyNote,
-          actorId: user.id,
-          actorName: user.name,
-          actorRole: actorRoleLabel,
-        },
-      });
-      const updated = await prisma.teacherProfile.update({
-        where: { id: teacher.id },
-        data: {
-          hrVerifiedBy: user.name,
-          hrVerifiedAt: nowTime,
-          hrVerifyNote: `待补资料：${verifyNote}`,
-        },
-      });
-      return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+      const updated = await commitDecision("退回补资料", {
+        hrVerifiedBy: user.name, hrVerifiedAt: nowTime, hrVerifyNote: "待补资料：" + verifyNote,
+      }, verifyNote);
+      return updated;
     }
 
     // 提交至校长（需 submit_admission_hr，专员可调用 verify_only 或由主管点提交）
@@ -379,86 +406,70 @@ export async function applyAdmissionGateDecision(
       return { ok: false, status: 403, error: "需人力招聘主管（王欣蕊）核验后提交校长终审" };
     }
 
-    const finalNote = verifyNote || teacher.hrVerifyNote || "入职基础档案、教资与意向校区核验完整";
-    await prisma.admissionApproval.create({
-      data: {
-        teacherId: teacher.id,
-        enrollmentId: currentEnrollment?.id ?? null,
-        round: currentRound,
-        gate: "hr",
-        decision: "通过",
-        comment: finalNote,
-        actorId: user.id,
-        actorName: user.name,
-        actorRole: actorRoleLabel,
-      },
-    });
-
-    const updated = await prisma.teacherProfile.update({
-      where: { id: teacher.id },
-      data: {
-        stage: "待校长终审",
-        admissionGate: "principal",
-        hrVerifiedBy: user.name,
-        hrVerifiedAt: nowTime,
-        hrVerifyNote: finalNote,
-      },
-    });
+    if (review.pendingSupplement) {
+      if (input.batch || input.hrReviewId !== review.hrReviewId) {
+        return { ok: false, status: 409, error: "本轮仍有待补资料，请刷新后单独核验并填写处理说明" };
+      }
+      if (!["已补齐", "仍有疑问"].includes(input.supplementResolution ?? "") || !verifyNote) {
+        return { ok: false, status: 400, error: "请选择已补齐或仍有疑问，并填写本次核验说明" };
+      }
+    } else if (input.supplementResolution || (review.hrReviewId && input.hrReviewId !== review.hrReviewId)) {
+      return stale;
+    }
+    const finalNote = review.pendingSupplement
+      ? (input.supplementResolution === "仍有疑问" ? hrDisputePrefix : "补件已补齐：") + verifyNote
+      : verifyNote || (review.hrReviewId && teacher.hrVerifyNote) || "入职基础档案、教资与意向校区核验完整";
+    const updated = await commitDecision("通过", {
+      stage: "待校长终审", admissionGate: "principal",
+      hrVerifiedBy: user.name, hrVerifiedAt: nowTime, hrVerifyNote: finalNote,
+    }, finalNote);
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
       title: `待校长终审确认：${teacher.name}（${teacher.project}）`,
-      body: `人力 ${user.name} 已核验待入职资料，请校长毛成轶做最终录用确认`,
+      body: input.supplementResolution === "仍有疑问"
+        ? "补件仍有疑问，请校长查看人力核验说明后裁定"
+        : `人力 ${user.name} 已核验待入职资料，请校长做最终录用确认`,
       linkUrl: "/admissions",
       severity: "urgent",
       targets: [{ role: "principal" }],
       webhookLines: [
         `候选人：${teacher.name}（${teacher.project} · ${teacher.targetCampus || "待定校区"}）`,
-        `Gate 3 人力核验（${user.name}）：${finalNote}`,
-        "请校长毛成轶前往「录用审批工作台」最终确认",
+        input.supplementResolution === "仍有疑问" ? "补件仍有疑问，请在录用审批中查看" : "人力核验意见已提交",
+        "请校长前往「录用审批工作台」最终确认",
       ],
     });
 
-    return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   }
 
   // Gate 4：校长终审确认（毛成轶）
   if (input.gate === "principal") {
     if (!userHasPermission(user, "approve_admission_principal")) {
-      return { ok: false, status: 403, error: "无权执行 Gate 4 校长终审确认" };
+      return { ok: false, status: 403, error: "无权执行校长终审确认" };
     }
     if (teacher.stage !== "待校长终审") {
       return { ok: false, status: 400, error: `当前阶段为「${teacher.stage}」，不在待校长终审状态` };
+    }
+    const review = currentHrReview(teacher);
+    if (review.hrDispute) {
+      if (input.batch) return { ok: false, status: 409, error: "本轮人力核验仍有疑问，请单独打开候选人并裁定" };
+      if (input.hrReviewId !== review.hrReviewId) {
+        return { ok: false, status: 409, error: "请刷新并查看最新人力核验说明，再作裁定" };
+      }
+      if (!cleanComment) {
+        return { ok: false, status: 400, error: "请填写对人力核验疑问的裁定说明" };
+      }
     }
     if (input.decision === "二培") return handleRetrain("校长终审");
     if (input.decision === "不通过") return handleReject("校长终审");
 
     const commentText = cleanComment || "校长最终审批通过，准予入职";
-    const updated = await prisma.$transaction(async tx => {
-      const approval = await tx.admissionApproval.create({
-        data: {
-          teacherId: teacher.id,
-          enrollmentId: currentEnrollment?.id ?? null,
-          round: currentRound,
-          gate: "principal",
-          decision: "通过",
-          comment: commentText,
-          actorId: user.id,
-          actorName: user.name,
-          actorRole: actorRoleLabel,
-        },
-      });
-
-      return tx.teacherProfile.update({
-        where: { id: teacher.id, stage:teacher.stage, admissionGate:teacher.admissionGate, updatedAt:teacher.updatedAt },
-        data: {
-          stage: "待入职",
-          admissionGate: "approved",
-          poolExitDate: today,
-          careerEvents:{ create:careerEntry(teacher,user.id,approval.id,"录用",today) },
-        },
-      });
-    });
+    const updated = await commitDecision("通过", {
+      stage: "待入职", admissionGate: "approved", poolExitDate: today,
+    }, commentText);
+    if (!updated.ok) return updated;
 
     await notifyBusinessEvent({
       eventType: "admission_pending",
@@ -481,7 +492,7 @@ export async function applyAdmissionGateDecision(
       ],
     });
 
-    return { ok: true, teacher: updated as unknown as Record<string, unknown> };
+    return updated;
   }
 
   return { ok: false, status: 400, error: "未知的审批关口" };

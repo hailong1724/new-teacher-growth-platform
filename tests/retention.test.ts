@@ -39,6 +39,6 @@ test("同月不同日期分开计算可观察人数，留存为零仍显示数�
 
 test("零转化属于有效记录，未录月报排除", () => {
   assert.equal(meanConversion([{ teachingMetrics: [] }]), null);
-  assert.equal(meanConversion([{ teachingMetrics: [{ trialConversionRate: 0 }] },
-    { teachingMetrics: [{ trialConversionRate: 60 }] }, {}]), 30);
+  assert.equal(meanConversion([{ teachingMetrics: [{ period:"2025-01",trialConversionRate: 0 }] },
+    { teachingMetrics: [{ period:"2025-01",trialConversionRate: 60 }] }, {}]), 30);
 });

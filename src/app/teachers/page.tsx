@@ -1,6 +1,8 @@
 "use client";
 import {majorTypes,schoolTypes} from "@/lib/hire-background";
 
+import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
+import { useBoardFilter } from "@/components/dashboard/useBoardFilter";
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -26,7 +28,7 @@ import { GroupHeader, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
 import { useAuth } from "@/components/AuthContext";
-import { PageWrapper, ModalPortal, ScoreRing } from "@/components/ui/MotionPrimitives";
+import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
@@ -45,7 +47,7 @@ interface TeacherRow {
   majorCategory: string;
   graduationYear: number;
   isUngraduated: boolean;
-  hasCivilServicePlan: boolean;
+  hasCivilServicePlan: boolean | null;
   targetCampus?: string;
   stage: string;
   project: string;
@@ -62,8 +64,8 @@ interface TeacherRow {
     status?: string | null;
     pointsThreshold?: number;
   } | null;
-  assessment?: { gpiRiskLevel: string; gpiStressScore: number; gpiBaseScore: number } | null;
-  preService?: { totalPoints: number; subjectTestScore: number | null } | null;
+  assessment?: { gpiRiskLevel: string; gpiStressScore: number | null; gpiBaseScore: number | null } | null;
+  training?: import("@/lib/preservice-evidence").TrainingEvidence;
   probationReview?: { status: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
 }
@@ -94,8 +96,8 @@ const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "dan
 
 const INITIAL_FORM = {
   name: "",
-  gender: "女",
-  age: "23",
+  gender: "",
+  age: "",
   phone: "",
   email: "",
   hometown: "",
@@ -103,27 +105,27 @@ const INITIAL_FORM = {
   targetCampus: "",
   university: "",
   schoolTag: "",
-  education: "本科",
+  education: "",
   major: "",
   majorCategory: "",
   graduationYear: "",
-  certStatus: "已持证",
-  channel: "BOSS直聘",
-  expectedSalary: "8K-10K",
-  hasCivilServicePlan: false,
+  certStatus: "",
+  channel: "",
+  expectedSalary: "",
+  hasCivilServicePlan: "",
   priorBackground: "",
   commStyleSummary: "",
   stage: "待入营",
   cohortId: "",
-  project: "双语故事",
+  project: "",
   classRole: "主班",
   gpiPdfName: "",
   gpiPdfKey: "",
   interviewPdfName: "",
   interviewPdfKey: "",
   firstInterviewNotes: "",
-  gpiRecommendation: "比较推荐",
-  gpiRiskLevel: "低",
+  gpiRecommendation: "",
+  gpiRiskLevel: "",
   gpiBaseScore: "",
   gpiStressScore: "",
   gpiWillpowerScore: "",
@@ -141,9 +143,12 @@ export default function TeachersRosterPage() {
   const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [cohorts, setCohorts] = useState<CohortOption[]>([]);
   const [pointsThreshold, setPointsThreshold] = useState(50);
-  const [stage, setStage] = useState("全部");
-  const [riskFilter, setRiskFilter] = useState("全部");
-  const [search, setSearch] = useState("");
+  const visit = useVisit();
+  const [stage, setStage] = useBoardFilter<string>("stage", ["全部", ...STAGES], "全部");
+  const [riskFilter, setRiskFilter] = useBoardFilter<string>("risk", ["全部", "high", "medium", "positive"], "全部");
+  const [search, setSearch] = useState(visit?.filters.appliedQuery ?? "");
+  const createCode = useRef("");
+  const [creating, setCreating] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [uploadingKind, setUploadingKind] = useState<"gpi" | "interview" | null>(null);
   const [uploadErr, setUploadErr] = useState("");
@@ -156,22 +161,40 @@ export default function TeachersRosterPage() {
   const roleInitRef = useRef(false);
 
   const latestRequest = useRef(0);
+  const [listState, setListState] = useState<"loading" | "ready" | "denied" | "failed">("loading");
+  useListPosition(listState === "ready");
   const load = () => {
     const request = ++latestRequest.current;
+    setListState("loading");
     const params = new URLSearchParams();
     if (stage !== "全部") params.set("stage", stage);
     if (search.trim()) params.set("q", search.trim());
     fetch(`/api/teachers?${params.toString()}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (request === latestRequest.current) setTeachers(d.teachers || []);
+      .then(async (res) => {
+        if (request !== latestRequest.current) return;
+        if (res.status === 401 || res.status === 403) {
+          setListState("denied");
+          return;
+        }
+        if (!res.ok) throw new Error("directory");
+        const payload = await res.json();
+        if (!Array.isArray(payload.teachers)) throw new Error("directory");
+        if (request === latestRequest.current) {
+          if (visit) visit.filters.appliedQuery = search;
+          setTeachers(payload.teachers);
+          setListState("ready");
+        }
+      })
+      .catch(() => {
+        if (request === latestRequest.current) setListState("failed");
       });
   };
 
   useEffect(() => {
     fetch("/api/config")
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (!d) return;
         setProjects(Array.isArray(d.projects) && d.projects.length > 0 ? d.projects : [...PROJECTS]);
         if (Array.isArray(d.campuses) && d.campuses.length > 0) {
           setCampuses(d.campuses);
@@ -182,23 +205,26 @@ export default function TeachersRosterPage() {
         if (typeof d.config?.pointsThreshold === "number") {
           setPointsThreshold(d.config.pointsThreshold);
         }
-      });
+      })
+      .catch(() => { /* Keep built-in filter defaults if optional settings are unavailable. */ });
   }, []);
 
   useEffect(() => {
     if (!user || roleInitRef.current) return;
     roleInitRef.current = true;
+    if (visit?.position) return;
     const sp = new URLSearchParams(window.location.search);
     if (sp.get("action") === "new" && canCreate) {
       setShowAdd(true);
     }
     if (
+      !(sp.get("cohortId") && sp.get("stage") === "全部") &&
       hasRole("trainer", ...TRAINING_OPS_ROLES) &&
       !hasRole(...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES)
     ) {
       setStage("职前培训中");
     }
-  }, [user, canCreate, hasRole]);
+  }, [user, canCreate, hasRole, visit]);
 
   useEffect(() => {
     load();
@@ -224,16 +250,16 @@ export default function TeachersRosterPage() {
         ...prev,
         gpiPdfName: data.stored?.name || file.name,
         gpiPdfKey: data.stored?.key || "",
-        gpiRecommendation: p.recommendation || prev.gpiRecommendation,
-        gpiRiskLevel: p.riskLevel || prev.gpiRiskLevel,
-        gpiBaseScore: p.baseScore !== undefined ? String(p.baseScore) : prev.gpiBaseScore,
-        gpiStressScore: p.stressScore !== undefined ? String(p.stressScore) : prev.gpiStressScore,
+        gpiRecommendation: p.recommendation || "",
+        gpiRiskLevel: p.riskLevel || "",
+        gpiBaseScore: p.baseScore != null ? String(p.baseScore) : "",
+        gpiStressScore: p.stressScore != null ? String(p.stressScore) : "",
         gpiWillpowerScore:
-          p.willpowerScore !== undefined ? String(p.willpowerScore) : prev.gpiWillpowerScore,
+          p.willpowerScore != null ? String(p.willpowerScore) : "",
         gpiEmpathyScore:
-          p.empathyScore !== undefined ? String(p.empathyScore) : prev.gpiEmpathyScore,
+          p.empathyScore != null ? String(p.empathyScore) : "",
         gpiLearningScore:
-          p.learningScore !== undefined ? String(p.learningScore) : prev.gpiLearningScore,
+          p.learningScore != null ? String(p.learningScore) : "",
         gpiRiskDetails: p.riskDetails || {},
         gpiCompetency: p.competency || {},
         gpiValues: p.values || {},
@@ -274,29 +300,43 @@ export default function TeachersRosterPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) return;
-    const res = await fetch("/api/teachers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setUploadErr(data.error || "新建候选人失败");
-      return;
+    if (creating || uploadingKind || !form.name.trim()) return;
+    // Keep the same identifier on a retry after a lost response.
+    if (!createCode.current) {
+      const bytes = crypto.getRandomValues(new Uint8Array(12));
+      createCode.current = "C" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
     }
-    setShowAdd(false);
+    setCreating(true);
     setUploadErr("");
-    setParseTip("");
-    if (data.autoAccount?.created) {
-      setCreatedBanner(
-        `已为 ${form.name} 建档并自动开通新师账号：${data.autoAccount.username}。本地设密请联系账号管理员领取个人激活码。`
-      );
-    } else {
-      setCreatedBanner(`已新建候选人档案：${form.name}（${form.stage}）`);
+    try {
+      const res = await fetch("/api/teachers", {
+        method: "POST", signal: AbortSignal.timeout(20000),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({...form, candidateCode:createCode.current}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadErr(data.error || "新建候选人失败");
+        return;
+      }
+      setShowAdd(false);
+      setUploadErr("");
+      setParseTip("");
+      if (data.autoAccount?.created) {
+        setCreatedBanner(
+          `已为 ${form.name} 建档并自动开通新师账号：${data.autoAccount.username}。本地设密请联系账号管理员领取个人激活码。`
+        );
+      } else {
+        setCreatedBanner(`已新建候选人档案：${form.name}（${form.stage}）`);
+      }
+      createCode.current = "";
+      setForm(INITIAL_FORM);
+      load();
+    } catch {
+      setUploadErr("没有收到建档结果，输入内容已保留。请先核对档案，确认未建档后再试。");
+    } finally {
+      setCreating(false);
     }
-    setForm(INITIAL_FORM);
-    load();
   };
 
   const isScopedSupervisor =
@@ -309,6 +349,7 @@ export default function TeachersRosterPage() {
   const { project, setProject, cohortId, setCohortId, groupBy, setGroupBy, resetScope } = useScopedFilters({
     userId: user?.id,
     allowedProjects: projectFilterOptions,
+    visitFilters: visit?.filters,
     availableCohortIds: cohorts.map((c) => c.id),
     syncCohort: true,
     allowUnassignedCohort: true,
@@ -439,7 +480,7 @@ export default function TeachersRosterPage() {
         projectValue={project}
         onProjectChange={setProject}
         allProjectLabel={isScopedSupervisor ? "全部管辖项目" : "全部项目"}
-        projectCounts={projectCounts}
+        projectCounts={listState === "ready" ? projectCounts : undefined}
         cohorts={cohorts}
         cohortValue={cohortId}
         onCohortChange={setCohortId}
@@ -451,7 +492,14 @@ export default function TeachersRosterPage() {
       />
 
       <BentoCard padding="none" className="overflow-x-auto">
-        {filteredTeachers.length === 0 ? (
+        {listState === "loading" ? (
+          <p role="status" className="p-6 text-secondary">正在加载新师档案…</p>
+        ) : listState !== "ready" ? (
+          <div className="m-4 rounded-xl p-4 surface-danger-soft">
+            <p role="alert">{listState === "denied" ? "目前无法查看新师档案，请检查登录状态或访问权限。" : "没能加载新师档案。筛选条件已保留。"}</p>
+            <button type="button" onClick={load} className="btn-secondary mt-2 px-3 py-2">重新加载档案</button>
+          </div>
+        ) : filteredTeachers.length === 0 ? (
           <EmptyState
             illustration="compass"
             title="暂无符合当前筛选的新师档案"
@@ -481,8 +529,7 @@ export default function TeachersRosterPage() {
               )}
               {group.items.map((t) => {
                 const { risks } = t;
-                const pts = t.preService?.totalPoints ?? 0;
-                const threshold = t.cohort?.pointsThreshold ?? pointsThreshold;
+                const pts=t.training?.points;
                 return (
                   <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
                     <td className="py-4 px-5">
@@ -535,18 +582,10 @@ export default function TeachersRosterPage() {
 
                     <td className="py-4 px-4 whitespace-nowrap">
                       <div className="flex items-center gap-2.5">
-                        <ScoreRing
-                          value={pts}
-                          max={55}
-                          size={42}
-                          strokeWidth={4}
-                          color={pts >= threshold ? "var(--growth-color)" : "var(--warm-color)"}
-                        />
                         <div className="text-xs text-secondary">
-                          <div>功底测</div>
-                          <strong className="text-(--page-text)">
-                            {t.preService?.subjectTestScore ?? "-"} 分
-                          </strong>
+                          <div>本轮记分（可能含预填）：<strong>{pts==null?"待核验":pts+" 分"}</strong></div>
+                          <div>功底测：{t.training?.subject==null?"待核验":t.training.subject+" 分"}</div>
+                          <div>终试资格：{t.training?.entry ?? "待核验"}</div>
                         </div>
                       </div>
                     </td>
@@ -597,7 +636,7 @@ export default function TeachersRosterPage() {
       {/* HR New Candidate Modal with Full Fields + Auto GPI PDF Parser */}
       <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-3xl">
         <form onSubmit={handleCreate} className="space-y-4 max-h-[82vh] overflow-y-auto pr-1">
-          <h2 className="text-lg font-extrabold text-(--page-text)">新建新师候选人档案（初复试通过）</h2>
+          <h2 className="text-lg font-extrabold text-(--page-text)">新建候选人档案</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
             <div>
               <label className="block font-semibold text-secondary mb-1">姓名 *</label>
@@ -612,7 +651,7 @@ export default function TeachersRosterPage() {
               <label className="block font-semibold text-secondary mb-1">建档流转阶段</label>
               <select
                 value={form.stage}
-                onChange={(e) => setForm({ ...form, stage: e.target.value })}
+                onChange={(e) => setForm({ ...form, stage: e.target.value, cohortId:"" })}
                 className="input-refined w-full px-3 py-2 font-semibold"
               >
                 <option value="待入营">待入营（追踪到营率）</option>
@@ -622,10 +661,11 @@ export default function TeachersRosterPage() {
             <div>
               <label className="block font-semibold text-secondary mb-1">报考项目</label>
               <select
-                value={form.project}
+                required value={form.project}
                 onChange={(e) => setForm({ ...form, project: e.target.value })}
                 className="input-refined w-full px-3 py-2"
               >
+                <option value="">请选择报考项目</option>
                 {projects.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
@@ -639,6 +679,7 @@ export default function TeachersRosterPage() {
                   onChange={(e) => setForm({ ...form, gender: e.target.value })}
                   className="input-refined w-20 px-2 py-2"
                 >
+                  <option value="">待补录</option>
                   <option value="女">女</option>
                   <option value="男">男</option>
                 </select>
@@ -646,7 +687,7 @@ export default function TeachersRosterPage() {
                   type="number"
                   min={18}
                   max={60}
-                  value={form.age}
+                  placeholder="待补录" value={form.age}
                   onChange={(e) => setForm({ ...form, age: e.target.value })}
                   className="input-refined flex-1 px-2 py-2"
                 />
@@ -699,6 +740,7 @@ export default function TeachersRosterPage() {
                 onChange={(e) => setForm({ ...form, education: e.target.value })}
                 className="input-refined w-full px-3 py-2"
               >
+                <option value="">待补录</option>
                 <option value="本科">本科</option>
                 <option value="硕士">硕士</option>
                 <option value="博士">博士</option>
@@ -756,6 +798,7 @@ export default function TeachersRosterPage() {
                 onChange={(e) => setForm({ ...form, certStatus: e.target.value })}
                 className="input-refined w-full px-3 py-2"
               >
+                <option value="">待补录</option>
                 <option value="已持证">已持证</option>
                 <option value="笔试已通过">笔试已通过</option>
                 <option value="无教资">无教资</option>
@@ -765,7 +808,7 @@ export default function TeachersRosterPage() {
               <label className="block font-semibold text-secondary mb-1">期望薪资 / 渠道</label>
               <div className="flex gap-1.5">
                 <input
-                  value={form.expectedSalary}
+                  placeholder="待补录" value={form.expectedSalary}
                   onChange={(e) => setForm({ ...form, expectedSalary: e.target.value })}
                   className="input-refined w-20 px-2 py-2"
                 />
@@ -774,6 +817,7 @@ export default function TeachersRosterPage() {
                   onChange={(e) => setForm({ ...form, channel: e.target.value })}
                   className="input-refined flex-1 px-2 py-2"
                 >
+                  <option value="">待补录</option>
                   {["BOSS直聘", "智联", "校招", "内推", "公众号"].map((ch) => (
                     <option key={ch} value={ch}>{ch}</option>
                   ))}
@@ -784,12 +828,12 @@ export default function TeachersRosterPage() {
               <div>
                 <label className="block font-semibold text-secondary mb-1">职前批次</label>
                 <select
-                  value={form.cohortId}
+                  required value={form.cohortId}
                   onChange={(e) => setForm({ ...form, cohortId: e.target.value })}
                   className="input-refined w-full px-3 py-2"
                 >
-                  <option value="">自动匹配最新职前批次</option>
-                  {cohorts.map((c) => (
+                  <option value="">请选择进行中的职前批次</option>
+                  {cohorts.filter(c => c.status !== "已结营").map((c) => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
@@ -797,12 +841,13 @@ export default function TeachersRosterPage() {
             )}
             <div className="col-span-2 flex items-end pb-1">
               <label className="flex items-center gap-2 font-semibold text-(--page-text) cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.hasCivilServicePlan}
-                  onChange={(e) => setForm({ ...form, hasCivilServicePlan: e.target.checked })}
-                />
-                <span>有考公 / 考研 / 编制备考计划</span>
+                <span>考公 / 考研 / 编制备考计划</span>
+                <select value={form.hasCivilServicePlan} className="input-refined px-2 py-1.5"
+                  onChange={e => setForm({...form, hasCivilServicePlan:e.target.value})}>
+                  <option value="">待补录</option>
+                  <option value="是">有</option>
+                  <option value="否">无</option>
+                </select>
               </label>
             </div>
             <div className="col-span-2">
@@ -837,7 +882,7 @@ export default function TeachersRosterPage() {
               </span>
             </div>
             {uploadErr && (
-              <div className="surface-danger-soft p-2 rounded-lg border text-xs font-semibold">
+              <div role="alert" className="surface-danger-soft p-2 rounded-lg border text-xs font-semibold">
                 {uploadErr}
               </div>
             )}
@@ -888,6 +933,7 @@ export default function TeachersRosterPage() {
                   onChange={(e) => setForm({ ...form, gpiRecommendation: e.target.value })}
                   className="input-refined w-full px-2.5 py-1.5"
                 >
+                  <option value="">待补录</option>
                   <option value="强烈推荐">强烈推荐</option>
                   <option value="比较推荐">比较推荐</option>
                   <option value="谨慎推荐">谨慎推荐</option>
@@ -901,6 +947,7 @@ export default function TeachersRosterPage() {
                   onChange={(e) => setForm({ ...form, gpiRiskLevel: e.target.value })}
                   className="input-refined w-full px-2.5 py-1.5"
                 >
+                  <option value="">待补录</option>
                   <option value="低">低</option>
                   <option value="中">中</option>
                   <option value="高">高</option>
@@ -953,10 +1000,10 @@ export default function TeachersRosterPage() {
               取消
             </button>
             <button
-              type="submit"
+              type="submit" disabled={creating || !!uploadingKind}
               className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
             >
-              确认建档
+              {creating ? "正在建档…" : "确认建档"}
             </button>
           </div>
         </form>

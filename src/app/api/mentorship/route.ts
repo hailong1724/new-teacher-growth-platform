@@ -1,3 +1,8 @@
+import { permitsProject } from "@/lib/role-projects";
+import { normalizeRoles } from "@/lib/domain";
+import { formalTarget, FormalConflict } from "@/lib/formal-mentorship";
+import { mentorshipDay } from "@/lib/mentorship-day";
+import { createHash } from "node:crypto";
 import { growthAccess } from "@/lib/growth";
 import { courses, parseObservation } from "@/lib/practice";
 import { businessDate, isCalendarDate } from "@/lib/retention";
@@ -11,14 +16,15 @@ import {
   userHasRole,
 } from "@/lib/auth";
 import { ROLES } from "@/lib/domain";
-import { notifyBusinessEvent } from "@/lib/notifications";
+import { notifyBusinessEvent, sendWebhookNotification } from "@/lib/notifications";
 
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
-    const body = await req.json();
+    const rawBody = await req.text();
+    const body = JSON.parse(rawBody);
     const requestedSelfCheckin = body.logType === "新师自打卡";
     const isOnlyNewTeacher =
       userHasRole(user, "new_teacher") && !userHasPermission(user, "record_mentorship");
@@ -28,45 +34,57 @@ export async function POST(req: NextRequest) {
       if (!userHasRole(user, "new_teacher") || !user.teacherProfileId) {
         return NextResponse.json({ error: "无权代提交新师自打卡" }, { status: 403 });
       }
+      if (body.teacherId != null && body.teacherId !== user.teacherProfileId)
+        return NextResponse.json({ error: "只能为本人打卡。" }, { status: 403 });
       const questionNote = String(body.improvements || "").trim();
-      const log = await prisma.mentorshipLog.create({
-        data: {
-          teacherId: user.teacherProfileId,
-          logType: "新师自打卡",
-          courseLevel: body.courseLevel || "常规课",
-          score: null,
-          strengths: body.strengths || "已完成今日出勤与磨课打卡",
-          improvements: questionNote,
-          scenarioSimulated: false,
-          isAlert: false,
-          alertStatus: "",
-          authorName: user.name,
-          authorId: user.id,
-          authorRole: "新教师",
-          logDate: body.logDate || new Date().toISOString().slice(0, 10),
-        },
-      });
-      if (questionNote) {
-        const selfProfile = await prisma.teacherProfile.findUnique({
-          where: { id: user.teacherProfileId },
-          select: { mentorId: true, project: true },
-        });
-        const mentorUser = selfProfile?.mentorId
-          ? await prisma.user.findFirst({
-              where: { mentorProfileId: selfProfile.mentorId, isActive: true },
-              select: { id: true },
-            })
-          : null;
-        await notifyBusinessEvent({
-          eventType: "checkin_question",
-          title: "新师每日打卡有新附言",
-          body: questionNote.slice(0, 150),
-          linkUrl: "/mentor",
-          severity: "info",
-          targets: mentorUser ? [{ userId: mentorUser.id }] : [],
-          webhookLines: ["请带教导师登录工作台查看并跟进新师附言。"],
-        });
+      const logDate = mentorshipDay(body.logDate);
+      if (!logDate || logDate > businessDate()) {
+        return NextResponse.json({ error: "请核对打卡日期，不能晚于今天。" }, { status: 400 });
       }
+      const teacherId = user.teacherProfileId;
+      const key = req.headers.get("X-Checkin-Attempt");
+      if (key !== null && !/^[0-9a-f]{32}$/.test(key)) {
+        return NextResponse.json({ error: "请刷新后重新打卡。" }, { status: 400 });
+      }
+      // Reuse the log's primary key. Only a retry of this teacher's same
+      // submission is replayed; an intentional second check-in gets a new key.
+      const id = key ? "checkin_" + createHash("sha256")
+        .update(JSON.stringify([user.id, teacherId, key])).digest("hex") : undefined;
+      const entry = {
+        teacherId, logType: "新师自打卡", courseLevel: body.courseLevel || "常规课", score: null,
+        strengths: body.strengths || "已完成今日出勤与磨课打卡", improvements: questionNote,
+        scenarioSimulated: false, isAlert: false, alertStatus: "",
+        authorName: user.name, authorId: user.id, authorRole: "新教师", logDate,
+      };
+      const create = () => prisma.$transaction(async tx => {
+        const { mentor } = await formalTarget(tx, teacherId, logDate, { id: user.id, self: true });
+        if (questionNote && !mentor) throw new FormalConflict("导师还在安排中，暂不能发送附言。可先去掉附言打卡，或到成长小树洞反馈安排问题。");
+        const saved = await tx.mentorshipLog.create({ data: { ...entry, ...(id ? { id } : {}) } });
+        // 和本次带教分配在同一事务写入；提醒不携带私密附言，阅读时按当前归属校验。
+        if (questionNote && mentor) await tx.notification.create({ data: {
+          eventType: "checkin_question", title: "新师每日打卡有新附言", targetUserId: mentor,
+          body: "请在带教工作台查看当前带教新师的附言。", linkUrl: "/mentor", severity: "info",
+        } });
+        return saved;
+      });
+      let log: Awaited<ReturnType<typeof create>>;
+      try {
+        log = await create();
+      } catch (err) {
+        if (!id || !(err instanceof Error) || !("code" in err) || err.code !== "P2002") throw err;
+        const prior = await prisma.mentorshipLog.findFirst({
+          where: { id, teacherId, authorId: user.id, logType: "新师自打卡" },
+        });
+        if (!prior || prior.improvements !== questionNote || prior.courseLevel !== entry.courseLevel ||
+            prior.strengths !== entry.strengths || (body.logDate && prior.logDate !== logDate)) {
+          return NextResponse.json({ error: "这次打卡内容已变化，请先核对打卡记录。" }, { status: 409 });
+        }
+        return NextResponse.json({ log: prior });
+      }
+      if (questionNote) await sendWebhookNotification({
+        eventType: "checkin_question", title: "新师每日打卡有新附言", linkPath: "/mentor",
+        lines: ["请带教导师登录工作台查看并跟进新师附言。"],
+      });
       return NextResponse.json({ log }, { status: 201 });
     }
 
@@ -88,11 +106,13 @@ export async function POST(req: NextRequest) {
     }
 
     const observation = parseObservation(body.observation);
-    const logDate = body.logDate || businessDate();
+    const logDate = mentorshipDay(body.logDate);
+    if (!logDate || logDate > businessDate()) {
+      return NextResponse.json({ error: "请核对带教日期，不能晚于今天。" }, { status: 400 });
+    }
     if (body.observation != null) {
       if (!growthAccess(user, teacher).write) return NextResponse.json({ error: "仅当前导师可以填写能力观察" }, { status: 403 });
-      if (!observation || !courses.includes(body.courseLevel) || !["磨课记录", "带教观察", "线上督课", "线下督课"].includes(body.logType) ||
-          !isCalendarDate(logDate) || logDate > businessDate())
+      if (!observation || !courses.includes(body.courseLevel) || !["磨课记录", "带教观察", "线上督课", "线下督课"].includes(body.logType))
         return NextResponse.json({ error: "请完整填写观察场景、能力、表现、事实和有效日期" }, { status: 400 });
     }
     const assistType = String(body.assistType || "").trim();
@@ -107,6 +127,23 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json({ error: "评分须为 0-100 之间的数字" }, { status: 400 });
     }
+
+    // Stable only for this authenticated author, teacher and exact quick-save attempt.
+    const attempt = req.headers.get("X-Mentorship-Attempt");
+    let attemptId: string | undefined;
+    if (attempt !== null) {
+      const digest = createHash("sha256").update(rawBody).digest("hex");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[0-9a-f]{64}$/.test(attempt)
+          || !attempt.endsWith("." + digest)) {
+        return NextResponse.json({ error: "保存请求和草稿不一致，请核对后再试。" }, { status: 400 });
+      }
+      attemptId = "quick_" + createHash("sha256").update(JSON.stringify([user.id, teacherId, attempt])).digest("hex");
+    }
+    const replay = async () => attemptId && prisma.mentorshipLog.findFirst({
+      where: { id: attemptId, authorId: user.id, teacherId },
+    });
+    const alreadySaved = await replay();
+    if (alreadySaved) return NextResponse.json({ log: alreadySaved });
 
     const prevMentorLog = await prisma.mentorshipLog.findFirst({
       where: { teacherId, logType: { not: "新师自打卡" } },
@@ -136,8 +173,13 @@ export async function POST(req: NextRequest) {
     const isAlert =
       Boolean(body.isAlert) || Boolean(assistType) || autoReasons.length > 0;
 
-    const log = await prisma.mentorshipLog.create({
+    const createLog = () => prisma.$transaction(async tx => {
+      const current = await formalTarget(tx, teacherId, logDate, { id: user.id, self: false });
+      if (current.teacher.project !== teacher.project || current.teacher.classRole !== teacher.classRole ||
+          current.teacher.mentorId !== teacher.mentorId) throw new FormalConflict("带教分工有变化，请刷新后核对。");
+      return tx.mentorshipLog.create({
       data: {
+        ...(attemptId ? { id: attemptId } : {}),
         teacherId,
         observation: observation ? { create: { ...observation, project: teacher.project, classRole: teacher.classRole } } : undefined,
         logType: body.logType || "磨课记录",
@@ -156,7 +198,18 @@ export async function POST(req: NextRequest) {
         authorRole: "导师",
         logDate,
       },
+      });
     });
+    let log: Awaited<ReturnType<typeof createLog>>;
+    try {
+      log = await createLog();
+    } catch (err) {
+      if (attemptId && err instanceof Error && "code" in err && err.code === "P2002") {
+        const saved = await replay();
+        if (saved) return NextResponse.json({ log: saved });
+      }
+      throw err;
+    }
 
     if (isAlert) {
       const linkUrl = `/teachers/${teacherId}?tab=mentor`;
@@ -188,6 +241,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ log }, { status: 201 });
   } catch (err) {
+    if (err instanceof FormalConflict) return NextResponse.json({ error: err.message }, { status: err.status });
     console.error("POST /api/mentorship error:", err);
     return NextResponse.json({ error: "保存记录失败" }, { status: 500 });
   }
@@ -234,7 +288,7 @@ export async function PATCH(req: NextRequest) {
           alertStatus: "已解除",
           alertActionNote: note,
           alertResolvedBy: user.name,
-          alertResolvedAt: new Date().toISOString().slice(0, 10),
+          alertResolvedAt: businessDate(),
         },
       });
       return NextResponse.json({ log: updated });
@@ -247,32 +301,30 @@ export async function PATCH(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "仅本人带教导师或管理者可回复打卡提问" }, { status: 403 });
       }
+      if (existing.logType !== "新师自打卡" || !existing.improvements?.trim())
+        return NextResponse.json({ error: "请选择带有附言的新师打卡。" }, { status: 400 });
       const reply = String(body.mentorReply || "").trim();
       if (!reply) {
         return NextResponse.json({ error: "请输入回复内容" }, { status: 400 });
       }
-      const updated = await prisma.mentorshipLog.update({
-        where: { id },
-        data: {
-          mentorReply: reply,
-          mentorReplyAt: new Date().toISOString().slice(0, 10),
-        },
-      });
-      const linkedUser = await prisma.user.findFirst({
-        where: { teacherProfileId: existing.teacherId, isActive: true },
-        select: { id: true },
-      });
-      if (linkedUser) {
-        await notifyBusinessEvent({
-          eventType: "checkin_reply",
-          title: `带教导师 ${user.name} 回复了你的每日打卡`,
-          body: reply.slice(0, 120),
-          linkUrl: "/my-growth",
-          severity: "info",
-          targets: [{ userId: linkedUser.id }],
-          skipWebhook: true,
+      const updated = await prisma.$transaction(async tx => {
+        await formalTarget(tx, existing.teacherId, existing.logDate, { id: user.id, self: false });
+        const saved = await tx.mentorshipLog.update({
+          where: { id }, data: { mentorReply: reply, mentorReplyAt: businessDate() },
         });
-      }
+        const linkedUser = await tx.user.findFirst({
+          where: { teacherProfileId: existing.teacherId, isActive: true },
+          select: { id: true, role: true, rolesJson: true },
+        });
+        if (linkedUser && normalizeRoles(linkedUser.rolesJson, linkedUser.role).includes("new_teacher")) {
+          await tx.notification.create({ data: {
+            eventType: "checkin_reply", title: `带教导师 ${user.name} 回复了你的每日打卡`,
+            body: "点此查看这次打卡的回复。", linkUrl: `/my-growth?reply=${encodeURIComponent(id)}`,
+            severity: "info", targetUserId: linkedUser.id,
+          } });
+        }
+        return saved;
+      });
       return NextResponse.json({ log: updated });
     }
 
@@ -283,14 +335,19 @@ export async function PATCH(req: NextRequest) {
           { status: 403 }
         );
       }
-      const privilegedOverride = userHasPermission(user, "unlock_locked_records");
+      const privilegedOverride = permitsProject(user, "unlock_locked_records", existing.teacher.project);
+      if (user.roleProjects && !privilegedOverride &&
+          !(existing.logType === "新师自打卡" && user.roles.includes("new_teacher") && user.teacherProfileId === existing.teacherId) &&
+          !canMentorTeacher(user, existing.teacher)) {
+        return NextResponse.json({ error: "当前项目的带教分工已变化，请刷新后核对。" }, { status: 403 });
+      }
       const isAuthor = existing.authorId
         ? existing.authorId === user.id
         : existing.authorName === user.name;
       const within24h = Date.now() - existing.createdAt.getTime() <= 24 * 3600 * 1000;
       if (!privilegedOverride && !(isAuthor && within24h)) {
         return NextResponse.json(
-          { error: "仅支持本人于提交后 24 小时内修改，超时请联系总监/教管经理留痕处理" },
+          { error: "仅支持本人于提交后 24 小时内修改，超过时限请联系总监或教管经理处理" },
           { status: 403 }
         );
       }
@@ -398,7 +455,15 @@ export async function PATCH(req: NextRequest) {
           : existing.alertStatus || "待处理"
         : "";
 
+      if (logType === "新师自打卡" && existing.logType !== logType) {
+        return NextResponse.json({ error: "带教记录不能改成新师本人的打卡。" }, { status: 400 });
+      }
       const updated = await prisma.$transaction(async (tx) => {
+        if (!privilegedOverride) {
+          const self = existing.logType === "新师自打卡";
+          const current = await formalTarget(tx, existing.teacherId, logDate, { id: user.id, self });
+          if (self && improvements.trim() && !current.mentor) throw new FormalConflict("导师还在安排中，暂不能发送附言。");
+        }
         const upd = await tx.mentorshipLog.update({
           where: { id },
           data: {
@@ -454,6 +519,7 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ error: "不支持的操作类型" }, { status: 400 });
   } catch (err) {
+    if (err instanceof FormalConflict) return NextResponse.json({ error: err.message }, { status: err.status });
     console.error("PATCH /api/mentorship error:", err);
     return NextResponse.json({ error: "更新带教记录失败" }, { status: 500 });
   }
@@ -487,14 +553,19 @@ export async function DELETE(req: NextRequest) {
         { status: 403 }
       );
     }
-    const privilegedOverride = userHasPermission(user, "unlock_locked_records");
+    const privilegedOverride = permitsProject(user, "unlock_locked_records", existing.teacher.project);
+    if (user.roleProjects && !privilegedOverride &&
+        !(existing.logType === "新师自打卡" && user.roles.includes("new_teacher") && user.teacherProfileId === existing.teacherId) &&
+        !canMentorTeacher(user, existing.teacher)) {
+      return NextResponse.json({ error: "当前项目的带教分工已变化，请刷新后核对。" }, { status: 403 });
+    }
     const isAuthor = existing.authorId
       ? existing.authorId === user.id
       : existing.authorName === user.name;
     const within24h = Date.now() - existing.createdAt.getTime() <= 24 * 3600 * 1000;
     if (!privilegedOverride && !(isAuthor && within24h)) {
       return NextResponse.json(
-        { error: "仅支持本人于提交后 24 小时内删除，超时请联系总监/教管经理留痕处理" },
+        { error: "仅支持本人于提交后 24 小时内删除，超过时限请联系总监或教管经理处理" },
         { status: 403 }
       );
     }

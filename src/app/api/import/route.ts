@@ -1,21 +1,221 @@
+import { claimOpenCohort } from "@/lib/cohort-lifecycle";
 import { businessDate } from "@/lib/retention";
 import { historyDepartureKey, validDeparture } from "@/lib/departure";
-import { entryInclude, examEntry } from "@/lib/exam-entry";
-import {measures, parseReport, protectedMonth} from "@/lib/month-report";
+import { examEntry } from "@/lib/exam-entry";
+import { currentExamScope, inExamScope, scoreEntryInclude } from "@/lib/final-exam-score";
+import { measures, parseReport, protectedMonth } from "@/lib/month-report";
 import { graduationYear } from "@/lib/hire-background";
+import {
+  cleanCandidateName,
+  inferCohortMetaFromFilename,
+  normalizeExamResult,
+  normalizeProjectName,
+  splitEvaluationComment,
+} from "@/lib/import-parser";
 import { NextRequest, NextResponse } from "next/server";
+import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   calcFiscalQuarter,
   calcTenureDays,
   classifyChurnWindow,
   evaluateFinalExamRule,
+  isRubricLevel,
   isGraduationYearUngraduated,
 } from "@/lib/domain";
-import { canAccessTeacher, canImportType, getScopedProjects, getSessionUser, userHasPermission } from "@/lib/auth";
+import { type SessionUser, canAccessTeacher, canImportType, getScopedProjects, getSessionUser, userHasPermission } from "@/lib/auth";
 import { isImportKind } from "@/lib/rbac";
+import { candidateBatchMessages, candidateImportStage, planCandidateRow, summarizeCandidateBatches } from "@/lib/candidate-import-batch";
+import { candidateBackground, candidateIdentities, CandidateInputError, importedAssessment, intakeStageError } from "@/lib/candidate-intake";
+import { PREVIEW_FIELD_LIMIT } from "@/lib/candidate-preview";
 import { ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
+
+interface ImportOptions {
+  cohortName?: string;
+  cohortId?: string;
+  cohortStatus?: string;
+  cohortMode?: string;
+  cohortStartDate?: string;
+  cohortEndDate?: string;
+  defaultProject?: string;
+  allowHistoricalJudge?: boolean;
+}
+
+const DEFAULT_TREND_TRAINERS: Record<string, string> = {
+  双语故事: "李壮",
+  宝贝素养: "高乐然",
+  科学素养: "祁琪",
+  人文素养: "宋晓滢",
+};
+
+function parsePositiveInt(val: unknown): number | null {
+  if (val === undefined || val === null || String(val).trim() === "") return null;
+  const n = Number(String(val).trim());
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+function appendPriorTag(base: string, rawProjectLabel: string): string {
+  const trimmed = base.trim();
+  if (!rawProjectLabel) return trimmed;
+  const tag = `原始方向：${rawProjectLabel}`;
+  if (trimmed.includes(tag)) return trimmed;
+  return trimmed ? `${trimmed}；${tag}` : tag;
+}
+
+function candidateIdentity(row: Record<string, unknown>) {
+  const code = String(row["候选人编号"] || row["编号"] || row["candidateCode"] || "").trim();
+  const name = String(row["姓名"] || row["新师姓名"] || row["candidateName"] || row["name"] || "").trim();
+  return { code, name };
+}
+
+// 月报沿用编号优先、全局同名待核对的规则。
+async function resolveTeacherUnique(row: Record<string, unknown>) {
+  const { code, name } = candidateIdentity(row);
+  if (!code && !name) return { teacher: null, ambiguous: false };
+  const matches = await prisma.teacherProfile.findMany({
+    where: code ? { candidateCode: code } : { name }, take: 2,
+  });
+  return { teacher: matches.length === 1 ? matches[0] : null, ambiguous: matches.length > 1 };
+}
+
+type ExamImportResult = "duplicate" | "inserted" | { reason: string };
+const examReview = (reason: string) => ({ reason });
+const identityReview = "无法在当前可操作范围内唯一核对人员、项目和期次";
+const examChangedReview = "档案或终试状态刚刚变化，请刷新后核对本行";
+const phaseReview = "当前阶段、终试资格或归档选择需要核对";
+
+function examImportContext(row: Record<string, unknown>, options?: ImportOptions) {
+  const periods = new Set([row["职前批次"], row["期次"], row["批次"], options?.cohortName]
+    .map(value => String(value ?? "").trim()).filter(Boolean));
+  const rounds = new Set([row["培训轮次"], row["训练轮次"], row["轮次"], row.trainingRound]
+    .map(value => String(value ?? "").trim()).filter(Boolean));
+  const [cohortName = ""] = periods, [roundText] = rounds;
+  const round = roundText === undefined ? null : /^\d+$/.test(roundText) ? Number(roundText) : NaN;
+  if (periods.size > 1 || rounds.size > 1 ||
+      (round !== null && (!Number.isSafeInteger(round) || round < 1 || !cohortName))) return null;
+  return { cohortName, round };
+}
+
+function matchesExamImportRound(
+  target: {trainingRound: number; enrollments: {round: number}[]},
+  context: NonNullable<ReturnType<typeof examImportContext>>,
+) {
+  if (context.round !== null) return context.round === target.trainingRound;
+  return target.trainingRound === 1 && target.enrollments.filter(e => e.round === 1).length <= 1;
+}
+
+function examImportClaim(target: {
+  id: string; updatedAt: Date; cohortId: string | null; trainingRound: number;
+  stage: string; finalDecisionStatus: string; pendingTransferProject: string; project: string;
+}) {
+  const {id, updatedAt, cohortId, trainingRound, stage, finalDecisionStatus, pendingTransferProject, project}=target;
+  return {id, updatedAt, cohortId, trainingRound, stage, finalDecisionStatus, pendingTransferProject, project};
+}
+
+function examImportVersion(version: Date) {
+  return new Date(Math.max(Date.now(), version.getTime() + 1));
+}
+
+async function runExamImportRow(fn: (tx: Prisma.TransactionClient) => Promise<ExamImportResult>): Promise<ExamImportResult> {
+  try {
+    return await prisma.$transaction(fn, { isolationLevel: "Serializable" });
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && ["P1008","P2002","P2025","P2034"].includes(String(err.code))) return examReview(examChangedReview);
+    throw err;
+  }
+}
+
+// 评分按本轮写入。批次线索必须一致，不能跨批次回退到全局姓名。
+async function importJudgeRow(
+  tx: Prisma.TransactionClient,
+  user: SessionUser,
+  r: Record<string, unknown>,
+  options?: ImportOptions
+) {
+  const { code, name } = candidateIdentity(r);
+  const context = examImportContext(r, options);
+  if (!context || (!code && !name)) return examReview("缺少可核对身份，或期次与轮次填写有冲突");
+  const { cohortName } = context;
+  const matches = await tx.teacherProfile.findMany({
+    where: {
+      ...(code ? { candidateCode: code } : { name }),
+      ...(cohortName ? { cohort: { name: cohortName } } : {}),
+    },
+    take: 2,
+    include: {
+      ...scoreEntryInclude,
+      cohort: { select: { status: true, pointsThreshold: true, template: { select: { passMode: true } } } },
+    },
+  });
+  const [current] = matches;
+  const projects = getScopedProjects(user, "import_data");
+  if (matches.length !== 1 || !canAccessTeacher(user, current, "import_data") ||
+      (projects && !projects.includes(current.project)) || current.stage === OFFER_WITHDRAWN ||
+      current.pendingTransferProject || (name && current.name !== name)) return examReview(identityReview);
+  if (!matchesExamImportRound(current, context)) return examReview("请在确认目标期次后填写该档案当前的轮次");
+
+  // 勾选归档只表示操作意图。是否已结营以本次事务查到的实际期次为准。
+  const archived = current.cohort?.status === "已结营";
+  if (!archived && (options?.allowHistoricalJudge || options?.cohortStatus === "已结营" ||
+      current.stage !== "职前培训中" || current.finalDecisionStatus !== "待定" ||
+      !examEntry(current).eligible)) return examReview(phaseReview);
+
+  const field = (name: string) => {
+    const value = r[name];
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const judgeName = field("评委");
+  const c = field("教学内容"), f = field("教学形式"), s = field("教学状态");
+  const scope = currentExamScope(current);
+  const createdAt = new Date();
+  if (!scope || !inExamScope(scope, { round: current.trainingRound, createdAt }) ||
+      !judgeName || judgeName === "评委" ||
+      !isRubricLevel(c) || !isRubricLevel(f) || !isRubricLevel(s)) return examReview("无法核对本期本轮报名、评委或三项评分");
+  const dup = await tx.finalExamRecord.findFirst({
+    where: { teacherId: current.id, judgeName, round: scope.round, createdAt: scope.createdAt,
+      OR: [{ cohortId: scope.cohortId }, { cohortId: null }] },
+    select: { judgeId: true },
+  });
+  if (dup?.judgeId) return examReview("本期已有同名账号提交评分，请核对评委后再处理，未覆盖原评分");
+  if (dup) return "duplicate";
+  const rule = evaluateFinalExamRule(c, f, s);
+  const rawComment = String(r["综合评价"] || "");
+  const split = splitEvaluationComment(rawComment);
+  const explicitImp = String(r["改进建议"] || r["待改进"] || "").trim();
+  const normalizedResult =
+    normalizeExamResult(String(r["结果"] || "")) || (rule.passed ? "通过" : "不通过");
+  const roleInput = String(r["岗位"] || "").trim();
+  const examRole = ["主班", "配班", "全能"].includes(roleInput) ? roleInput : current.classRole;
+
+  const claim = await tx.teacherProfile.updateMany({
+    where: examImportClaim(current),
+    data: {updatedAt: examImportVersion(current.updatedAt)},
+  });
+  if (!claim.count) return examReview(examChangedReview);
+  await tx.finalExamRecord.create({
+    data: {
+      teacherId: current.id,
+      cohortId: scope.cohortId,
+      round: current.trainingRound,
+      createdAt,
+      drawGroup: String(r["分组"] || current.drawGroup || "终试组"),
+      drawOrder: parsePositiveInt(r["序号"]) ?? current.drawOrder ?? 1,
+      judgeName,
+      examRole,
+      teachingContent: c,
+      teachingForm: f,
+      teachingState: s,
+      rulePassed: rule.passed,
+      grade: field("等级") || (rule.passed ? "B+" : "C"),
+      result: normalizedResult,
+      strengths: explicitImp ? rawComment.trim() : split.strengths,
+      improvements: explicitImp || split.improvements,
+    },
+  });
+  return "inserted";
+}
 
 function excelDateToStr(val: unknown): string {
   if (!val) return "";
@@ -42,26 +242,205 @@ function numOrZero(val: unknown): number {
   return Number.isNaN(n) ? 0 : n;
 }
 
-function optionalNum(val: unknown): number | null {
-  if (val === undefined || val === null || String(val).trim() === "") return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
+/**
+ * 按期次名称查找或新建职前培训批次，并将新增项目合并进联办期次的项目列表。
+ */
+async function createCohortManager(createdCohorts: string[], client: Prisma.TransactionClient = prisma) {
+  const cache = new Map<string, { id: string; status: string; mode: string; projectsJson: string }>();
+
+  const findExisting = async (cohortName: string) => {
+    const key = cohortName.trim();
+    if (!key) return null;
+    if (cache.has(key)) return cache.get(key)!;
+    const found = await client.cohort.findUnique({
+      where: { name: key },
+      select: { id: true, status: true, mode: true, projectsJson: true },
+    });
+    if (found) cache.set(key, found);
+    return found;
+  };
+
+  const findOrCreate = async (params: {
+    cohortName: string;
+    project?: string;
+    status?: string;
+    mode?: string;
+    startDate?: string;
+    endDate?: string;
+  }) => {
+    const name = params.cohortName.trim();
+    if (!name) return null;
+    const project = (params.project || "").trim();
+    const existing = await findExisting(name);
+    if (existing) {
+      if (project && existing.mode === "multi") {
+        let projects: string[] = [];
+        try {
+          projects = JSON.parse(existing.projectsJson);
+        } catch {
+          projects = [];
+        }
+        if (!projects.includes(project)) {
+          const nextProjects = [...projects, project];
+          const updated = await client.cohort.update({
+            where: { id: existing.id },
+            data: { projectsJson: JSON.stringify(nextProjects) },
+            select: { id: true, status: true, mode: true, projectsJson: true },
+          });
+          cache.set(name, updated);
+          return updated;
+        }
+      }
+      return existing;
+    }
+
+    const inferred = inferCohortMetaFromFilename(name);
+    const mode =
+      params.mode === "single" || params.mode === "multi"
+        ? params.mode
+        : inferred.modeHint === "single" || inferred.projectHint
+          ? "single"
+          : "multi";
+    const status = params.status === "已结营" ? "已结营" : "进行中";
+    const projects = project ? [project] : inferred.projectHint ? [inferred.projectHint] : ["双语故事", "宝贝素养", "科学素养", "人文素养"];
+
+    const template =
+      (mode === "single"
+        ? await client.preServiceTemplate.findFirst({ where: { passMode: "none", isActive: true } })
+        : null) ||
+      (await client.preServiceTemplate.findFirst({ where: { isDefault: true, isActive: true } })) ||
+      (await client.preServiceTemplate.findFirst({ where: { isActive: true } }));
+
+    const today = businessDate();
+    const startDate = (params.startDate || "").trim() || today;
+    const endDate = (params.endDate || "").trim() || startDate;
+    const trainers = Array.from(
+      new Set(projects.map((p) => DEFAULT_TREND_TRAINERS[p]).filter(Boolean))
+    );
+
+    const created = await client.cohort.create({
+      data: {
+        name,
+        businessLine: mode === "single" ? projects[0] || "素养直通班" : "素养+素质",
+        startDate,
+        endDate,
+        pointsThreshold: template?.passMode === "none" ? 0 : (template?.pointsThreshold ?? 50),
+        status,
+        mode,
+        projectsJson: JSON.stringify(projects),
+        opsOwnerName: "付鑫",
+        leadTrainersJson: JSON.stringify(trainers),
+        templateId: template?.id || null,
+        drawLocked: status === "已结营",
+        drawLockedAt: status === "已结营" ? `${endDate} 18:00` : null,
+      },
+      select: { id: true, status: true, mode: true, projectsJson: true },
+    });
+    cache.set(name, created);
+    createdCohorts.push(name);
+    return created;
+  };
+
+  return { findOrCreate };
 }
 
-/**
- * 优先按候选人编号精确匹配；若无编号再按姓名匹配，遇重名拒绝模糊覆盖。
- */
-async function resolveTeacherUnique(row: Record<string, unknown>) {
-  const code = String(row["候选人编号"] || row["编号"] || row["candidateCode"] || "").trim();
-  if (code) {
-    const byCode = await prisma.teacherProfile.findUnique({ where: { candidateCode: code } });
-    return { teacher: byCode, ambiguous: false };
+async function importDrawRow(
+  tx: Prisma.TransactionClient,
+  user: SessionUser,
+  r: Record<string, unknown>,
+  createdCohorts: string[],
+  inserted: number,
+  options?: ImportOptions,
+): Promise<ExamImportResult> {
+  const context = examImportContext(r, options);
+  const rawName = String(r["姓名"] || r["name"] || "").trim();
+  const cleaned = cleanCandidateName(rawName);
+  const drawOrder = parsePositiveInt(r["抽中选项"]) ?? parsePositiveInt(r["序号"]);
+  if (!context?.cohortName || !cleaned.name || drawOrder === null) return examReview("请填写一致的期次、姓名与有效抽签顺位，核对轮次");
+  const normProj = normalizeProjectName(
+    String(r["报考项目"] || r["项目"] || r["岗位"] || cleaned.projectHint || options?.defaultProject || "")
+  );
+  const resolvedProject = normProj.project || "待分配";
+  const drawGroup = String(r["分组"] || "").trim() || resolvedProject;
+  const target = await tx.cohort.findUnique({
+    where: {name:context.cohortName},
+    include: {template:{select:{passMode:true}}},
+  });
+  const code = String(r["候选人编号"] || r["编号"] || r.candidateCode || "").trim();
+  const matches = await tx.teacherProfile.findMany({
+    where: code ? {candidateCode:code} : {name:cleaned.name, ...(target ? {cohortId:target.id} : {})},
+    take: 2,
+    include: { ...scoreEntryInclude, cohort:{select:{status:true,pointsThreshold:true,template:{select:{passMode:true}}}} },
+  });
+  const projects = getScopedProjects(user, "import_data");
+  if (matches.length > 1) return examReview(identityReview);
+  const [existing] = matches;
+  if (existing) {
+    if (!target || existing.cohortId !== target.id || existing.name !== cleaned.name ||
+        (resolvedProject !== "待分配" && resolvedProject !== existing.project) ||
+        !canAccessTeacher(user, existing, "import_data") || (projects && !projects.includes(existing.project)) ||
+        existing.stage === OFFER_WITHDRAWN || existing.pendingTransferProject) return examReview(identityReview);
+    if (!matchesExamImportRound(existing,context) || !currentExamScope(existing)) return examReview("请核对该档案当前报名并填写当前轮次");
+    if (target.status !== "已结营" &&
+        (existing.stage !== "职前培训中" || existing.finalDecisionStatus !== "待定" ||
+         !examEntry(existing).eligible)) return examReview(phaseReview);
+    const newGroup = existing.drawGroup === "素养综合组" && drawGroup !== "待分配" && drawGroup !== "素养综合组" ? drawGroup : null;
+    if (existing.drawOrder !== null && existing.drawOrder !== drawOrder) return examReview("与现有顺位不一致，请核对抽签记录");
+    if (existing.drawOrder !== null && !newGroup) return "duplicate";
+    if (target.status !== "已结营" && target.drawLocked) return examReview("该期次抽签已锁定，请核对原抽签记录");
+    const claim = await tx.teacherProfile.updateMany({
+      where: {...examImportClaim(existing), drawOrder:existing.drawOrder, drawGroup:existing.drawGroup},
+      data: { drawOrder, ...(newGroup ? {drawGroup:newGroup} : {}),updatedAt:examImportVersion(existing.updatedAt) },
+    });
+    return claim.count ? "inserted" : examReview(examChangedReview);
   }
-  const name = String(row["姓名"] || row["新师姓名"] || row["candidateName"] || row["name"] || "").trim();
-  if (!name) return { teacher: null, ambiguous: false };
-  const matches = await prisma.teacherProfile.findMany({ where: { name } });
-  if (matches.length > 1) return { teacher: null, ambiguous: true };
-  return { teacher: matches[0] ?? null, ambiguous: false };
+
+  // Live draw rows can only act on qualified registered candidates. Keep the legacy
+  // archive-only bootstrap when the operator has explicitly indicated a closed period.
+  const archiveIntent = String(r["批次状态"] || options?.cohortStatus || "").trim() === "已结营";
+  if ((target ? target.status !== "已结营" : !archiveIntent) || (context.round !== null && context.round !== 1) ||
+      (projects && !projects.includes(resolvedProject)) ||
+      intakeStageError(r) ||
+      (!code && (projects || await tx.teacherProfile.count({where:{name:cleaned.name}})))) return examReview(identityReview);
+  const manager = await createCohortManager(createdCohorts,tx);
+  const closed = target || await manager.findOrCreate({
+    cohortName:context.cohortName,
+    project:resolvedProject !== "待分配" ? resolvedProject : undefined,
+    status:"已结营",
+    mode:String(r["批次模式"] || options?.cohortMode || "").trim(),
+    startDate:excelDateToStr(r["批次开始日期"] || options?.cohortStartDate),
+    endDate:excelDateToStr(r["批次结束日期"] || options?.cohortEndDate),
+  });
+  if (!closed || closed.status !== "已结营") return examReview(phaseReview);
+  const created = await tx.teacherProfile.create({
+    data: {
+      candidateCode: code || `IMP${Date.now().toString().slice(-6)}${inserted}`,
+      name: cleaned.name,
+      gender: textOr(r["性别"], "未填"),
+      age: numOrZero(r["年龄"]),
+      hometown: textOr(r["籍贯"], "未填"),
+      university: textOr(r["毕业院校"], "待补录"),
+      schoolTag: textOr(r["学校标签"], "待补录"),
+      education: textOr(r["学历"] || r["最高学历"], "待补录"),
+      major: textOr(r["专业"], "待补录"),
+      majorCategory: textOr(r["专业类别"], "待补录"),
+      graduationYear: graduationYear(r["毕业年份"] || r["毕业时间"]),
+      certStatus: "待核验",
+      channel: "抽签导入",
+      priorBackground: normProj.rawLabel ? `原始方向：${normProj.rawLabel}` : "",
+      stage: textOr(r["当前阶段"], "职前培训中"),
+      classRole: cleaned.roleHint || (["主班", "配班", "全能"].includes(String(r["岗位"] || "")) ? String(r["岗位"]) : "主班"),
+      project: resolvedProject,
+      drawGroup,
+      drawOrder,
+      cohortId:closed.id,
+    },
+  });
+  await tx.preServiceEnrollment.create({data:{
+    uniqueKey:`${created.id}_${closed.id}_1`,
+    teacherId:created.id,cohortId:closed.id,round:1,status:"完成",
+  }});
+  return "inserted";
 }
 
 export async function POST(req: NextRequest) {
@@ -72,9 +451,11 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { importType, rows } = (body ?? {}) as {
+    const { importType, rows, options, candidateCohortHints } = (body ?? {}) as {
       importType: unknown;
       rows: Array<Record<string, unknown>>;
+      options?: ImportOptions;
+      candidateCohortHints?: unknown;
     };
 
     if (!isImportKind(importType)) {
@@ -92,104 +473,161 @@ export async function POST(req: NextRequest) {
     let skipped = 0;
     let skippedInvalid = 0;
     const reviewRows: number[] = [];
+    const reviewDetails: {row:number; reason:string}[] = [];
+    const createdCohorts: string[] = [];
+    const importedCandidateBatches: { cohortName: string; issue: null }[] = [];
 
     if (importType === "candidates") {
-      const cohort = await prisma.cohort.findFirst({ orderBy: { createdAt: "desc" } });
-      for (const r of rows) {
-        const name = String(r["姓名"] || r["name"] || "").trim();
-        if (!name) {
+      if (rows.some(row => !row || typeof row !== "object" || Array.isArray(row)) ||
+          (options?.cohortName !== undefined && typeof options.cohortName !== "string") ||
+          (options?.cohortId !== undefined && typeof options.cohortId !== "string") ||
+          (candidateCohortHints !== undefined && (
+            !Array.isArray(candidateCohortHints) || candidateCohortHints.length !== rows.length ||
+            candidateCohortHints.some(hint => typeof hint !== "string" || hint.length > PREVIEW_FIELD_LIMIT)
+          ))) {
+        return NextResponse.json({ error: "无法核对表格和目标期次，请重新选择。" }, { status: 400 });
+      }
+      const selectedCohort = options?.cohortName?.trim() ?? "";
+      if (options?.cohortId) {
+        const selected = await prisma.cohort.findUnique({ where: { id: options.cohortId }, select: { name: true } });
+        if (selected?.name !== selectedCohort) {
+          return NextResponse.json({ error: "所选期次已更名或移除。这次没有导入，请刷新页面后重新选择。" }, { status: 409 });
+        }
+      }
+
+      const ids = candidateIdentities(rows);
+      const projects = getScopedProjects(user, "import_data");
+      const archival = options?.cohortStatus === "已结营" && options.allowHistoricalJudge === true;
+      for (const [index, r] of rows.entries()) {
+        const review = (reason: string) => {
           skippedInvalid++;
+          reviewRows.push(index + 1);
+          reviewDetails.push({ row: index + 1, reason });
+        };
+        const batch = planCandidateRow(r, selectedCohort, Array.isArray(candidateCohortHints) ? candidateCohortHints[index].trim() : "");
+        if (batch.issue) {
+          review(candidateBatchMessages[batch.issue]);
           continue;
         }
-        const code =
-          String(r["候选人编号"] || r["编号"] || r["candidateCode"] || "").trim() ||
-          `IMP${Date.now().toString().slice(-6)}${inserted}`;
-        const dup = await prisma.teacherProfile.findUnique({ where: { candidateCode: code } });
-        if (dup) {
-          skipped++;
+        const {code, name, reason} = ids[index];
+        const issue = reason || intakeStageError(r);
+        if (issue) {
+          review(issue);
           continue;
         }
 
+        const {cohortName} = batch;
+        const stage = candidateImportStage(r);
+        const normProj = normalizeProjectName(textOr(r["报考项目"] || r["项目"] || r["岗位"], options?.defaultProject || ""));
+        const project = normProj.project || "待分配";
+        if (projects && !projects.includes(project)) {
+          review("请核对报考项目与可操作范围。");
+          continue;
+        }
         const gradYear = graduationYear(r["毕业年份"] || r["毕业时间"]);
         const schoolTag = textOr(r["学校标签"], "待补录");
-        const stage = textOr(r["当前阶段"] || r["阶段"], "待入营");
-        const project = textOr(r["报考项目"] || r["项目"] || r["岗位"], "宝贝素养");
-        const hasGpi =
-          optionalNum(r["GPI基础分"]) !== null ||
-          optionalNum(r["GPI抗压性"]) !== null ||
-          Boolean(r["GPI推荐等级"]);
-
-        const created = await prisma.teacherProfile.create({
-          data: {
-            candidateCode: code,
-            name,
-            gender: textOr(r["性别"], "女"),
-            age: Number(r["年龄"]) || 23,
-            phone: String(r["电话"] || r["手机号"] || "").trim(),
-            email: String(r["邮箱"] || "").trim(),
-            hometown: textOr(r["户籍"] || r["籍贯"], ""),
-            isLocal: !String(r["生源地"] || "").includes("外地"),
-            residenceArea: String(r["居住区域"] || r["居住地"] || "").trim(),
-            targetCampus: String(r["目标校区"] || r["分配校区"] || "").trim(),
-            university: textOr(r["毕业院校"], "待补充"),
-            schoolTag,
-            education: textOr(r["学历"] || r["最高学历"], "本科"),
-            isHighQualityEdu: ["指定语言类", "指定师范类", "211", "双一流"].includes(schoolTag),
-            major: String(r["专业"] || "").trim(),
-            majorCategory: textOr(r["专业类别"], "待补录"),
-            graduationYear: gradYear,
-            isUngraduated: isGraduationYearUngraduated(gradYear),
-            certStatus: textOr(r["教资状态"] || r["持证情况"], "无教资"),
-            channel: textOr(r["招聘渠道"], "BOSS直聘"),
-            expectedSalary: textOr(r["期望薪资"], "8K-10K"),
-            hasCivilServicePlan: String(r["考公考研意向"] || "").includes("是"),
-            priorBackground: String(
-              r["过往背景"] || r["过往经历与特长"] || r["priorBackground"] || ""
-            ).trim(),
-            commStyleSummary: String(
-              r["沟通风格摘要"] || r["脱敏沟通建议"] || r["commStyleSummary"] || ""
-            ).trim(),
-            stage,
-            campStatus: stage === "待入营" ? "待确认" : "已报到",
-            project,
-            classRole: textOr(r["定岗"] || r["班型角色"], "主班"),
-            cohortId: stage === "待入营" ? null : cohort?.id || null,
-            ...(hasGpi
-              ? {
-                  assessment: {
-                    create: {
-                      firstInterviewer: textOr(r["初试官"], user.name),
-                      firstInterviewDate: new Date().toISOString().slice(0, 10),
-                      firstInterviewNotes: String(r["初复试备注"] || ""),
-                      secondInterviewer: String(r["复试官"] || ""),
-                      secondInterviewDate: new Date().toISOString().slice(0, 10),
-                      gpiRecommendation: textOr(r["GPI推荐等级"], "比较推荐"),
-                      gpiRiskLevel: textOr(r["心理风险等级"], "低"),
-                      gpiBaseScore: optionalNum(r["GPI基础分"]) ?? 0,
-                      gpiStressScore: optionalNum(r["GPI抗压性"]) ?? 0,
-                      gpiWillpowerScore: optionalNum(r["GPI意志力"]) ?? 0,
-                      gpiEmpathyScore: optionalNum(r["GPI同理心"]) ?? 0,
-                      gpiLearningScore: optionalNum(r["GPI敏锐学习"]) ?? 0,
-                      gpiRiskDetailsJson: "{}",
-                      gpiCompetencyJson: "{}",
-                      gpiValuesJson: "{}",
-                    },
-                  },
-                }
-              : {}),
-          },
-        });
-
-        if (stage === "职前培训中") {
-          await ensureNewTeacherAccount({
-            id: created.id,
-            candidateCode: created.candidateCode,
-            name: created.name,
-            project: created.project,
-            email: created.email,
-          });
+        const campStatus = textOr(r["营内状态"], stage === "待入营" ? "待确认" : "已报到");
+        if (stage === "待入营" ? !["待确认","已确认","爽约未到"].includes(campStatus) : campStatus !== "已报到") {
+          review("请核对当前阶段和营内状态是否一致。");
+          continue;
         }
-        inserted++;
+        if ((archival && !cohortName) || (!archival && textOr(r["批次状态"], "") === "已结营") ||
+            (archival && textOr(r["批次状态"], "已结营") !== "已结营") ||
+            (stage === "职前培训中" && !archival && project === "待分配")) {
+          review("请核对批次、报考项目和往期归档选项。正在培训的新师需明确项目。");
+          continue;
+        }
+
+        const rowCohorts: string[] = [];
+        try {
+          const assessment = importedAssessment(r, excelDateToStr);
+          const background = candidateBackground(r);
+          const result = await prisma.$transaction(async tx => {
+            const duplicate = await tx.teacherProfile.findUnique({
+              where: {candidateCode:code}, select:{name:true,project:true,cohort:{select:{name:true}}},
+            });
+            if (duplicate) {
+              if ((projects && !projects.includes(duplicate.project)) || duplicate.name !== name ||
+                  (cohortName && duplicate.cohort && duplicate.cohort.name !== cohortName) ||
+                  (normProj.project && duplicate.project !== project)) {
+                throw new CandidateInputError("编号与现有资料无法核对，请确认姓名、期次和项目。没有合并或覆盖。");
+              }
+              return "duplicate";
+            }
+            const existing = cohortName ? await tx.cohort.findUnique({
+              where:{name:cohortName}, select:{id:true,status:true},
+            }) : null;
+            if ((options?.cohortId && options.cohortId !== existing?.id) ||
+                (existing && (archival || stage === "职前培训中") && (existing.status === "已结营") !== archival)) {
+              throw new CandidateInputError("请核对期次和往期归档选项。已结营的期次须明确勾选归档，进行中的期次不能按往期导入。");
+            }
+            const cohort = cohortName ? await (await createCohortManager(rowCohorts,tx)).findOrCreate({
+              cohortName, project:existing?.status === "已结营" ? "" : normProj.project,
+              status: archival ? "已结营" : "进行中",
+              mode: textOr(r["批次模式"], options?.cohortMode || ""),
+              startDate: excelDateToStr(r["批次开始日期"] || options?.cohortStartDate),
+              endDate: excelDateToStr(r["批次结束日期"] || options?.cohortEndDate),
+            }) : null;
+            if (cohort && stage === "职前培训中" && !archival && !await claimOpenCohort(tx,cohort.id)) {
+              throw new CandidateInputError("本期已不能入营，请核对期次和往期归档选项。");
+            }
+            const created = await tx.teacherProfile.create({
+              data: {
+                candidateCode: code, name, ...background,
+                gender: textOr(r["性别"], "待补录"),
+                phone: textOr(r["电话"] || r["手机号"], ""),
+                email: textOr(r["邮箱"], ""),
+                hometown: textOr(r["户籍"] || r["籍贯"], ""),
+                residenceArea: textOr(r["居住区域"] || r["居住地"], ""),
+                targetCampus: textOr(r["目标校区"] || r["分配校区"], ""),
+                university: textOr(r["毕业院校"], "待补录"),
+                schoolTag,
+                education: textOr(r["学历"] || r["最高学历"], "待补录"),
+                isHighQualityEdu: ["指定语言类", "指定师范类", "211", "双一流"].includes(schoolTag),
+                major: textOr(r["专业"], ""),
+                majorCategory: textOr(r["专业类别"], "待补录"),
+                graduationYear: gradYear,
+                isUngraduated: isGraduationYearUngraduated(gradYear),
+                certStatus: textOr(r["教资状态"] || r["持证情况"], "待补录"),
+                channel: textOr(r["招聘渠道"], "待补录"),
+                expectedSalary: textOr(r["期望薪资"], "待补录"),
+                priorBackground: appendPriorTag(
+                  textOr(r["过往背景"] || r["过往经历与特长"] || r["priorBackground"], ""), normProj.rawLabel
+                ),
+                commStyleSummary: textOr(r["沟通风格摘要"] || r["脱敏沟通建议"] || r["commStyleSummary"], ""),
+                stage, campStatus, project,
+                classRole: textOr(r["定岗"] || r["班型角色"], "主班"),
+                trainerName: textOr(r["培训师"], ""),
+                drawGroup: textOr(r["抽签分组"] || r["分组"], project),
+                drawOrder: parsePositiveInt(r["抽签序号"] || r["序号"]),
+                cohortId: cohort?.id ?? null,
+                ...(assessment ? {assessment:{create:assessment}} : {}),
+              },
+            });
+            if (cohort && stage === "职前培训中") {
+              await tx.preServiceEnrollment.create({data:{
+                uniqueKey: created.id + "_" + cohort.id + "_1", teacherId:created.id,
+                cohortId:cohort.id, round:1, status:archival ? "完成" : "已入营",
+              }});
+              if (!archival) await ensureNewTeacherAccount(created,tx);
+            }
+            return "inserted";
+          }, {isolationLevel:"Serializable"});
+          if (result === "duplicate") {
+            reviewDetails.push({row:index + 1, reason:"这个编号已建档，已跳过，原档案没有改动。"});
+            skipped++;
+            continue;
+          }
+          createdCohorts.push(...rowCohorts);
+          importedCandidateBatches.push({cohortName,issue:null});
+          inserted++;
+        } catch (err) {
+          if (err instanceof CandidateInputError) review(err.message);
+          else if (err && typeof err === "object" && "code" in err &&
+              ["P1008","P2002","P2025","P2034"].includes(String(err.code))) {
+            review("编号或期次刚刚变化，这行未写入。请先核对是否已建档。");
+          } else throw err;
+        }
       }
     } else if (importType === "churn") {
       const today = businessDate();
@@ -261,97 +699,25 @@ export async function POST(req: NextRequest) {
         });
         inserted++;
       }
-    } else if (importType === "draw") {
-      const cohort = await prisma.cohort.findFirst({ orderBy: { createdAt: "desc" } });
-      for (const r of rows) {
-        const rawName = String(r["姓名"] || r["name"] || "").trim();
-        if (!rawName) continue;
-        const cleanName = rawName.replace(/^(双语故事|宝贝素养|宝贝素质)\s*/, "").trim();
-        const code = String(r["候选人编号"] || r["编号"] || "").trim();
-        const existing = code
-          ? await prisma.teacherProfile.findUnique({ where: { candidateCode: code } })
-          : await prisma.teacherProfile.findFirst({ where: { name: cleanName } });
-        if (existing) {
-          skipped++;
-          continue;
-        }
-        await prisma.teacherProfile.create({
-          data: {
-            candidateCode: code || `IMP${Date.now().toString().slice(-6)}${inserted}`,
-            name: cleanName,
-            gender: textOr(r["性别"], "未填"),
-            age: numOrZero(r["年龄"]),
-            hometown: textOr(r["籍贯"], "未填"),
-            university: textOr(r["毕业院校"], "待补录"),
-            schoolTag: textOr(r["学校标签"], "待补录"),
-            education: textOr(r["最高学历"], "待补录"),
-            major: textOr(r["专业"], "待补录"),
-            majorCategory: textOr(r["专业类别"], "待补录"),
-            graduationYear: graduationYear(r["毕业年份"] || r["毕业时间"]),
-            certStatus: "待核验",
-            channel: "抽签导入",
-            stage: "职前培训中",
-            project: textOr(
-              r["岗位"],
-              rawName.includes("双语")
-                ? "双语故事"
-                : rawName.includes("宝贝")
-                  ? "宝贝素养"
-                  : "待分配"
-            ),
-            cohortId: cohort?.id || null,
-          },
-        });
-        inserted++;
-      }
-    } else if (importType === "judge") {
-      for (const r of rows) {
-        const { teacher, ambiguous } = await resolveTeacherUnique(r);
-        if (!teacher) {
-          if (ambiguous) skippedInvalid++;
-          else skipped++;
-          continue;
-        }
-        const current = await prisma.teacherProfile.findUnique({where:{id:teacher.id},include:entryInclude});
-        if (!current || !canAccessTeacher(user,current) || current.stage !== "职前培训中" ||
-            current.finalDecisionStatus !== "待定" || !examEntry(current).eligible) {
+    } else if (importType === "draw" || importType === "judge") {
+      for (const [index, row] of rows.entries()) {
+        const rowCohorts: string[] = [];
+        const result = await runExamImportRow(tx => importType === "judge"
+          ? importJudgeRow(tx,user,row,options)
+          : importDrawRow(tx,user,row,rowCohorts,inserted,options));
+        if (result === "inserted") {
+          inserted++;
+          createdCohorts.push(...rowCohorts);
+        } else if (result === "duplicate") skipped++;
+        else {
           skippedInvalid++;
-          continue;
+          reviewRows.push(index + 1);
+          reviewDetails.push({ row:index + 1, reason:result.reason });
         }
-        const judgeName = String(r["评委"] || user.name).trim();
-        const dup = await prisma.finalExamRecord.findFirst({
-          where: { teacherId: teacher.id, judgeName, round: current.trainingRound },
-        });
-        if (dup) {
-          skipped++;
-          continue;
-        }
-        const c = String(r["教学内容"] || "合格");
-        const f = String(r["教学形式"] || "合格");
-        const s = String(r["教学状态"] || "合格");
-        const rule = evaluateFinalExamRule(c, f, s);
-        await prisma.finalExamRecord.create({
-          data: {
-            teacherId: teacher.id,
-            round: current.trainingRound,
-            drawGroup: String(r["分组"] || "导入终试组"),
-            drawOrder: Number(r["序号"] || 1),
-            judgeName,
-            examRole: String(r["岗位"] || teacher.classRole),
-            teachingContent: c,
-            teachingForm: f,
-            teachingState: s,
-            rulePassed: rule.passed,
-            grade: String(r["等级"] || "B+"),
-            result: String(r["结果"] || (rule.passed ? "通过" : "不通过")),
-            strengths: String(r["综合评价"] || ""),
-          },
-        });
-        inserted++;
       }
     } else if (importType === "metrics") {
-      const projects = getScopedProjects(user);
-      for (const r of rows) {
+      const projects = getScopedProjects(user, "import_data");
+      for (const [index,r] of rows.entries()) {
         const { teacher, ambiguous } = await resolveTeacherUnique(r);
         if (!teacher) {
           if (ambiguous) skippedInvalid++;
@@ -359,12 +725,17 @@ export async function POST(req: NextRequest) {
           continue;
         }
         // 跨项目待接收档案可见，但接收方还不能导入原项目的月报。
-        if (!canAccessTeacher(user, teacher) || (projects && !projects.includes(teacher.project))) {
+        if (!canAccessTeacher(user, teacher, "import_data") || (projects && !projects.includes(teacher.project))) {
           skippedInvalid++;
           continue;
         }
         const parsed=parseReport(r,true);
-        if(!parsed.data){skippedInvalid++;continue;}
+        if(!parsed.data){
+          skippedInvalid++;
+          reviewRows.push(index+1);
+          reviewDetails.push({row:index+1,reason:parsed.error});
+          continue;
+        }
         const {period,data}=parsed;
         const uniqueKey=teacher.id+"_"+period;
         const saved=await prisma.$transaction(async tx=>{
@@ -410,11 +781,26 @@ export async function POST(req: NextRequest) {
       skipped,
       skippedInvalid,
       reviewRows,
-      message: importType === "churn"
+      ...(reviewDetails.length ? {reviewDetails} : {}),
+      createdCohorts,
+      ...(importType === "candidates" ? { importedBatches: summarizeCandidateBatches(importedCandidateBatches) } : {}),
+      message: importType === "judge"
+        ? `评委打分新增 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +
+          (reviewRows.length ? "请核对批次、轮次、归档选择、人员和终试资格，预览序号 " +
+            reviewRows.slice(0, 30).join("、") + (reviewRows.length > 30 ? " 等" : "") : "")
+        : importType === "draw"
+        ? `终试抽签写入 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +
+          (reviewRows.length ? "请核对期次、轮次、人员、项目、抽签状态和终试资格，预览序号 " +
+            reviewRows.slice(0,30).join("、") + (reviewRows.length>30 ? " 等" : "") : "")
+        : importType === "candidates"
+        ? `候选人新增 ${inserted} 条，重复跳过 ${skipped} 条，另有 ${skippedInvalid} 条需要核对。`
+        : importType === "churn"
         ? `历史离职新增 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +
           (reviewRows.length ? "请核对日期、编号或已有同名记录，预览序号 " + reviewRows.slice(0,30).join("、") + (reviewRows.length>30 ? " 等" : "") : "")
         : `导入完成：新增/更新 ${inserted} 条，跳过重复或未匹配 ${skipped} 条${
-        skippedInvalid > 0 ? `；另有 ${skippedInvalid} 条因资料不完整、重名、数值冲突或评审保护被跳过` : ""
+        createdCohorts.length > 0 ? `；自动新建 ${createdCohorts.length} 个批次（${createdCohorts.join("、")}）` : ""
+      }${
+        skippedInvalid > 0 ? `；另有 ${skippedInvalid} 条因资料不完整、月份有误、重名、数值冲突或评审保护被跳过` : ""
       }`,
     });
   } catch (err) {

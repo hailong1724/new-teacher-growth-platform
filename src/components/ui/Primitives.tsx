@@ -389,6 +389,7 @@ type ScoreStepperProps = {
   hint?: React.ReactNode;
   disabled?: boolean;
   allowEmpty?: boolean;
+  preserveInput?: boolean;
   quickValues?: ReadonlyArray<{ label: string; value: number }>;
   placeholder?: string;
   className?: string;
@@ -405,6 +406,7 @@ export function ScoreStepper({
   hint,
   disabled,
   allowEmpty,
+  preserveInput,
   quickValues,
   placeholder,
   className = "",
@@ -444,7 +446,7 @@ export function ScoreStepper({
     }
     const parsed = Number(e.target.value);
     if (Number.isNaN(parsed)) return;
-    onChange(round(clamp(parsed)));
+    onChange(preserveInput ? parsed : round(clamp(parsed)));
   };
 
   return (
@@ -464,6 +466,7 @@ export function ScoreStepper({
                   key={`${q.label}-${q.value}`}
                   type="button"
                   disabled={disabled}
+                  aria-label={preserveInput && typeof label === "string" ? label + "填入" + q.label : undefined}
                   onClick={() => onChange(q.value)}
                   className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold tabular-nums cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                     value !== "" && numVal === q.value
@@ -483,7 +486,7 @@ export function ScoreStepper({
           type="button"
           disabled={disabled || value !== "" && numVal <= min}
           onClick={decrement}
-          aria-label="减少分值"
+          aria-label={preserveInput && typeof label === "string" ? "减少" + label : "减少分值"}
           className="btn-secondary !h-11 !min-w-11 !px-0 shrink-0 cursor-pointer text-base font-bold"
         >
           −
@@ -504,7 +507,7 @@ export function ScoreStepper({
           type="button"
           disabled={disabled || value !== "" && numVal >= max}
           onClick={increment}
-          aria-label="增加分值"
+          aria-label={preserveInput && typeof label === "string" ? "增加" + label : "增加分值"}
           className="btn-secondary !h-11 !min-w-11 !px-0 shrink-0 cursor-pointer text-base font-bold"
         >
           +

@@ -1,8 +1,14 @@
-import { entryInclude, entryError, examEntry } from "@/lib/exam-entry";
+import { permitsProject } from "@/lib/role-projects";
+import { judgeView } from "@/lib/judge-review";
+import { entryError, examEntry } from "@/lib/exam-entry";
+import { claimExamProfile, ExamDrawConflict, examWriteConflict, readDrawState } from "@/lib/final-exam-drawing";
+import {
+  currentExamScope, hasCurrentScore, inExamScope, missingScore, scoreEntryInclude, scoreEvidenceInclude,
+} from "@/lib/final-exam-score";
 import { profileChanges } from "@/lib/career";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { ROLES, evaluateFinalExamRule } from "@/lib/domain";
+import { ROLES, evaluateFinalExamRule, hasCompleteRubric } from "@/lib/domain";
 import {
   canAccessTeacher,
   canSuperviseTeacherProject,
@@ -13,6 +19,12 @@ import {
 } from "@/lib/auth";
 import { applyAdmissionGateDecision } from "@/lib/admissions";
 import { notifyBusinessEvent } from "@/lib/notifications";
+
+class UnverifiedJudge extends Error {}
+
+function stale() {
+  return NextResponse.json({ error: "评分或学员状态已变化，请刷新后重试" }, { status: 409 });
+}
 
 /**
  * POST: 评委独立提交或修改本人当轮打分（同轮同一评委仅保留 1 份记录，拍板后不可改）
@@ -27,8 +39,6 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const {
       teacherId,
-      drawGroup,
-      drawOrder,
       examRole,
       teachingContent,
       teachingForm,
@@ -43,9 +53,12 @@ export async function POST(req: NextRequest) {
 
     if (!teacherId) return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
 
-    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
+    const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: {
+      ...scoreEntryInclude,
+      cohort: { select: { ...scoreEntryInclude.cohort.select, drawLockedAt: true } },
+    } });
     if (!teacher) return NextResponse.json({ error: "候选人不存在" }, { status: 404 });
-    if (!canAccessTeacher(user, teacher)) {
+    if (!canAccessTeacher(user, teacher) || !permitsProject(user,"judge_final_exam",teacher.project)) {
       return NextResponse.json({ error: "无权对该候选人提交终试评分" }, { status: 403 });
     }
     if (
@@ -58,10 +71,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if ((body.trainingRound !== undefined && teacher.trainingRound !== body.trainingRound) ||
-        (body.cohortId !== undefined && teacher.cohortId !== body.cohortId))
-      return NextResponse.json({error:"期次或轮次已变化，请刷新后重试"}, {status:409});
+    if (typeof body.cohortId !== "string" || body.cohortId !== teacher.cohortId ||
+        body.trainingRound !== teacher.trainingRound || !teacher.cohort ||
+        body.drawLockedAt !== teacher.cohort.drawLockedAt) return stale();
     if (!examEntry(teacher).eligible) return NextResponse.json({ error: entryError }, { status: 400 });
+    const scope = currentExamScope(teacher);
+    if (!scope) return NextResponse.json({ error: "报名与评分批次无法确认，请先核对调期记录" }, { status: 409 });
+    if (!user.name.trim() || user.name.trim() === "评委" ||
+        !hasCompleteRubric({ teachingContent, teachingForm, teachingState })) {
+      return NextResponse.json({ error: "请核对评委姓名，并为教学内容、形式和状态各选择一项评级" }, { status: 400 });
+    }
     const rule = evaluateFinalExamRule(teachingContent, teachingForm, teachingState);
 
     if (!rule.passed && result !== "不通过" && !String(overrideReason || "").trim()) {
@@ -71,15 +90,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const round = teacher.trainingRound || 1;
-    const existingJudgeRecord = await prisma.finalExamRecord.findFirst({
-      where: { teacherId, judgeName: user.name, round },
-    });
-
     const payload = {
-      round,
-      drawGroup: drawGroup || teacher.drawGroup || teacher.project || "素养综合组",
-      drawOrder: Number(drawOrder) || teacher.drawOrder || 1,
+      round: scope.round,
+      drawGroup: teacher.drawGroup || teacher.project || "素养综合组",
+      drawOrder: teacher.drawOrder || 1,
       examRole: examRole || teacher.classRole || "主班",
       teachingContent,
       teachingForm,
@@ -93,24 +107,37 @@ export async function POST(req: NextRequest) {
       improvements: improvements || "",
     };
 
-    const record = existingJudgeRecord
-      ? await prisma.finalExamRecord.update({
-          where: { id: existingJudgeRecord.id },
-          data: payload,
-        })
-      : await prisma.finalExamRecord.create({
-          data: {
-            teacherId,
-            judgeName: user.name,
-            ...payload,
-          },
+    const createdAt = new Date();
+    if (!inExamScope(scope, { round: scope.round, createdAt })) return stale();
+    const saved = await prisma.$transaction(async tx => {
+      if (!(await claimExamProfile(tx, teacher)).count) return null;
+      const key = { teacherId, cohortId: scope.cohortId, round: scope.round, judgeId: user.id };
+      const existing = await tx.finalExamRecord.findUnique({
+        where: { teacherId_cohortId_round_judgeId: key },
+      });
+      if (existing && !inExamScope(scope, existing)) throw new ExamDrawConflict();
+      if (!existing) {
+        const legacy = await tx.finalExamRecord.findMany({
+          where: { teacherId, judgeId: null, round: scope.round, createdAt: scope.createdAt,
+            OR: [{ cohortId: scope.cohortId }, { cohortId: null }] },
+          select: { judgeName: true },
         });
-
-    return NextResponse.json(
-      { record, rule, updated: Boolean(existingJudgeRecord) },
-      { status: existingJudgeRecord ? 200 : 201 }
-    );
+        if (legacy.some(e => e.judgeName.trim() === user.name.trim())) throw new UnverifiedJudge();
+      }
+      const record = existing
+        ? await tx.finalExamRecord.update({ where: { id: existing.id }, data: payload })
+        : await tx.finalExamRecord.create({
+            data: { teacherId, cohortId: scope.cohortId, judgeId: user.id, judgeName: user.name.trim(), createdAt, ...payload },
+          });
+      return { record: judgeView(record, user.id), rule, updated: !!existing };
+    });
+    if (!saved) return stale();
+    return NextResponse.json(saved, { status: saved.updated ? 200 : 201 });
   } catch (err) {
+    if (err instanceof UnverifiedJudge) return NextResponse.json({
+      error: "本期已有同名的旧评分，无法确认是否由你提交。请联系师训主管核对，原评分未改动。",
+    }, { status: 409 });
+    if (examWriteConflict(err) || (err instanceof Error && "code" in err && err.code === "P2002")) return stale();
     console.error("POST /api/final-exam error:", err);
     return NextResponse.json({ error: "提交终试评分失败" }, { status: 500 });
   }
@@ -130,187 +157,177 @@ export async function DELETE(req: NextRequest) {
 
     const existing = await prisma.finalExamRecord.findUnique({
       where: { id },
-      include: { teacher: true },
+      include: { teacher: { include: scoreEntryInclude } },
     });
     if (!existing) return NextResponse.json({ error: "评分记录不存在" }, { status: 404 });
 
-    const isOwner = existing.judgeName === user.name;
-    const isAdmin = userHasPermission(user, "approve_preservice_exception");
-    if (!isOwner && !isAdmin) {
+    const isOwner = existing.judgeId === user.id;
+    const isAdmin = permitsProject(user, "approve_preservice_exception", existing.teacher.project);
+    if ((!isOwner && !isAdmin) || !canAccessTeacher(user, existing.teacher) ||
+        !permitsProject(user,"judge_final_exam",existing.teacher.project)) {
       return NextResponse.json({ error: "仅本人或师训主管可删除误录评分" }, { status: 403 });
     }
     if (
-      existing.round !== existing.teacher.trainingRound ||
+      !inExamScope(currentExamScope(existing.teacher), existing) ||
       existing.teacher.stage !== "职前培训中" ||
       existing.teacher.finalDecisionStatus !== "待定"
     ) {
-      return NextResponse.json({ error: "候选人已拍板进入后续审批，不可删除评分" }, { status: 400 });
+      return NextResponse.json({ error: "只能在进入审批前删除本期本轮评分" }, { status: 400 });
     }
 
-    await prisma.finalExamRecord.delete({ where: { id } });
+    const deleted = await prisma.$transaction(async tx => {
+      if (!(await claimExamProfile(tx, existing.teacher)).count) return false;
+      await tx.finalExamRecord.delete({ where: { id } });
+      return true;
+    });
+    if (!deleted) return stale();
     return NextResponse.json({ ok: true });
   } catch (err) {
+    if (examWriteConflict(err)) return stale();
     console.error("DELETE /api/final-exam error:", err);
     return NextResponse.json({ error: "删除终试评分失败" }, { status: 500 });
   }
 }
 
 /**
- * PUT: 分组抽签锁定 / 顺位微调 / 开考前重置抽签
+ * GET: read the exact cohort/schedule an operator is about to act on.
+ */
+export async function GET(req: NextRequest) {
+  try {
+    const user = await getSessionUser();
+    if (!user || !userHasPermission(user, "draw_final_exam"))
+      return NextResponse.json({ error: "无权查看抽签准备状态" }, { status: 403 });
+    const cohortId = req.nextUrl.searchParams.get("cohortId")?.trim();
+    if (!cohortId) return NextResponse.json({ error: "请选择期次" }, { status: 400 });
+    const state = await readDrawState(prisma,cohortId,user);
+    if (!state) return NextResponse.json({ error: "期次不存在" }, { status: 404 });
+    const { cohort, drawVersion } = state;
+    return NextResponse.json({
+      cohortId:cohort.id, status:cohort.status, drawLocked:cohort.drawLocked,
+      drawLockedAt:cohort.drawLockedAt, drawVersion, canManageDraw:state.wholeCohort,
+    }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ error: "暂时无法查看抽签状态，请刷新重试" }, { status: 500 });
+  }
+}
+
+const drawError = (error: string, status: number) => NextResponse.json({error},{status});
+const drawChanged = () => drawError("期次、名单或抽签状态已变化，请刷新后重新确认",409);
+
+/**
+ * PUT: once per open cohort (all groups or one selected group), adjustment, or pre-scoring reset.
  */
 export async function PUT(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!user || !userHasPermission(user, "draw_final_exam")) {
-      return NextResponse.json({ error: "无权执行终试抽签或调整顺位" }, { status: 403 });
-    }
+    if (!user || !userHasPermission(user, "draw_final_exam"))
+      return drawError("无权执行终试抽签或调整顺位",403);
 
     const body = await req.json();
+    const action = body.action ?? "draw";
+    if (!["draw","reset_draw","adjust_order"].includes(action)) return drawError("无法识别抽签操作",400);
+    if (action === "reset_draw" && !userHasPermission(user, "approve_preservice_exception"))
+      return drawError("仅师训主管或教学管理中心经理可重置抽签",403);
 
-    if (body.action === "reset_draw") {
-      if (!userHasPermission(user, "approve_preservice_exception")) {
-        return NextResponse.json({ error: "仅师训主管/教管经理可重置锁定抽签" }, { status: 403 });
-      }
-      const cohortId = String(body.cohortId || "").trim();
-      if (!cohortId) return NextResponse.json({ error: "请选择期次" }, { status: 400 });
-
-      const candidates = await prisma.teacherProfile.findMany({
-        where: { cohortId, stage: "职前培训中" },
-        include: { finalExams: true },
-      });
-      const hasExam = candidates.some((c) =>
-        c.finalExams.some((ex) => ex.round === (c.trainingRound || 1))
-      );
-      if (hasExam) {
-        return NextResponse.json(
-          { error: "该期次已开始评委打分，不可重置抽签；请使用单个顺位微调" },
-          { status: 400 }
-        );
-      }
-
-      await prisma.teacherProfile.updateMany({
-        where: { cohortId, stage: "职前培训中" },
-        data: { drawOrder: null },
-      });
-      await prisma.cohort.update({
-        where: { id: cohortId },
-        data: { drawLocked: false, drawLockedAt: null },
-      });
-      await prisma.configAuditLog.create({
-        data: {
-          operatorName: user.name,
-          operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-          summary: `重置期次终试抽签锁定（cohortId=${cohortId}，原因：${body.reason || "排考调整"}）`,
-        },
-      });
-      return NextResponse.json({ success: true });
+    const cohortId = typeof body.cohortId === "string" ? body.cohortId.trim() : "";
+    if (!cohortId || typeof body.drawVersion !== "string") return drawChanged();
+    const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+    if (action === "reset_draw" && !reason) return drawError("请填写重置原因",400);
+    const newOrder = Number(body.drawOrder);
+    const group = typeof body.drawGroup === "string" ? body.drawGroup.trim() : "";
+    if (action === "adjust_order" && (!body.teacherId || !Number.isInteger(newOrder) || newOrder < 1 ||
+        newOrder > 2147483647 || !reason || !Number.isInteger(body.trainingRound))) {
+      return drawError("顺位微调需指定当前轮次、有效顺位和调整原因",400);
     }
 
-    if (body.action === "adjust_order") {
-      const teacherId = String(body.teacherId || "").trim();
-      const newOrder = Number(body.drawOrder);
-      const newGroup = body.drawGroup ? String(body.drawGroup).trim() : undefined;
-      const reason = String(body.reason || "").trim();
+    return await prisma.$transaction(async tx => {
+      const state = await readDrawState(tx,cohortId,user);
+      if (!state) return drawError("期次不存在",404);
+      const {cohort,list,wholeCohort} = state;
+      if (state.drawVersion !== body.drawVersion) return drawChanged();
+      if (cohort.status !== "进行中") return drawError("已结束的期次不可抽签、重置或微调",409);
+      const operatorName = user.name;
+      const operatorRole = user.roles.map(r=>ROLES[r]?.shortLabel || r).join("/");
+      const live = list.filter(({teacher})=>teacher.stage === "职前培训中");
 
-      if (!teacherId || !Number.isFinite(newOrder) || newOrder < 1 || !reason) {
-        return NextResponse.json(
-          { error: "顺位微调需指定有效顺位编号及调整理由" },
-          { status: 400 }
-        );
-      }
-
-      const t = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
-      if (!t) return NextResponse.json({ error: "学员不存在" }, { status: 404 });
-
-      if (t.stage !== "职前培训中" || t.pendingTransferProject || !examEntry(t).eligible)
-        return NextResponse.json({ error: entryError }, { status: 400 });
-      const updated = await prisma.teacherProfile.update({
-        where: { id: teacherId },
-        data: {
-          drawOrder: Math.round(newOrder),
-          ...(newGroup ? { drawGroup: newGroup } : {}),
-        },
-      });
-
-      await prisma.configAuditLog.create({
-        data: {
-          operatorName: user.name,
-          operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-          summary: `终试顺位微调：${t.name} 顺位 #${t.drawOrder ?? "-"} → #${updated.drawOrder}（组别：${updated.drawGroup}，原因：${reason}）`,
-        },
-      });
-
-      return NextResponse.json({ success: true, teacher: updated });
-    }
-
-    const { cohortId, drawGroup } = body;
-    if (!cohortId) return NextResponse.json({ error: "请选择期次" }, { status: 400 });
-
-    const cohort = await prisma.cohort.findUnique({
-      where: { id: cohortId },
-      include: { template: true },
-    });
-    if (!cohort) return NextResponse.json({ error: "期次不存在" }, { status: 404 });
-    if (cohort.drawLocked && !drawGroup) {
-      return NextResponse.json(
-        { error: `该期次已于 ${cohort.drawLockedAt || ""} 完成抽签并锁定，不可重复重抽` },
-        { status: 400 }
-      );
-    }
-
-    const candidates = await prisma.teacherProfile.findMany({
-      where: {
-        cohortId,
-        stage: "职前培训中",
-        ...(drawGroup && drawGroup !== "全部" && drawGroup !== "全部组别" ? { drawGroup } : {}),
-      },
-      include: entryInclude,
-    });
-    const eligible = candidates.filter(c => !c.pendingTransferProject &&
-      c.finalDecisionStatus === "待定" && examEntry(c).eligible);
-    if (!eligible.length) return NextResponse.json({error:"没有符合终试资格的待抽签学员"}, {status:400});
-
-    const groupsMap = new Map<string, typeof eligible>();
-    for (const c of eligible) {
-      const grp = c.drawGroup || c.project || "素养综合组";
-      const arr = groupsMap.get(grp) || [];
-      arr.push(c);
-      groupsMap.set(grp, arr);
-    }
-
-    let totalDrawn = 0;
-    for (const [, groupList] of groupsMap.entries()) {
-      const shuffled = [...groupList];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-      }
-      for (let i = 0; i < shuffled.length; i++) {
-        await prisma.teacherProfile.update({
-          where: { id: shuffled[i].id },
-          data: { drawOrder: i + 1 },
+      if (action === "adjust_order") {
+        const match = live.find(item=>item.teacher.id === body.teacherId);
+        if (!match) return drawChanged();
+        const {teacher:t,entry} = match;
+        if (t.trainingRound !== body.trainingRound) return drawChanged();
+        if (t.pendingTransferProject || !entry.eligible) return drawError(entryError,400);
+        const updated = await claimExamProfile(tx,t,{
+          drawOrder:newOrder, ...(group ? {drawGroup:group} : {}),
         });
-        totalDrawn++;
+        if (updated.count!==1) throw new ExamDrawConflict();
+        await tx.configAuditLog.create({data:{operatorName,operatorRole,
+          summary:`终试顺位微调：${t.name}，期次=${cohort.id}，第${t.trainingRound}轮，#${t.drawOrder ?? "-"} → #${newOrder}，组别：${group || t.drawGroup}，原因：${reason}`,
+        }});
+        return NextResponse.json({success:true});
       }
-    }
 
-    const lockedAt = new Date().toISOString().replace("T", " ").slice(0, 16);
-    if (!cohort.drawLocked) {
-      await prisma.cohort.update({
-        where: { id: cohortId },
-        data: { drawLocked: true, drawLockedAt: lockedAt },
-      });
-    }
+      if (!wholeCohort) return drawError("你当前只能微调可管理范围内的学员，不能更改整期抽签状态",403);
+      const where = {id:cohort.id,status:cohort.status,pointsThreshold:cohort.pointsThreshold,
+        drawLocked:cohort.drawLocked,drawLockedAt:cohort.drawLockedAt};
+      if (action === "reset_draw") {
+        if (!cohort.drawLocked) return drawChanged();
+        if (list.some(t=>t.uncertainMark))
+          return drawError("本期评分归属有待核对，暂不能重置抽签",409);
+        if (list.some(t=>t.currentMark))
+          return drawError("该期次已开始评委打分，不可重置抽签；如需调整，请微调单个顺位",400);
+        if ((await tx.cohort.updateMany({where,data:{drawLocked:false,drawLockedAt:null}})).count!==1)
+          throw new ExamDrawConflict();
+        // Claim even still-blank live rows so an initial score can't slip between check and reset.
+        for (const {teacher:t} of live) {
+          if ((await claimExamProfile(tx,t,{drawOrder:null})).count!==1) throw new ExamDrawConflict();
+        }
+        await tx.configAuditLog.create({data:{operatorName,operatorRole,
+          summary:`重置期次终试抽签锁定（cohortId=${cohortId}，原因：${reason}）`,
+        }});
+        return NextResponse.json({success:true});
+      }
 
-    return NextResponse.json({
-      success: true,
-      count: totalDrawn,
-      groups: Array.from(groupsMap.keys()),
-      lockedAt,
-    });
+      if (cohort.drawLocked) return drawError("该期抽签已锁定。不能重抽某一组；请在开考前重置，或微调单个顺位",409);
+      if (list.some(t=>t.uncertainMark))
+        return drawError("本期评分归属有待核对，暂不能抽签",409);
+      if (list.some(t=>t.currentMark))
+        return drawError("该期次已开始评委打分，不可重新抽签；如需调整，请微调单个顺位",400);
+      const filtered = group !== "" && group !== "全部" && group !== "全部组别";
+      const eligible = live.filter(({teacher:t,entry})=>!t.pendingTransferProject &&
+        t.finalDecisionStatus === "待定" && entry.eligible &&
+        (!filtered || (t.drawGroup || t.project || "素养综合组") === group));
+      if (!eligible.length) return drawError("没有符合终试资格的待抽签学员",400);
+
+      const groups = new Map<string,typeof eligible>();
+      for (const item of eligible) {
+        const groupName = item.teacher.drawGroup || item.teacher.project || "素养综合组";
+        const members = groups.get(groupName) ?? [];
+        members.push(item); groups.set(groupName,members);
+      }
+      const orders = new Map<string,number>();
+      for (const members of groups.values()) {
+        const mixed = [...members];
+        for(let i=mixed.length-1;i>0;i--){
+          const j=Math.floor(Math.random()*(i+1));
+          [mixed[i],mixed[j]]=[mixed[j],mixed[i]];
+        }
+        mixed.forEach((item,i)=>orders.set(item.teacher.id,i+1));
+      }
+      const lockedAt = new Date().toISOString();
+      if ((await tx.cohort.updateMany({where,data:{drawLocked:true,drawLockedAt:lockedAt}})).count!==1)
+        throw new ExamDrawConflict();
+      // Claim the entire live snapshot: drawing one group still locks this cohort. Only chosen groups get orders.
+      for (const {teacher:t} of live) {
+        const order=orders.get(t.id);
+        if ((await claimExamProfile(tx,t,order === undefined ? {} : {drawOrder:order})).count!==1)
+          throw new ExamDrawConflict();
+      }
+      return NextResponse.json({success:true,count:eligible.length,groups:[...groups.keys()],lockedAt});
+    },{isolationLevel:"Serializable",timeout:10000});
   } catch (err) {
+    if (examWriteConflict(err)) return drawChanged();
     console.error("PUT /api/final-exam error:", err);
-    return NextResponse.json({ error: "抽签锁定失败" }, { status: 500 });
+    return drawError("抽签操作未完成，请刷新后重试",500);
   }
 }
 
@@ -330,7 +347,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
     }
 
-    const existing = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: entryInclude });
+    const existing = await prisma.teacherProfile.findUnique({ where: { id: teacherId }, include: scoreEvidenceInclude });
     if (!existing) return NextResponse.json({ error: "候选人不存在" }, { status: 404 });
 
     if (action === "accept_transfer" || action === "reject_transfer") {
@@ -356,8 +373,16 @@ export async function PATCH(req: NextRequest) {
       if (existing.stage !== "职前培训中") {
         return NextResponse.json({ error: "当前阶段不可处理转岗" }, { status: 409 });
       }
+      if ((body.trainingRound !== undefined && existing.trainingRound !== body.trainingRound) ||
+          (body.cohortId !== undefined && existing.cohortId !== body.cohortId)) return stale();
+      // A same-round request can be withdrawn and proposed again to the same project.
+      // Require the version rendered by the reviewer; the guarded update below handles races after this read.
+      if (body.transferVersion !== existing.updatedAt.toISOString()) return NextResponse.json(
+        { error: "转岗申请或学员资料已变化，请刷新后重新确认" }, { status: 409 }
+      );
       if (action === "accept_transfer") {
         if (!examEntry(existing).eligible) return NextResponse.json({ error: entryError }, { status: 400 });
+        if (!hasCurrentScore(existing)) return NextResponse.json({ error: missingScore }, { status: 400 });
         const teacher = await prisma.teacherProfile.update({
           where: { id: teacherId, updatedAt: existing.updatedAt, pendingTransferProject:existing.pendingTransferProject },
           data: {
@@ -377,7 +402,7 @@ export async function PATCH(req: NextRequest) {
         await notifyBusinessEvent({
           eventType: "admission_pending",
           title: `跨项目接收已确认，待总监审批：${existing.name}（→ ${teacher.project}）`,
-          body: `${user.name} 已确认接收转入「${teacher.project}」，已进入 Gate 2 总监审批队列`,
+          body: `${user.name} 已确认接收转入「${teacher.project}」，等待总监审批`,
           linkUrl: "/admissions",
           severity: "urgent",
           targets: [{ role: "director" }],
@@ -402,7 +427,7 @@ export async function PATCH(req: NextRequest) {
         await notifyBusinessEvent({
           eventType: "cross_transfer",
           title: `跨项目转岗未接收：${existing.name}`,
-          body: `${existing.pendingTransferProject} 未接收（${note || "退回原培训师"}），请重新拍板（保留/二培/不通过）`,
+          body: `${existing.pendingTransferProject} 未接收（${note || "退回原培训师"}），请重新评定（保留/二培/不通过）`,
           linkUrl: "/final-exam",
           severity: "warning",
           targets: [
@@ -415,7 +440,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (!decision) {
-      return NextResponse.json({ error: "缺少终试拍板结论" }, { status: 400 });
+      return NextResponse.json({ error: "请选择终试结论" }, { status: 400 });
     }
 
     // 兼容旧版「跨项目转岗」和最新「通过 + 附带转岗」
@@ -428,18 +453,19 @@ export async function PATCH(req: NextRequest) {
           : "";
 
     if (!["通过", "二培", "不通过"].includes(normalizedDecision)) {
-      return NextResponse.json({ error: "终试拍板仅支持「通过 / 二培 / 不通过」" }, { status: 400 });
+      return NextResponse.json({ error: "终试结论仅支持「通过 / 二培 / 不通过」" }, { status: 400 });
     }
 
     // 如果项目主管旧通道直接点拍板且未给 decide_final_exam，兜底核验
     if (!userHasPermission(user, "decide_final_exam") && !canSuperviseTeacherProject(user, existing)) {
-      return NextResponse.json({ error: "无权执行 Gate 1 培训师终试拍板" }, { status: 403 });
+      return NextResponse.json({ error: "无权提交培训师的终试结论" }, { status: 403 });
     }
 
     const res = await applyAdmissionGateDecision(user, {
       teacherId,
       gate: "trainer",
       trainingRound:body.trainingRound, cohortId:body.cohortId,
+      observedAt:body.observedAt, decisionVersion:body.decisionVersion,
       decision: normalizedDecision as "通过" | "二培" | "不通过",
       comment: String(note || ""),
       finalClassRole,
@@ -452,7 +478,8 @@ export async function PATCH(req: NextRequest) {
 
     return NextResponse.json({ teacher: res.teacher });
   } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "P2025") return stale();
     console.error("PATCH /api/final-exam error:", err);
-    return NextResponse.json({ error: "终试拍板失败" }, { status: 500 });
+    return NextResponse.json({ error: "提交终试结论失败" }, { status: 500 });
   }
 }

@@ -35,6 +35,8 @@ import {
   Layers,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
+import { ListVisits } from "./dashboard/ListVisit";
+import { activeNavHref, notificationIndicator } from "@/lib/shell-navigation";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { allowedImportKinds, PermissionKey } from "@/lib/rbac";
 import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
@@ -207,10 +209,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, roleInfo, loading, can, hasRole, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(() => pathname.startsWith("/settings"));
+  const isSettingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
+  const [settingsOpen, setSettingsOpen] = useState(isSettingsActive);
 
   const [showNotifModal, setShowNotifModal] = useState(false);
-  const [notifData, setNotifData] = useState<{
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifError, setNotifError] = useState("");
+  const notifRequest = React.useRef(0);
+  const [inbox, setNotifData] = useState<{
+    owner: typeof user;
+    nextBefore: string | null;
     todos: Array<{
       id: string;
       category: string;
@@ -230,15 +238,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       createdAt: string;
     }>;
     unreadNotificationsCount: number;
-    todoTotalCount: number;
-    badgeCount: number;
   }>({
+    owner: null,
+    nextBefore: null,
     todos: [],
     notifications: [],
     unreadNotificationsCount: 0,
-    todoTotalCount: 0,
-    badgeCount: 0,
   });
+
+  // Never display, or append to, a previous account’s results after switching accounts/roles.
+  const notifData = inbox.owner === user ? inbox : {
+    todos: [], notifications: [], unreadNotificationsCount: 0, nextBefore: null,
+  };
+  const indicator = inbox.owner === user
+    ? notificationIndicator(notifData.unreadNotificationsCount, notifData.todos.length) : null;
 
   const [showPwdModal, setShowPwdModal] = useState(false);
   const minimumPassword = hasRole("new_teacher") ? 8 : 6;
@@ -247,52 +260,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [pwdErr, setPwdErr] = useState("");
   const [pwdSaving, setPwdSaving] = useState(false);
 
-  const fetchNotifications = React.useCallback(() => {
-    fetch("/api/notifications")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d && !d.error) {
-          setNotifData({
-            todos: d.todos || [],
-            notifications: d.notifications || [],
-            unreadNotificationsCount: d.unreadNotificationsCount || 0,
-            todoTotalCount: d.todoTotalCount || 0,
-            badgeCount: d.badgeCount || 0,
-          });
-        }
-      })
-      .catch(() => {});
-  }, []);
+  const fetchNotifications = React.useCallback(async (before?: string) => {
+    const request = ++notifRequest.current;
+    setNotifBusy(true);
+    setNotifError("");
+    try {
+      const query = before ? `?before=${encodeURIComponent(before)}` : "";
+      const response = await fetch("/api/notifications" + query, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (!Array.isArray(data.notifications) || !Array.isArray(data.todos) ||
+          !Number.isSafeInteger(data.unreadNotificationsCount) || data.unreadNotificationsCount < 0) throw new Error();
+      if (request !== notifRequest.current) return;
+      setNotifData(previous => ({
+        ...data, owner: user,
+        notifications: before && previous.owner === user && previous.nextBefore === before
+          ? [...previous.notifications, ...data.notifications] : data.notifications,
+      }));
+    } catch {
+      if (request === notifRequest.current) setNotifError("消息暂时没能加载，请刷新后再试。");
+    } finally {
+      if (request === notifRequest.current) setNotifBusy(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    if (pathname.startsWith("/settings")) {
-      setSettingsOpen(true);
-    }
-  }, [pathname]);
+    if (isSettingsActive) setSettingsOpen(true);
+  }, [pathname, isSettingsActive]);
 
   useEffect(() => {
     if (!user || pathname === "/login") return;
-    fetchNotifications();
+    void fetchNotifications();
+    return () => { notifRequest.current++; };
   }, [user, pathname, fetchNotifications]);
 
-  const handleMarkNotificationRead = async (id: string, linkUrl: string) => {
-    await fetch("/api/notifications", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id }),
-    }).catch(() => {});
-    setShowNotifModal(false);
-    fetchNotifications();
-    if (linkUrl) router.push(linkUrl);
-  };
-
-  const handleMarkAllRead = async () => {
-    await fetch("/api/notifications", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ markAll: true }),
-    });
-    fetchNotifications();
+  const markRead = async (body: { id: string } | { markAll: true }, linkUrl?: string) => {
+    if (notifBusy) return;
+    const request = ++notifRequest.current;
+    setNotifBusy(true);
+    setNotifError("");
+    try {
+      const response = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error();
+      if (request !== notifRequest.current) return;
+      if ("id" in body) setShowNotifModal(false);
+      void fetchNotifications();
+      if (linkUrl) router.push(linkUrl);
+    } catch {
+      if (request === notifRequest.current) {
+        setNotifBusy(false);
+        setNotifError("暂时无法确认已读状态，请刷新后再试。");
+      }
+    }
   };
 
   // 主导航（角色核心项）/「更多视角」折叠分组，登录信息加载前保持空数组以稳定 Hook 顺序
@@ -313,7 +336,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const visibleSettingsItems = user
     ? SETTINGS_SUB_ITEMS.filter((item) => item.isVisible?.(can) ?? can(item.permission))
     : [];
-  const isSettingsActive = pathname.startsWith("/settings");
+  const activeHref = activeNavHref(pathname, visibleNav);
+  const activeSetting = activeNavHref(pathname, visibleSettingsItems);
 
   const primaryHrefs = new Set(userRoles.flatMap((r) => ROLE_PRIMARY_NAV[r] ?? []));
   const primaryNavMatched = visibleNav.filter((item) => primaryHrefs.has(item.href));
@@ -322,14 +346,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     primaryNavMatched.length > 0
       ? visibleNav.filter((item) => !primaryHrefs.has(item.href))
       : [];
-  const isSecondaryActive = secondaryNav.some((item) =>
-    item.href === "/" ? pathname === "/" : pathname.startsWith(item.href)
-  );
+  const isSecondaryActive = secondaryNav.some((item) => item.href === activeHref);
 
   const [moreOpen, setMoreOpen] = useState(() => isSecondaryActive);
   useEffect(() => {
     if (isSecondaryActive) setMoreOpen(true);
-  }, [isSecondaryActive]);
+  }, [isSecondaryActive, activeHref]);
 
   if (pathname === "/login") {
     return <>{children}</>;
@@ -370,9 +392,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         setPwdErr(data.error || "修改密码失败");
         return;
       }
-      if (hasRole("new_teacher")) { await logout(); return; }
-      setPwdMsg("密码已更新");
+      setPwdMsg("密码已更新。其他设备需用新密码重新登录，公司登录不受影响。");
       setPwdForm({ oldPassword: "", newPassword: "", confirmPassword: "" });
+    } catch {
+      setPwdErr("未收到修改结果，请先用新密码重新登录核对。");
     } finally {
       setPwdSaving(false);
     }
@@ -425,10 +448,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {primaryNav.map((item) => {
           const Icon = item.icon;
-          const active =
-            item.href === "/"
-              ? pathname === "/"
-              : pathname.startsWith(item.href);
+          const active = item.href === activeHref;
           return (
             <Link
               key={item.href}
@@ -530,10 +550,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   >
                     {secondaryNav.map((item) => {
                       const Icon = item.icon;
-                      const active =
-                        item.href === "/"
-                          ? pathname === "/"
-                          : pathname.startsWith(item.href);
+                      const active = item.href === activeHref;
                       return (
                         <Link
                           key={item.href}
@@ -647,8 +664,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     </Link>
                     {visibleSettingsItems.map((sub) => {
                       const SubIcon = sub.icon;
-                      const active =
-                        pathname === sub.href || pathname.startsWith(sub.href + "/");
+                      const active = sub.href === activeSetting;
                       return (
                         <Link
                           key={sub.href}
@@ -776,13 +792,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 setShowNotifModal(true);
               }}
               aria-label="待办与通知中心"
+              aria-description={indicator?.label}
+              title={indicator?.label}
               className="btn-secondary relative size-9 p-0"
             >
               <Bell className="w-4 h-4" />
-              {notifData.badgeCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-(--danger-text) text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs">
-                  {notifData.badgeCount > 99 ? "99+" : notifData.badgeCount}
+              {indicator?.number ? (
+                <span aria-hidden="true" className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-(--danger-text) text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs">
+                  {indicator.number}
                 </span>
+              ) : indicator?.dot && (
+                <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-(--brand-text)" />
               )}
             </button>
             <ThemeSwitcher />
@@ -813,7 +833,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {children}
+          <ListVisits>{children}</ListVisits>
         </main>
       </div>
 
@@ -821,6 +841,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <ModalPortal open={showPwdModal} onClose={() => setShowPwdModal(false)} maxWidth="max-w-sm">
         <form onSubmit={handleChangePassword} className="space-y-4">
           <h2 className="text-base font-extrabold text-(--page-text)">修改登录密码</h2>
+          <p className="text-xs text-secondary">修改后保留当前登录，其他设备需用新密码重新登录。公司登录不受影响。</p>
           {pwdErr && (
             <div role="alert" className="p-2.5 rounded-xl surface-danger-soft text-xs font-semibold">
               {pwdErr}
@@ -901,33 +922,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="flex flex-wrap items-center gap-2">
               <Bell className="w-4 h-4 text-brand" />
               <h2 className="text-base font-extrabold text-(--page-text)">站内待办与消息中心</h2>
-              {notifData.badgeCount > 0 && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full surface-danger-soft font-bold">
-                  {notifData.badgeCount} 项提醒
-                </span>
-              )}
             </div>
             {notifData.unreadNotificationsCount > 0 && (
               <button
                 type="button"
-                onClick={handleMarkAllRead}
+                disabled={notifBusy}
+                onClick={() => markRead({ markAll: true })}
                 className="text-xs text-brand hover:underline font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
-                <CheckCheck className="w-3.5 h-3.5" /> 全部标为已读
+                <CheckCheck className="w-3.5 h-3.5" /> 全部动态标为已读
               </button>
             )}
           </div>
 
           <p className="text-xs text-secondary">
-            这里汇总了需要你回应或确认的协作事项，点击任意条目可直接前往处理。
+            点击待办前往处理。铃铛数字只表示未读消息，读完消息不会完成待办。
           </p>
+
+          {notifError && <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">
+            {notifError} <button type="button" className="underline" onClick={() => fetchNotifications()}>刷新消息</button>
+          </p>}
+          {notifBusy && <p role="status" className="text-xs text-muted">正在更新消息…</p>}
 
           <div className="space-y-2">
             <div className="text-xs font-bold text-secondary">
-              待你回应与处理 ({notifData.todos.length})
+              待办{indicator && `（${notifData.todos.length} 类）`}
             </div>
             {notifData.todos.length === 0 ? (
-              <EmptyState illustration="caught-up" compact title="当前管辖范围内暂无紧急待办事项" className="surface-subtle rounded-xl" />
+              !notifError && !notifBusy && <EmptyState illustration="caught-up" compact title="当前管辖范围内暂无紧急待办事项" className="surface-subtle rounded-xl" />
             ) : (
               <div className="space-y-1.5">
                 {notifData.todos.map((td) => (
@@ -965,17 +987,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
             <div className="text-xs font-bold text-secondary">
-              最新协作动态 ({notifData.notifications.length})
+              协作动态{indicator && `（已显示 ${notifData.notifications.length} 条 · 共 ${notifData.unreadNotificationsCount} 条未读）`}
             </div>
             {notifData.notifications.length === 0 ? (
-              <EmptyState illustration="caught-up" compact title="暂无站内推送消息" className="surface-subtle rounded-xl" />
+              !notifError && !notifBusy && <EmptyState illustration="caught-up" compact title="暂无站内推送消息" className="surface-subtle rounded-xl" />
             ) : (
               <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                 {notifData.notifications.map((n) => (
                   <button
                     key={n.id}
                     type="button"
-                    onClick={() => handleMarkNotificationRead(n.id, n.linkUrl)}
+                    disabled={notifBusy}
+                    onClick={() => markRead({ id: n.id }, n.linkUrl)}
                     className={`w-full text-left p-3 rounded-xl border text-xs hover:border-current motion-safe:transition-colors cursor-pointer space-y-1 ${
                       n.isRead
                         ? "bg-(--surface-card) border-(--border-subtle) text-secondary"
@@ -996,6 +1019,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {n.body && <div className="text-[11px] text-secondary line-clamp-2">{n.body}</div>}
                   </button>
                 ))}
+                {notifData.nextBefore && <button type="button" className="btn-secondary w-full text-xs"
+                  disabled={notifBusy} onClick={() => fetchNotifications(notifData.nextBefore ?? undefined)}>
+                  加载更早消息
+                </button>}
               </div>
             )}
           </div>

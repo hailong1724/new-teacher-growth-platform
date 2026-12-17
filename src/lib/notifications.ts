@@ -130,6 +130,7 @@ export async function notifyBusinessEvent(params: {
   severity?: "info" | "warning" | "urgent";
   targets: NotificationTarget[];
   webhookLines?: string[];
+  webhookLinkUrl?: string;
   skipWebhook?: boolean;
 }): Promise<void> {
   try {
@@ -156,7 +157,7 @@ export async function notifyBusinessEvent(params: {
         eventType: params.eventType,
         title: params.title,
         lines: params.webhookLines || [params.body],
-        linkPath: params.linkUrl,
+        linkPath: params.webhookLinkUrl ?? params.linkUrl,
       });
     }
   } catch (err) {

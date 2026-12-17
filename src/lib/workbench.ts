@@ -108,6 +108,10 @@ export function matchesQueueFilter(keys: Set<QueueKey>, filter: string): boolean
   return keys.has(filter as QueueKey);
 }
 
+export function practiceHref(teacherId: string, course: string) {
+  return `/teachers/${encodeURIComponent(teacherId)}?tab=mentor&course=${encodeURIComponent(course)}#practice`;
+}
+
 export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) {
   const { projects, role, approve, manageMentors, today, early, late } = options;
   return teachers.flatMap(t => {
@@ -152,11 +156,21 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
         label: plan.pending ? `待验证 ${plan.pending} 项` : plan.due ? `到期 ${plan.due} 项` : "待导师交接",
         href: link("mentor"), mine: false });
     }
-    const next = practice.find(item => item.owner === "项目") ?? practice[0];
-    if (next) {
-      const mine = next.owner === "项目" && !!options.managePractice;
-      actions.push({ key: "support", label: mine ? next.dueDate ? "处理复查" : "安排支持" : "查看支持",
-        href: link("mentor") + "#practice", mine });
+    // The first due task can belong to a mentor. Keep any separate project
+    // action (and its permission) scoped to the project-owned course.
+    const due = practice.find(p => p.due);
+    const projectTask = practice.find(p => p.owner === "项目");
+    const next = due ?? projectTask ?? practice[0];
+    const addSupport = (p: PracticeQueue[number], key: "support" | "recheck") => {
+      const mine = p.owner === "项目" && !!options.managePractice;
+      const action = mine ? p.dueDate ? "处理复查" : "安排支持" : p.dueDate ? "查看复查" : "查看支持";
+      actions.push({ key, label: `${p.course} · ${action}`, href: practiceHref(t.id, p.course), mine });
+    };
+    if (next && next !== projectTask && projectTask && options.managePractice) {
+      addSupport(next, "recheck");
+      addSupport(projectTask, "support");
+    } else if (next) {
+      addSupport(next, "support");
     }
     if (departed) {
       return [{ teacher:t, practice:[], project:t.project, tenure, date, actions:actions.filter(a=>a.key==="assist"),

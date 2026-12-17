@@ -1,5 +1,5 @@
 import type { TeachingMetrics, ProbationReview } from "@prisma/client";
-import { isCalendarDate } from "./retention";
+import { businessDate, isCalendarDate } from "./retention";
 
 export const measures = [
   {id:"trial",title:"体验课转化率",count:"trialCount",base:"trialBase",rate:"trialConversionRate",hit:"成交人数",total:"体验到课人数"},
@@ -17,6 +17,16 @@ export type MonthData=Pick<TeachingMetrics,Numeric|"complaintSummary"|"parentFee
 export function validMonth(period:string) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
 }
+// 业务日统一使用北京时间。异常月份只供有权限的人核对，不作为最新业绩。
+export function monthState(period:string, today=businessDate()) {
+  if(!validMonth(period) || period.startsWith("0000-")) return "invalid";
+  const current=today.slice(0,7);
+  return period>current?"future":period===current?"open":"closed";
+}
+export function reportedMonths<T extends {period:string}>(rows:T[],today:string) {
+  return rows.filter(m=>["open","closed"].includes(monthState(m.period,today)));
+}
+
 export function protectedMonth(r:Pick<ProbationReview,"status"|"supervisorDecision"|"approvedAt">|null,period:string) {
   if (r?.status==="待复核") return true;
   return r?.status==="已锁定" && !(r.supervisorDecision==="同意转正" &&
@@ -43,9 +53,11 @@ function read(v:unknown,rate=false) {
   return rate ? (n<=100?n:NaN) : (Number.isInteger(n) && n<=2147483647?n:NaN);
 }
 // 空导入单元格保留旧值。手工编辑可以清空；人数成对更新，防止跨版本拼接。
-export function parseReport(raw:Record<string,unknown>,sheet=false) {
+export function parseReport(raw:Record<string,unknown>,sheet=false,today=businessDate()) {
   const period=String(sheet?raw["月份"]||raw["统计周期"]||"":raw.period??"").trim();
-  if(!validMonth(period)) return {error:"请填写有效月份 YYYY-MM"} as const;
+  const state=monthState(period,today);
+  if(state==="invalid") return {error:"请填写有效月份 YYYY-MM"} as const;
+  if(state==="future") return {error:"不能把未来月份作为实绩，请选择 "+today.slice(0,7)+" 或以前的月份。"} as const;
   const data:Partial<Omit<MonthData,"period">>={};
   for(const [k,title] of counts) {
     const value=sheet?raw[title]??raw[title.replace("学员","")]??raw[title+"次数"]:raw[k];

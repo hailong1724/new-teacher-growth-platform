@@ -112,17 +112,56 @@ function extractTextOperators(chunk: string): string[] {
   return tokens;
 }
 
+const MAX_PDF_TEXT_CHARS = 250_000;
+
+function isPrintableOrCjkChar(code: number): boolean {
+  return (
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    (code >= 32 && code <= 126) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
+}
+
+function printableRatio(text: string): number {
+  if (!text) return 0;
+  let good = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (isPrintableOrCjkChar(text.charCodeAt(i))) good++;
+  }
+  return good / text.length;
+}
+
 /**
- * 零外部原生依赖提取 PDF 文本（支持明文流、FlateDecode 压缩流及 UTF-8/UTF-16BE 文本片段）。
+ * 零外部原生依赖提取 PDF 文本（跳过图片与字库二进制流，支持压缩文本流及 UTF-8/UTF-16BE 片段）。
  */
 export function extractTextFromPdfBuffer(buffer: Buffer): string {
   const chunks: string[] = [];
   const latin = buffer.toString("latin1");
+  let totalLen = 0;
 
-  // 1. 解析 PDF stream ... endstream 块
+  const pushChunk = (candidate: string) => {
+    const trimmed = candidate.trim();
+    if (!trimmed || printableRatio(trimmed) < 0.35) return;
+    if (totalLen >= MAX_PDF_TEXT_CHARS) return;
+    const slice = trimmed.slice(0, MAX_PDF_TEXT_CHARS - totalLen);
+    chunks.push(slice);
+    totalLen += slice.length;
+  };
+
+  // 1. 解析 PDF stream ... endstream 块，先检查前序字典跳过图像与嵌入字体流
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\n?endstream/g;
   let match: RegExpExecArray | null;
   while ((match = streamRegex.exec(latin)) !== null) {
+    if (totalLen >= MAX_PDF_TEXT_CHARS) break;
+    const dictWindow = latin.slice(Math.max(0, match.index - 240), match.index);
+    if (/\/Subtype\s*\/Image|\/FontFile\d?|\/DCTDecode|\/JPXDecode/i.test(dictWindow)) {
+      continue;
+    }
+
     const rawStream = Buffer.from(match[1], "latin1");
     let decodedText = "";
     try {
@@ -138,20 +177,23 @@ export function extractTextFromPdfBuffer(buffer: Buffer): string {
     }
     const ops = extractTextOperators(decodedText);
     if (ops.length > 0) {
-      chunks.push(ops.join("\n"));
+      pushChunk(ops.join("\n"));
     } else if (/[\u4e00-\u9fa5]/.test(decodedText)) {
-      chunks.push(decodedText);
+      pushChunk(decodedText);
     }
   }
 
   // 2. 兜底提取全文中直接可读文本操作符与 UTF-8 片段
-  const utf8Whole = buffer.toString("utf8");
-  const topOps = extractTextOperators(utf8Whole);
-  if (topOps.length > 0) {
-    chunks.push(topOps.join("\n"));
-  }
-  if (chunks.length === 0) {
-    chunks.push(utf8Whole.replace(/[^\u4e00-\u9fa5a-zA-Z0-9*.:：\-/%\s\n]/g, " "));
+  if (totalLen < MAX_PDF_TEXT_CHARS) {
+    const utf8Whole = buffer.toString("utf8");
+    const topOps = extractTextOperators(utf8Whole);
+    if (topOps.length > 0) {
+      pushChunk(topOps.join("\n"));
+    }
+    if (chunks.length === 0) {
+      const cleaned = utf8Whole.replace(/[^\u4e00-\u9fa5a-zA-Z0-9*.:：\-/%\s\n]/g, " ");
+      pushChunk(cleaned);
+    }
   }
 
   return chunks.join("\n");
@@ -163,7 +205,7 @@ function escapeRegExp(s: string): string {
 
 function matchScoreForLabel(text: string, label: string): number | undefined {
   const esc = escapeRegExp(label);
-  const re = new RegExp(`${esc}\\s*[:：\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)`, "i");
+  const re = new RegExp(`${esc}\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]+)?)`, "i");
   const m = re.exec(text);
   if (!m) return undefined;
   const val = Number(m[1]);
@@ -178,21 +220,11 @@ export function parseBeisenGpiText(text: string): ParsedGpiResult {
   const normalized = text.replace(/\r/g, "\n");
   const warnings: string[] = [];
 
-  let recommendation = "比较推荐";
-  if (/强烈推荐/.test(normalized)) recommendation = "强烈推荐";
-  else if (/比较推荐/.test(normalized)) recommendation = "比较推荐";
-  else if (/谨慎推荐/.test(normalized)) recommendation = "谨慎推荐";
-  else if (/不推荐/.test(normalized)) recommendation = "不推荐";
-
-  let riskLevel = "低";
-  const riskMatch = /(?:心理风险等级|心理风险|风险等级)\s*[:：]?\s*(高|中|低)/i.exec(normalized);
-  if (riskMatch) {
-    riskLevel = riskMatch[1];
-  } else if (/高风险/.test(normalized)) {
-    riskLevel = "高";
-  } else if (/中风险/.test(normalized)) {
-    riskLevel = "中";
-  }
+  // A blank scan or a legend listing all grades is not a recommendation.
+  const grades = new Set(Array.from(normalized.matchAll(/(?:推荐等级|推荐程度|推荐结论|综合建议)\s*[:：]?\s*(强烈推荐|比较推荐|谨慎推荐|不推荐)/g), m => m[1]));
+  const recommendation = grades.size === 1 ? [...grades][0] : "";
+  const risks = new Set(Array.from(normalized.matchAll(/(?:心理风险等级|心理风险|风险等级)\s*[:：]?\s*(高|中|低)/gi), m => m[1]));
+  const riskLevel = risks.size === 1 ? [...risks][0] : "";
 
   const baseScore =
     matchScoreForLabel(normalized, "教师基础分") ??
@@ -252,4 +284,37 @@ export function parseBeisenGpiText(text: string): ParsedGpiResult {
     matchedCount,
     warnings,
   };
+}
+
+/**
+ * 从北森 GPI 文本中提取主要行为特点与工作表现摘要，供非数字字体报告留存文字参考。
+ */
+export function extractGpiNarrativeSummary(text: string): string {
+  const normalized = text.replace(/\r/g, "\n").replace(/[ \t]+/g, " ");
+  const lines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const segments: string[] = [];
+  const validityMatch = normalized.match(/作答有效性[:：]\s*(高|中|低)/);
+  if (validityMatch) {
+    segments.push(`作答有效性：${validityMatch[1]}`);
+  }
+
+  const sectionKeys = ["工作执行", "解决问题", "协同合作", "压力应对"];
+  for (const key of sectionKeys) {
+    const idx = lines.findIndex((l) => l === key || l.startsWith(`${key} `));
+    if (idx >= 0) {
+      const detail =
+        lines[idx].length > key.length + 2
+          ? lines[idx].slice(key.length).trim()
+          : (lines[idx + 1] || "").trim();
+      if (detail && /[\u4e00-\u9fa5]/.test(detail)) {
+        segments.push(`${key}：${detail.slice(0, 80)}`);
+      }
+    }
+  }
+
+  return segments.join("；");
 }

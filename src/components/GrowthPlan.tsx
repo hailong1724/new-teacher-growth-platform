@@ -8,7 +8,7 @@ import { goalSources, growthStages, openGoals } from "@/lib/growth";
 import { BentoCard, InfoTip, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 type Handoff = {
-  mentorName: string; receipt: { actorName: string; createdAt: string } | null;
+  mentorName: string; review?: boolean; receipt: { actorName: string; createdAt: string } | null;
   background: string; communication: string; testScore?: number; round: number;
   camp?: string; campStatus?: string; focus: string[];
   examStrengths: string[]; examFocus: string[]; campStrengths: string[]; campFocus: string[];
@@ -47,7 +47,8 @@ function HandoffPanel({ handoff: h, write, receive, draft }: {
   return <div className="border-b border-(--border-subtle) pb-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 text-base font-bold"><CheckCheck size={18} className="text-(--growth-text)"/>带教交接</h2>
-      {h.receipt ? <span className="text-xs font-medium text-(--growth-text)">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认接棒</span>
+      {h.review ? <span className="text-xs text-(--warm-text)">请导师主管核对员工身份和项目分工，必要时重新分配。</span>
+        : h.receipt ? <span className="text-xs font-medium text-(--growth-text)">{h.receipt.actorName} · {day(h.receipt.createdAt)} 已确认接棒</span>
         : write ? <button type="button" className={secondary} onClick={receive}>确认接棒</button>
         : <span className="text-xs text-(--warm-text)">{h.mentorName ? `待 ${h.mentorName} 确认` : "待分配导师"}</span>}
     </div>

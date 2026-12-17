@@ -1,0 +1,147 @@
+.identity {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem 1.5rem;
+  border-radius: var(--card-radius) var(--card-radius) 0 0;
+  background: linear-gradient(112deg,
+    color-mix(in oklab, var(--brand-soft) 58%, var(--surface-subtle)),
+    color-mix(in oklab, var(--surface-card) 48%, var(--brand-soft)));
+}
+
+.orbits {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: -1;
+  width: min(30%, 19rem);
+  color: var(--brand-color);
+  opacity: .25;
+}
+
+.portrait, .dot, .seal {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--brand-strong);
+  color: var(--surface-card);
+}
+.portrait {
+  width: 4rem;
+  height: 4rem;
+  border-radius: 1.15rem;
+}
+
+/* Reuse the keyboard and pressed-state behavior of the existing section selector. */
+.tabs {
+  background: transparent;
+  border: 0;
+  gap: 1.25rem;
+  padding: 0;
+}
+.tabs > button {
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: .25rem;
+  border-radius: .25rem;
+}
+.tabs > button[aria-pressed="true"] > span {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: inset 0 -3px var(--brand-color);
+}
+
+.steps {
+  margin-top: .75rem;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .75rem;
+}
+.steps > li { display: flex; align-items: center; gap: .625rem; }
+.steps > li:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-strong);
+}
+.dot {
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  border-radius: 50%;
+  font-size: .75rem;
+  font-weight: 600;
+}
+.steps [data-state="done"] .dot {
+  background: var(--brand-strong);
+  color: var(--surface-card);
+  border-color: var(--brand-strong);
+}
+.steps [aria-current="step"] .dot {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  border: 2px solid var(--brand-color);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.steps [aria-current="step"] p:last-child { color: var(--warm-text); }
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+}
+.outcome, .metric {
+  padding: 1rem;
+  border-radius: .8rem;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in oklab, var(--surface-subtle) 55%, var(--surface-card));
+  overflow-wrap: anywhere;
+}
+.outcome { display: flex; gap: .75rem; align-items: flex-start; }
+.seal {
+  width: 2.625rem;
+  height: 2.625rem;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.outcome[data-passed="true"] {
+  background: color-mix(in oklab, var(--brand-soft) 68%, var(--growth-soft));
+  border-color: var(--brand-soft-border);
+  color: var(--brand-strong);
+}
+.outcome[data-passed="true"] .seal { background: var(--brand-strong); }
+.metric dd:first-of-type { display: flex; align-items: center; min-height: 2.25rem; }
+
+@media (max-width: 47.99rem) {
+  .steps, .overview { gap: .5rem; }
+  .steps { margin-top: .5rem; }
+  .steps > li { position: relative; flex-direction: column; gap: .25rem; text-align: center; }
+  .steps > li:not(:last-child)::after {
+    position: absolute;
+    left: calc(50% + 1.1rem);
+    width: calc(100% - 1.7rem);
+    top: .875rem;
+  }
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .outcome { grid-column: 1 / -1; align-items: center; }
+  .metric, .outcome { padding: .625rem .75rem; }
+  .metric dd:first-of-type { min-height: 1.75rem; }
+}
+@media (max-width: 39.99rem) {
+  .identity { padding: .875rem; gap: .625rem; align-items: flex-start; }
+  .portrait { height: 2.5rem; width: 2.5rem; border-radius: .75rem; }
+  .orbits { opacity: .14; }
+  .tabs { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
+  .tabs > button[aria-pressed="true"] > span { background: var(--brand-soft); }
+}
+@media (max-width: 22.49rem) {
+  .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .steps > li:nth-child(2)::after { display: none; }
+}
+

@@ -1,7 +1,12 @@
+import { withRoleProjects } from "@/lib/role-project-store";
+import { confirmedScope } from "@/lib/role-projects";
 import { qualityCheck, type QualityCheck } from "@/lib/quality";
 import { teacherDepartureKey, validDeparture } from "@/lib/departure";
 import { careerEntry } from "@/lib/career";
 import { businessDate } from "@/lib/retention";
+import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
+import { probationDecisionVersion, reviewSnapshot } from "@/lib/probation-decision";
+import { probationReviewVersion, probationSubmissionWindow, shiftProbationDate } from "@/lib/probation-schedule";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -12,6 +17,7 @@ import {
   classifyChurnWindow,
 } from "@/lib/domain";
 import {
+  canAccessTeacher,
   canMentorTeacher,
   canSuperviseTeacherProject,
   getSessionUser,
@@ -44,11 +50,30 @@ function parseHistory(raw?: string | null): HistoryEntry[] {
   }
 }
 
-function addDays(dateStr: string, days: number): string {
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+// 技术维护从一个已绑定账号核对一张单据。绝不把档案、分数、审批意见或历史交给账号页。
+export async function GET(req: NextRequest) {
+  try {
+    const user = await getSessionUser();
+    if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
+    if (!userHasRole(user, "sys_admin") || !user.technicalPermissions?.includes("unlock_locked_records"))
+      return NextResponse.json({ error: "无权核对锁定单据" }, { status: 403 });
+    const accountId = req.nextUrl.searchParams.get("accountId");
+    if (!accountId) return NextResponse.json({ error: "请选择一个已绑定的账号。" }, { status: 400 });
+    const account = await prisma.user.findUnique({
+      where: { id: accountId },
+      select: { teacherProfile: { select: {
+        id: true, name: true, project: true, candidateCode: true, probationReview: true,
+      } } },
+    });
+    const teacher = account?.teacherProfile;
+    if (!teacher) return NextResponse.json({ error: "账号绑定已变化，请刷新。" }, { status: 409 });
+    const { probationReview: review, ...target } = teacher;
+    return NextResponse.json({ target, locked: review?.status === "已锁定",
+      ...(review?.status === "已锁定" ? { unlockVersion: probationDecisionVersion(review) } : {}) },
+      { headers: { "Cache-Control": "private, no-store" } });
+  } catch {
+    return NextResponse.json({ error: "暂时无法核对转正单，请稍后重试。" }, { status: 500 });
+  }
 }
 
 /**
@@ -75,18 +100,30 @@ export async function POST(req: NextRequest) {
     const nowTime = new Date().toISOString().slice(0, 16).replace("T", " ");
     const actorRoleLabel = user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/");
     const history = parseHistory(existing?.reviewHistoryJson);
+    const staleDecision = () => NextResponse.json(
+      { error: "评估内容已变化，请保留审批意见，刷新核对导师最新评估后再处理。" }, { status: 409 }
+    );
 
+    if (teacher.stage === OFFER_WITHDRAWN) {
+      return NextResponse.json({ error: "这份档案已登记放弃入职，不进入转正流程。" }, { status: 409 });
+    }
     const departed = teacher.churnRecord || CHURN_STAGES.some(stage => stage === teacher.stage);
     const mustRevert = () => NextResponse.json({error:"该新师已离职，如需更正请先撤销离职归档"}, {status:409});
 
     // 解锁已锁定评估
     if (step === "admin_unlock") {
-      if (!userHasPermission(user, "unlock_locked_records")) {
-        return NextResponse.json({ error: "仅总监、教管经理或系统管理员可执行留痕解锁" }, { status: 403 });
+      const technical = userHasRole(user, "sys_admin") && user.technicalPermissions?.includes("unlock_locked_records");
+      if (!userHasPermission(user, "unlock_locked_records") || (!technical && !canAccessTeacher(user, teacher))) {
+        return NextResponse.json({ error: "请联系总监、教管经理或系统管理员解锁" }, { status: 403 });
       }
       if (departed) return mustRevert();
       if (!existing || existing.status !== "已锁定") {
         return NextResponse.json({ error: "当前评估未处于已锁定状态" }, { status: 400 });
+      }
+      const maintenance = !canAccessTeacher(user, teacher) || body.accountId !== undefined;
+      if (maintenance && (!technical || typeof body.accountId !== "string" ||
+          body.unlockVersion !== probationDecisionVersion(existing))) {
+        return NextResponse.json({ error: "请在账号页重新核对这张转正单。" }, { status: 409 });
       }
       const unlockReason = String(body.reason || "").trim();
       if (!unlockReason) {
@@ -107,7 +144,9 @@ export async function POST(req: NextRequest) {
 
       const review = await prisma.$transaction(async tx => {
         const review = await tx.probationReview.update({
-          where: { teacherId, status:"已锁定" },
+          where: { teacherId, ...reviewSnapshot(existing),
+            ...(maintenance ? { teacher: { is: { user: { is: { id: body.accountId } } } } } : {}),
+          },
           data: {
             status: "待主管审批",
             supervisorDecision: "待审批",
@@ -132,7 +171,7 @@ export async function POST(req: NextRequest) {
 
         return review;
       });
-      return NextResponse.json({ review });
+      return NextResponse.json({ review: { id: review.id, teacherId: review.teacherId, status: review.status } });
     }
 
     if (existing?.status === "已锁定") {
@@ -147,12 +186,19 @@ export async function POST(req: NextRequest) {
 
     // Step 1: 导师提交 / 退回重提 / 延期新一轮提交
     if (step === "mentor_submit") {
-      if (!userHasPermission(user, "submit_probation") || !canMentorTeacher(user, teacher)) {
+      if (!userHasPermission(user, "submit_probation") || !canMentorTeacher(user, teacher, "submit_probation")) {
         return NextResponse.json({ error: "无权代提交该新师的带教转正初评" }, { status: 403 });
       }
       if (departed) return mustRevert();
       if (existing?.status==="待复核")
         return NextResponse.json({error:"请先由复核人退回重评"}, {status:400});
+      const window = probationSubmissionWindow(existing, today);
+      if (window.state !== "open") {
+        return NextResponse.json({ error: window.message, code: window.state }, { status: 409 });
+      }
+      if (body.reviewVersion !== undefined && body.reviewVersion !== probationReviewVersion(existing)) {
+        return NextResponse.json({ error: "评估轮次或观察日期已更新，请先保留填写内容，刷新核对后再提交。" }, { status: 409 });
+      }
       const mScore = Number(body.mentorScore) || 0;
       const bScore = existing?.businessScore ?? 0;
       const dScore = existing?.dailyScore ?? 0;
@@ -180,7 +226,10 @@ export async function POST(req: NextRequest) {
       ];
 
       const review = await prisma.probationReview.upsert({
-        where: { teacherId, status:existing?.status ?? "草稿", round:existing?.round ?? 1 },
+        where: {
+          teacherId,
+          ...(existing ? reviewSnapshot(existing) : { status: "草稿", round: 1 }),
+        },
         update: {
           status: "待主管审批",
           mentorScore: mScore,
@@ -241,6 +290,7 @@ export async function POST(req: NextRequest) {
       if (!existing || !canReturn) {
         return NextResponse.json({ error: "当前状态或角色不能退回重评" }, { status: 400 });
       }
+      if (body.decisionVersion !== probationDecisionVersion(existing)) return staleDecision();
       const returnReason = String(body.supervisorComment || body.reason || "").trim();
       if (!returnReason) {
         return NextResponse.json({ error: "退回导师重评必须说明退回原因" }, { status: 400 });
@@ -258,7 +308,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const review = await prisma.probationReview.update({
-        where: { teacherId, status:existing.status, round:existing.round },
+        where: { teacherId, ...reviewSnapshot(existing) },
         data: {
           status: "已退回重评",
           supervisorDecision: "退回重评",
@@ -270,9 +320,9 @@ export async function POST(req: NextRequest) {
       if (teacher.mentorId) {
         const mentorUser = await prisma.user.findFirst({
           where: { mentorProfileId: teacher.mentorId, isActive: true },
-          select: { id: true },
+          select: { id:true, role:true, rolesJson:true, project:true, projectsJson:true },
         });
-        if (mentorUser) {
+        if (mentorUser && (confirmedScope(await withRoleProjects(prisma,mentorUser))?.mentor.includes(teacher.project) ?? true)) {
           await notifyBusinessEvent({
             eventType: "probation_returned",
             title: `转正评估已退回重评：${teacher.name}`,
@@ -315,6 +365,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (body.decisionVersion !== probationDecisionVersion(existing)) return staleDecision();
       const {businessScore:bScore, dailyScore:dScore}=body;
       if (![bScore,dScore].every(v=>typeof v==="number" && Number.isFinite(v) && v>=0 && v<=100))
         return NextResponse.json({error:"请明确填写授课转化分和项目日常分，范围为 0 至 100"}, {status:400});
@@ -342,7 +393,10 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({error:"请在审批意见中说明客诉或资料缺口的核实依据"}, {status:400});
 
       const extendDays = decision === "延期" ? Math.max(7, Number(body.extendDays) || 30) : 0;
-      const extendUntil = decision === "延期" ? addDays(today, extendDays) : null;
+      const extendUntil = decision === "延期" ? shiftProbationDate(today, extendDays) : null;
+      if (decision === "延期" && !extendUntil) {
+        return NextResponse.json({ error: "请填写有效的整数延期天数，以便确定观察截止日。" }, { status: 400 });
+      }
       const nextStatus = needsSecondReview
         ? "待复核"
         : decision === "延期"
@@ -370,7 +424,7 @@ export async function POST(req: NextRequest) {
         const fresh = await tx.teachingMetrics.findMany({where:{teacherId}});
         if (JSON.stringify(qualityCheck(fresh,teacher.onboardDate,existing,today))!==JSON.stringify(quality)) return null;
         const review = await tx.probationReview.update({
-          where: { teacherId, status:existing.status, round:existing.round },
+          where: { teacherId, ...reviewSnapshot(existing) },
           data: {
             status: nextStatus,
             businessScore: bScore,

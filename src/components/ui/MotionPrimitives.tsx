@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 
 export function PageWrapper({
@@ -174,6 +174,16 @@ export function ScoreRing({
   );
 }
 
+const openDialogs: HTMLElement[] = [];
+const dialogFocusable = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [tabindex], [contenteditable="true"]';
+
+function dialogStops(dialog: HTMLElement) {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(dialogFocusable)).filter(
+    (el) => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert], [aria-hidden=true]") &&
+      el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible"
+  );
+}
+
 export function ModalPortal({
   open,
   onClose,
@@ -187,14 +197,94 @@ export function ModalPortal({
 }) {
   const reduce = useReducedMotion();
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  const titleId = useId();
+  useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
+
+  // Remember the trigger before React mounts an auto-focused child.
+  useLayoutEffect(() => {
+    if (open) return;
+    const remember = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const focusTarget = event.type === "pointerdown"
+        ? target.closest<HTMLElement>(dialogFocusable) : target;
+      if (focusTarget) opener.current = focusTarget;
     };
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      opener.current = document.activeElement;
+    }
+    document.addEventListener("focusin", remember);
+    document.addEventListener("pointerdown", remember, true);
+    return () => {
+      document.removeEventListener("focusin", remember);
+      document.removeEventListener("pointerdown", remember, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    dialog.inert = false;
+    const namedPanel = dialog.querySelector<HTMLElement>('[role="dialog"],[role="alertdialog"]');
+    if (namedPanel) {
+      // A few callers already name their inner panel; keep only one dialog role.
+      for (const attr of ["role", "aria-modal", "aria-label", "aria-labelledby"]) dialog.removeAttribute(attr);
+    } else {
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "对话框");
+    }
+    const heading = namedPanel ? null : dialog.querySelector<HTMLElement>("h1,h2,h3,h4,h5,h6,[role=heading]");
+    if (heading) {
+      if (!heading.id) heading.id = titleId;
+      dialog.setAttribute("aria-labelledby", heading.id);
+    } else {
+      dialog.removeAttribute("aria-labelledby");
+    }
+    const activeElement = document.activeElement;
+    const previous = opener.current || (activeElement instanceof HTMLElement &&
+      activeElement !== document.body && !dialog.contains(activeElement) ? activeElement : null);
+    openDialogs.push(dialog);
+    const isTop = () => openDialogs.at(-1) === dialog;
+    const focusFirst = () => (dialogStops(dialog)[0] || dialog).focus({ preventScroll: true });
+    if (!dialog.contains(document.activeElement)) focusFirst();
+    const onFocus = (event: FocusEvent) => {
+      if (isTop() && !dialog.contains(event.target as Node)) focusFirst();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!isTop()) return;
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const stops = dialogStops(dialog);
+      const active = document.activeElement;
+      if (!stops.length || !stops.includes(active as HTMLElement) ||
+          (event.shiftKey ? active === stops[0] : active === stops.at(-1))) {
+        event.preventDefault();
+        ((event.shiftKey ? stops.at(-1) : stops[0]) || dialog).focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("focusin", onFocus);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      window.removeEventListener("keydown", onKey);
+      const wasTop = isTop();
+      const index = openDialogs.lastIndexOf(dialog);
+      if (index !== -1) openDialogs.splice(index, 1);
+      dialog.inert = true;
+      if (wasTop && previous?.isConnected && !previous.matches(":disabled") && !previous.closest("[inert]")) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [open, titleId]);
 
   return (
     <AnimatePresence>
@@ -202,12 +292,17 @@ export function ModalPortal({
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
+          exit={{ opacity: 0, pointerEvents: "none" }}
           transition={{ duration: reduce ? 0 : 0.12 }}
-          onClick={onClose}
+          onClick={() => { if (openDialogs.at(-1) === dialogRef.current) closeRef.current(); }}
           className="fixed inset-0 z-50 bg-(--scrim) backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
         >
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="对话框"
+            tabIndex={-1}
             initial={reduce ? { opacity: 1 } : { opacity: 0.92, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}

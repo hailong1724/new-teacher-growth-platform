@@ -1,10 +1,17 @@
 "use client";
 
+import { isAnsweredClosure, supportRequestFingerprint, supportRequestPayload, teacherSupportHref } from "@/lib/support-ticket";
+import { businessDate } from "@/lib/retention";
+import type { ExamFeedback } from "@/lib/exam-feedback";
+import { mentorshipDay } from "@/lib/mentorship-day";
+import { TeacherSupportHistory, type TeacherSupportItem } from "@/components/TeacherSupportHistory";
 import { AdaptationCheck } from "@/components/AdaptationCheck";
+import { primaryLabel, reflectionDay, useTrainerRead, type PrimaryContact } from "@/app/preservice/useTrainerRead";
 import { useAuth } from "@/components/AuthContext";
 import { GrowthPlan } from "@/components/GrowthPlan";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   BookOpen,
@@ -28,7 +35,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
-import { CelebrateBurst, PageWrapper, ScoreRing } from "@/components/ui/MotionPrimitives";
+import { CelebrateBurst, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { SproutGrowthPath } from "@/components/ui/Illustrations";
 import {
   BentoCard,
@@ -42,6 +49,7 @@ import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import type { CohortLike } from "@/lib/project-cohort";
 import { CHURN_STAGES, LOSS_STAGES, SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
 import { displayStageLabel } from "@/lib/ui-copy";
+import { getTeacherJourneyStep, teacherJourneySteps } from "@/lib/teacher-journey";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
 const PREP_CHECKLIST_ITEMS = [
@@ -61,20 +69,8 @@ const RESOURCE_CATEGORY_STYLE: Record<string, string> = {
   入职指引: "surface-subtle text-secondary",
 };
 
-interface SupportTicket {
-  id: string;
-  category: string;
-  content: string;
-  hideFromMentor: boolean;
-  isAnonymous?: boolean;
-  status: string;
-  handlerName: string;
-  replyToTeacher: string;
-  resolvedAt: string | null;
-  createdAt: string;
-}
-
 interface MyProfile {
+  selfCheckin?: {canCheckin:boolean; reason:string; mentorStatus:string; canContact:boolean};
   id: string;
   name: string;
   project: string;
@@ -87,7 +83,6 @@ interface MyProfile {
   trainingRound?: number;
   admissionGate?: string;
   finalDecisionStatus?: string;
-  finalDecisionNote?: string;
   hrVerifyNote?: string;
   radarMentorAvg?: number | null;
   submissions?: Array<{
@@ -119,6 +114,7 @@ interface MyProfile {
     actorName: string;
     createdAt: string;
   }>;
+  learningScores?: { points:number|null; subject:number|null };
   preService?: {
     day1Attendance: number;
     day1Task: number;
@@ -133,14 +129,7 @@ interface MyProfile {
     focusTagsJson?: string;
     first4WeeksFocus?: string;
   } | null;
-  finalExams?: Array<{
-    teachingContent: string;
-    teachingForm: string;
-    teachingState: string;
-    grade: string;
-    strengths?: string;
-    improvements?: string;
-  }>;
+  examFeedback?: ExamFeedback[];
   probationReview?: {
     status: string;
     extendUntil?: string | null;
@@ -165,22 +154,10 @@ interface MyProfile {
   }>;
 }
 
-const RUBRIC_SCORE_MAP: Record<string, number> = {
-  优秀: 95,
-  合格: 80,
-  不合格: 55,
-};
-
-function getStageStepIndex(stage: string): number {
-  if (stage === "待入营" || stage === "二培待分班") return 0;
-  if (stage === "职前培训中" || stage === PRESERVICE_LOSS) return 1;
-  if (["待总监审批", "待人力核验", "待校长终审", "待入职"].includes(stage)) return 2;
-  if (stage === "岗前培训中" || stage === "项目试用期") return 3;
-  if (stage === "独立阶段") return 4;
-  return 0;
-}
+type PreserviceFormContext = { cohortId: string; trainingRound: number };
 
 interface MyCampHighlight {
+  participation:string;
   campName: string;
   teamName: string;
   totalEarned: number;
@@ -188,14 +165,63 @@ interface MyCampHighlight {
   hasPassCard: boolean;
 }
 
+function PreServiceContacts({ account, cohortId, round }: { account: string; cohortId: string; round: number }) {
+  const { data, failed, reload } = useTrainerRead<{ contact: PrimaryContact | null }>(
+    JSON.stringify([account, cohortId, round]), "view=self",
+  );
+  const contact = data?.contact;
+  const changed = contact && (contact.cohortId !== cohortId || contact.round !== round);
+  if (failed || changed) return (
+    <div role="alert" className="surface-danger-soft flex flex-wrap items-center gap-2 rounded-xl p-3 text-xs">
+      {changed ? "培训期次有变化，请刷新页面核对本期培训师。" : "暂时没查到本期培训师，急事可以先找师训老师。"}
+      {!changed && <button type="button" className="btn-secondary" onClick={reload}>重试</button>}
+    </div>
+  );
+  return (
+    <BentoCard as="section" ariaLabel="职前培训联系人" padding="sm" className="grid gap-3 text-xs sm:grid-cols-2">
+      <div className="min-w-0 wrap-anywhere">
+        <h2 className="text-sm font-semibold">本期培训师 · {contact ? primaryLabel(contact) : data ? "待安排" : "正在查询…"}</h2>
+        <p className="mt-1 text-secondary">{contact?.trainerName
+          ? "作业、磨课和心得可以找这位老师。实际点评人见每条批注。"
+          : "有作业或磨课问题，可以先找师训老师。"}</p>
+      </div>
+      <div className="min-w-0 wrap-anywhere">
+        <h2 className="text-sm font-semibold">班务与调期 · {contact?.opsOwnerName || "师训老师"}</h2>
+        <p className="mt-1 text-secondary">排课和调期可以找师训老师。请假仍在下方提交。</p>
+      </div>
+    </BentoCard>
+  );
+}
+
 export default function MyGrowthPage() {
+  const {user} = useAuth();
+  return <Suspense fallback={<p className="text-secondary py-12 text-center text-sm">正在打开你的成长主页…</p>}>
+    <MyGrowthContent key={JSON.stringify([user?.id,user?.teacherProfileId])} />
+  </Suspense>;
+}
+
+function MyGrowthContent() {
+  const router = useRouter();
+  const requestedReply = useSearchParams().get("reply") || "";
+  const requestedTicket = useSearchParams().get("ticket") || "";
   const [me, setMe] = useState<MyProfile | null>(null);
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [history, setHistory] = useState<{
+    owner?: string; status: "loading" | "ready" | "error"; records: TeacherSupportItem[];
+  }>({status:"loading", records:[]});
+  const historySequence = useRef(0);
   const [campHighlight, setCampHighlight] = useState<MyCampHighlight | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [profileFailed,setProfileFailed] = useState(false);
+  const profileSeq = useRef(0);
+  const inFlight = useRef(new Set<string>());
+  const attempts = useRef(new Map<string,string>());
+  const [sending,setSending] = useState({reflection:false,leave:false});
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState("");
   const [checkingIn, setCheckingIn] = useState(false);
+  const [checkinError, setCheckinError] = useState("");
+  const checkinFlight = useRef<symbol | null>(null);
+  const checkinAttempts = useRef(new Map<string, string>());
   const [doneMsg, setDoneMsg] = useState("");
   const [justCheckedIn, setJustCheckedIn] = useState(false);
   const [justFinishedPrep, setJustFinishedPrep] = useState(false);
@@ -207,13 +233,20 @@ export default function MyGrowthPage() {
   });
   const [ticketSubmitting, setTicketSubmitting] = useState(false);
   const [ticketMsg, setTicketMsg] = useState("");
+  const [lastSentTicket, setLastSentTicket] = useState("");
+  const [ticketError, setTicketError] = useState("");
+  const [ticketUncertain, setTicketUncertain] = useState(false);
+  const ticketFlight = useRef<symbol | null>(null);
+  const ticketAttempt = useRef<{owner:string; fingerprint:string; key:string} | null>(null);
   const [reflectionForm, setReflectionForm] = useState({
     dayLabel: "Day1",
     courseTitle: "",
     content: "",
   });
+  const reflectionContext = useRef<PreserviceFormContext | null>(null);
+  const leaveContext = useRef<PreserviceFormContext | null>(null);
   const [leaveForm, setLeaveForm] = useState({
-    leaveDate: new Date().toISOString().slice(0, 10),
+    leaveDate: businessDate(),
     reason: "",
     proofNote: "",
   });
@@ -226,16 +259,63 @@ export default function MyGrowthPage() {
   const [prepDone, setPrepDone] = useState<boolean[]>([]);
 
   const { user } = useAuth();
+  const openSupport = (id?: string) => {
+    setTab("tools");
+    router.replace(teacherSupportHref(id), { scroll: false });
+    window.setTimeout(() => document.getElementById("my-support-tickets")?.scrollIntoView({ block: "start" }), 80);
+  };
+  useEffect(() => {
+    if (requestedTicket) setTab("tools");
+  }, [requestedTicket]);
+  const located = !!requestedReply && me?.id === user?.teacherProfileId &&
+    me?.mentorshipLogs.some(l => l.id === requestedReply && l.logType === "新师自打卡" && !!l.mentorReply);
+  useEffect(() => {
+    if (requestedReply && !requestedTicket) setTab("archive");
+  },[requestedReply,requestedTicket]);
+  useEffect(() => {
+    if (!requestedReply || requestedTicket || tab !== "archive" || !me) return;
+    const target = document.getElementById("my-mentor-reply");
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView({block:"center"});
+  },[requestedReply,requestedTicket,tab,me]);
+  const supportOwner = useRef(user?.id);
+  supportOwner.current = user?.id;
+  const tickets = history.owner === user?.id ? history.records : [];
+  const historyStatus = history.owner === user?.id ? history.status : "loading";
+  const loadHistory = async () => {
+    const owner = user?.id;
+    if (!owner) return;
+    const seq = ++historySequence.current;
+    const current = () => supportOwner.current === owner && historySequence.current === seq;
+    setHistory(previous => ({owner,status:"loading",records:previous.owner === owner ? previous.records : []}));
+    try {
+      const response = await fetch("/api/support-tickets?mine=1", {cache:"no-store",signal:AbortSignal.timeout(15000)});
+      if (response.status === 401 || response.status === 403) {
+        if (current()) setHistory({ owner, status: "error", records: [] });
+        return;
+      }
+      const data = response.ok ? await response.json() : null;
+      if (!Array.isArray(data?.tickets)) throw new Error("history unavailable");
+      if (current()) setHistory({owner,status:"ready",records:data.tickets});
+    } catch {
+      if (current()) setHistory(previous => ({...previous,owner,status:"error"}));
+    }
+  };
   const load = () => {
-    Promise.all([
-      fetch("/api/teachers").then((r) => r.json()),
-      fetch("/api/support-tickets").then((r) => (r.ok ? r.json() : { tickets: [] })),
-    ])
-      .then(([d, tk]) => {
-        setMe((d.teachers || []).find((t: { id: string }) => t.id === user?.teacherProfileId) || null);
-        setTickets(tk.tickets || []);
+    void loadHistory();
+    const seq = ++profileSeq.current;
+    const fresh = () => seq === profileSeq.current && supportOwner.current === user?.id;
+    fetch("/api/teachers",{cache:"no-store",signal:AbortSignal.timeout(15000)})
+      .then(async r => {
+        if (!r.ok) throw new Error();
+        const d = await r.json();
+        if (!Array.isArray(d?.teachers)) throw new Error();
+        const profile = d.teachers.find((t: {id:string}) => t.id === user?.teacherProfileId);
+        if (user?.teacherProfileId && !profile) throw new Error();
+        if (fresh()) { setMe(profile || null); setProfileFailed(false); }
       })
-      .finally(() => setLoaded(true));
+      .catch(() => { if (fresh()) setProfileFailed(true); })
+      .finally(() => { if (fresh()) setLoaded(true); });
 
     // 岗前训练营亮点卡：若已入营则展示积分/PASS卡速览
     fetch("/api/onboarding-camp")
@@ -243,10 +323,12 @@ export default function MyGrowthPage() {
       .then((cd) => {
         if (!cd || cd.error || !cd.activeCamp) return;
         // enrollments 已按登录者可见范围行级过滤；新师视角只会返回本人入营记录
-        const myRow = (cd.enrollments || [])[0];
+        if (!fresh()) return;
+        const myRow = (cd.enrollments || []).find((row:{teacherId:string}) => row.teacherId === user?.teacherProfileId);
+        if (!myRow) setCampHighlight(null);
         if (myRow) {
           setCampHighlight({
-            campName: cd.activeCamp.name,
+            campName: cd.activeCamp.name, participation:myRow.participation,
             teamName: myRow.teamName,
             totalEarned: myRow.totalEarned,
             availablePoints: myRow.availablePoints,
@@ -302,98 +384,228 @@ export default function MyGrowthPage() {
     }
   };
 
-  const today = new Date().toISOString().slice(0, 10);
+  const [today, setToday] = useState(() => businessDate());
+  useEffect(() => {
+    const refreshDay = () => setToday(businessDate());
+    const timer = window.setInterval(refreshDay, 30_000);
+    window.addEventListener("focus", refreshDay);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshDay);
+    };
+  }, []);
+  useEffect(() => {
+    checkinFlight.current = null;
+    checkinAttempts.current.clear();
+    setCheckingIn(false);
+    setNote("");
+    setShowNote(false);
+    setCheckinError("");
+    setDoneMsg("");
+  }, [user?.id, user?.teacherProfileId]);
   const checkedToday = Boolean(
-    me?.mentorshipLogs.some((l) => l.logType === "新师自打卡" && l.logDate === today)
+    me?.mentorshipLogs.some(l => l.logType === "新师自打卡" && !!l.logDate && mentorshipDay(l.logDate) === today)
   );
 
   const handleQuickCheckin = async () => {
-    if (!me) return;
+    if (!me?.selfCheckin?.canCheckin || me.id !== user?.teacherProfileId || checkinFlight.current) return;
+    const flight = Symbol();
+    const owner = user.id;
+    const current = () => checkinFlight.current === flight && supportOwner.current === owner;
+    checkinFlight.current = flight;
     setCheckingIn(true);
     setDoneMsg("");
-    const res = await fetch("/api/mentorship", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        logType: "新师自打卡",
-        strengths: "已完成今日出勤与磨课打卡",
-        improvements: note.trim(),
-      }),
+    setCheckinError("");
+    const payload = JSON.stringify({
+      logType: "新师自打卡", strengths: "已完成今日出勤与磨课打卡", improvements: me.selfCheckin.canContact ? note.trim() : "",
     });
-    setCheckingIn(false);
-    if (res.ok) {
-      setDoneMsg("今日打卡已完成");
+    try {
+      let key = checkinAttempts.current.get(payload);
+      if (!key) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        key = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        checkinAttempts.current.set(payload, key);
+      }
+      const res = await fetch("/api/mentorship", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Checkin-Attempt": key },
+        body: payload, signal: AbortSignal.timeout(15000),
+      });
+      const data = await res.json().catch(() => null);
+      if (!current()) return;
+      if (!res.ok && res.status < 500) {
+        setCheckinError((data?.error || "这次未能打卡。") + " 小记已保留，请核对后重试。");
+        return;
+      }
+      const log = data?.log;
+      if (!res.ok || !log?.id || log.teacherId !== me.id || log.logType !== "新师自打卡" || !log.logDate) {
+        throw new Error("missing check-in receipt");
+      }
+      checkinAttempts.current.clear();
+      setToday(businessDate());
+      setMe(prev => prev?.id === me.id ? {
+        ...prev, mentorshipLogs: [log, ...prev.mentorshipLogs.filter(item => item.id !== log.id)],
+      } : prev);
+      setDoneMsg(`${log.logDate} 打卡已完成`);
       setJustCheckedIn(true);
       window.setTimeout(() => setJustCheckedIn(false), 1400);
       setNote("");
       setShowNote(false);
-      load();
+    } catch {
+      if (current()) setCheckinError("还没收到打卡确认，小记已保留。保持内容不变再试一次，不会重复记录。");
+    } finally {
+      if (current()) {
+        checkinFlight.current = null;
+        setCheckingIn(false);
+      }
     }
   };
+
+  useEffect(() => {
+    ticketFlight.current = null;
+    ticketAttempt.current = null;
+    setTicketSubmitting(false);
+    setTicketError("");
+    setTicketUncertain(false);
+    setTicketMsg("");
+    setLastSentTicket("");
+    setTicketForm({category:SUPPORT_TICKET_CATEGORIES[0],content:"",hideFromMentor:true,isAnonymous:false});
+  }, [user?.id]);
 
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ticketForm.content.trim()) return;
+    if (ticketFlight.current || !user?.id) return;
+    const payload = supportRequestPayload(ticketForm);
+    if (!payload.content) {
+      setTicketError("请写下你想获得什么帮助，内容不会丢失。");
+      return;
+    }
+    const owner = user.id;
+    const flight = Symbol();
+    ticketFlight.current = flight;
+    const current = () => supportOwner.current === owner && ticketFlight.current === flight;
     setTicketSubmitting(true);
     setTicketMsg("");
-    const res = await fetch("/api/support-tickets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(ticketForm),
-    });
-    setTicketSubmitting(false);
-    if (res.ok) {
-      setTicketForm({ ...ticketForm, content: "", isAnonymous: false });
-      setTicketMsg(
-        ticketForm.isAnonymous
-          ? "已匿名发给支持团队，他们会在 48 小时内一对一回复你，进展可在下方「我的求助记录」查看。"
-          : "已发给支持团队，他们会在 48 小时内一对一回复你，进展可在下方「我的求助记录」查看。"
-      );
+    setLastSentTicket("");
+    setTicketError("");
+    let sent = false;
+    try {
+      const fingerprint = supportRequestFingerprint(payload);
+      let attempt = ticketAttempt.current;
+      if (!attempt || attempt.owner !== owner || attempt.fingerprint !== fingerprint) {
+        const nonce = crypto.randomUUID();
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
+        if (!current()) return;
+        const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
+        attempt = {owner,fingerprint,key:`${nonce}.${hex}`};
+        ticketAttempt.current = attempt;
+      }
+      sent = true;
+      const response = await fetch("/api/support-tickets", {
+        method:"POST",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(15000),
+        body:JSON.stringify({...payload,idempotencyKey:attempt.key}),
+      });
+      const data = await response.json().catch(() => null);
+      if (!current()) return;
+      if (!response.ok && response.status >= 400 && response.status < 500) {
+        const detail = typeof data?.error === "string" ? data.error : "没能发送。请检查后重试，草稿仍在。";
+        setTicketError(detail + (ticketUncertain ? " 上一次发送结果仍不确定；恢复后请重试同一次发送。" : ""));
+        return;
+      }
+      if (!response.ok || typeof data?.ticket?.id !== "string" || !data.ticket.id) throw new Error("receipt unavailable");
+
+      ticketAttempt.current = null;
+      setLastSentTicket(data.ticket.id);
+      setTicketUncertain(false);
+      setTicketForm(previous => ({...previous,content:"",isAnonymous:false}));
+      setTicketMsg(payload.isAnonymous
+        ? "已匿名发给支持团队，你可以在「我的求助记录」里看回复、补充情况。"
+        : "已发给支持团队，你可以在「我的求助记录」里看回复、补充情况。");
+      void loadHistory();
+    } catch {
+      if (!current()) return;
+      if (sent) setTicketUncertain(true);
+      setTicketError(sent
+        ? "还不能确认是否送达。草稿已保留，请重试同一次发送，不会重复创建求助。"
+        : "当前页面无法安全准备发送。请确认使用安全连接后重试，草稿仍在。");
+    } finally {
+      if (current()) {
+        ticketFlight.current = null;
+        setTicketSubmitting(false);
+      }
+    }
+  };
+
+  const supportHistory = () => <TeacherSupportHistory
+    key={user?.id ?? "my-support"} records={tickets} listStatus={historyStatus}
+    requestedId={requestedTicket} onSelect={openSupport} onRefresh={() => void loadHistory()}
+  />;
+  const ticketFieldsLocked = ticketSubmitting || ticketUncertain;
+
+  const currentPreserviceContext = () => me?.cohort?.id ? {
+    cohortId: me.cohort.id, trainingRound: me.trainingRound || 1,
+  } : null;
+
+  const submitTraining = async (e:React.FormEvent, type:"reflection"|"leave") => {
+    e.preventDefault();
+    if (inFlight.current.has(type) || !me || !user || me.id !== user.teacherProfileId) return;
+    const reflection = type === "reflection";
+    const setError = reflection ? setPreErr : setLeaveErr;
+    const setMessage = reflection ? setPreMsg : setLeaveMsg;
+    const captured = reflection ? reflectionContext : leaveContext;
+    captured.current ??= currentPreserviceContext();
+    const context = captured.current;
+    setMessage("");
+    setError("");
+    if (!context || context.cohortId !== me.cohort?.id || context.trainingRound !== (me.trainingRound || 1)) {
+      setError("这份草稿不属于当前报名。请先复制内容，核对期次后再填写。"); return;
+    }
+    if (!navigator.onLine) { setError("网络已断开，这次没有发出。内容还在，联网后可以重试。"); return; }
+    inFlight.current.add(type);
+    setSending(v => ({...v,[type]:true}));
+    // 浏览器只保留待确认的随机单号，不保存心得、请假原因或凭证。
+    const scope = JSON.stringify(["preservice",user.id,me.id,type,context.cohortId,context.trainingRound]);
+    try {
+      let key = attempts.current.get(scope);
+      try { key ??= sessionStorage.getItem(scope) || undefined; } catch { /* 仅本页重试 */ }
+      if (!key) key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2,"0")).join("");
+      attempts.current.set(scope,key);
+      try {sessionStorage.setItem(scope,key);} catch { /* 仅本页重试 */ }
+      const res = await fetch("/api/preservice",{
+        method:"POST",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(15000),
+        body:JSON.stringify({action:"submit_"+type,...(reflection ? reflectionForm : leaveForm),...context,idempotencyKey:key}),
+      });
+      const data = await res.json();
+      const receipt = reflection ? data?.submission : data?.leave;
+      if (res.status >= 500 || (res.ok && (!receipt?.id || receipt.teacherId !== me.id))) throw new Error();
+      if (res.ok || (res.status === 409 && data.error?.includes("内容或期次已变化"))) {
+        attempts.current.delete(scope);
+        try {sessionStorage.removeItem(scope);} catch { /* 仅本页重试 */ }
+      }
+      if (!res.ok) {
+        setError((data.error || "未能提交。") + " 内容已保留。");
+        return;
+      }
+      captured.current = null;
+      if (reflection) setReflectionForm({dayLabel:"Day1",courseTitle:"",content:""});
+      else setLeaveForm({leaveDate:businessDate(),reason:"",proofNote:""});
+      setMessage((reflection ? "培训心得" : "请假申请") + (data.replayed ? "已收到，未重复提交。" : "已提交。") + "可以在下方查看处理结果。");
       load();
+    } catch {
+      setError("还没收到提交结果。内容已保留，保持原内容重试可核对结果，不会重复提交。");
+    } finally {
+      inFlight.current.delete(type);
+      setSending(v => ({...v,[type]:false}));
     }
-  };
-
-  const handleSubmitReflection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPreMsg("");
-    setPreErr("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "submit_reflection", ...reflectionForm }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setPreErr(d.error || "心得提交失败");
-      return;
-    }
-    setReflectionForm({ dayLabel: "Day1", courseTitle: "", content: "" });
-    setPreMsg("培训心得已在线提交并同步通知培训师与师训老师，无需再发邮件！");
-    load();
-  };
-
-  const handleSubmitLeave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLeaveMsg("");
-    setLeaveErr("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "submit_leave", ...leaveForm }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setLeaveErr(d.error || "请假申请提交失败");
-      return;
-    }
-    setLeaveForm({ leaveDate: new Date().toISOString().slice(0, 10), reason: "", proofNote: "" });
-    setLeaveMsg("请假申请已提交，审批结果会实时推送到站内通知与本页列表");
-    load();
   };
 
   if (!loaded) {
     return <div className="text-secondary py-12 text-center text-sm">正在打开你的成长主页...</div>;
   }
+
+  if (profileFailed && !me) return <div className="surface-danger-soft rounded-xl border p-5 text-sm" role="alert">
+    没能读取你的成长档案，请检查网络后重试。
+    <button type="button" className="btn-secondary ml-2" onClick={() => {setLoaded(false);load();}}>重试</button>
+  </div>;
 
   if (!me) {
     return (
@@ -406,53 +618,15 @@ export default function MyGrowthPage() {
     );
   }
 
-  const latestExam = me.finalExams?.[0];
-  const examScore = latestExam
-    ? Math.round(
-        ((RUBRIC_SCORE_MAP[latestExam.teachingContent] ?? 75) +
-          (RUBRIC_SCORE_MAP[latestExam.teachingForm] ?? 75) +
-          (RUBRIC_SCORE_MAP[latestExam.teachingState] ?? 75)) /
-        3
-      )
-    : null;
-
   const avgMentorLogScore = typeof me.radarMentorAvg === "number" ? me.radarMentorAvg : null;
 
-  const latestAttendance =
-    me.teachingMetrics?.[0]?.attendanceRate != null
-      ? Math.round(me.teachingMetrics[0].attendanceRate)
-      : null;
-
+  const currentMonth=businessDate().slice(0,7);
+  const attendance=me.teachingMetrics?.find(m=>m.period<currentMonth)?.attendanceRate;
+  const latestAttendance=attendance==null?null:Math.round(attendance);
   const focusTags = parseStringListJson(me.preService?.focusTagsJson);
-  const preD1 = me.preService
-    ? Number(
-        (
-          (me.preService.day1Attendance || 0) +
-          (me.preService.day1Task || 0) +
-          (me.preService.day1Video || 0)
-        ).toFixed(1)
-      )
-    : 0;
-  const preD2 = me.preService
-    ? Number(
-        (
-          (me.preService.day2Attendance || 0) +
-          (me.preService.day2Task || 0) +
-          (me.preService.day2Practice || 0) +
-          (me.preService.day2Video || 0)
-        ).toFixed(1)
-      )
-    : 0;
-  const preD3 = me.preService ? Number((me.preService.day3Attendance || 0).toFixed(1)) : 0;
-
+  const scores=me.learningScores;
   const realDimensions = [
-    typeof me.preService?.subjectTestScore === "number"
-      ? { dim: "学科功底", value: Math.round(me.preService.subjectTestScore) }
-      : null,
-    me.preService
-      ? { dim: "职前积分", value: Math.round((me.preService.totalPoints / 55) * 100) }
-      : null,
-    examScore !== null ? { dim: "终试综合", value: examScore } : null,
+    scores?.subject!=null ? {dim:"学科功底",value:Math.round(scores.subject)} : null,
     avgMentorLogScore !== null ? { dim: "磨课督课", value: avgMentorLogScore } : null,
     latestAttendance !== null ? { dim: "课堂出勤", value: latestAttendance } : null,
   ].filter((x): x is { dim: string; value: number } => x !== null);
@@ -462,9 +636,8 @@ export default function MyGrowthPage() {
   const isOnboardedStage = ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(me.stage);
   // 已入职且职前积分未录入或已不再相关时，Hero 右上角改展示当前成长里程碑
   const heroShowMilestone =
-    isOnboardedStage && (!me.preService || !me.preService.totalPoints || me.stage === "独立阶段");
+    isOnboardedStage && (scores?.points==null || me.stage === "独立阶段");
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
-  const preTotalMax = me.preService ? Math.max(55, me.preService.totalPoints) : 55;
   const prepDoneCount = prepDone.filter(Boolean).length;
   const myResources = resources.filter(
     (r) => r.project === "全部" || r.project === me.project
@@ -481,11 +654,11 @@ export default function MyGrowthPage() {
             : ["待总监审批", "待人力核验", "待校长终审"].includes(me.stage)
               ? "终试已完成，录用流程正在推进，安心等待好消息。"
               : me.stage === "待入职"
-                ? "录用已确认，欢迎即将加入！可以先用接班准备清单从容备课。"
+                ? "正在等待办理入职。可以先用接班准备清单从容备课。"
                 : me.stage === "岗前培训中"
-                  ? "岗前培训中，先把首课准备扎实，导师会一路陪着你。"
+                  ? "岗前培训中，先把首课准备扎实。"
                   : me.stage === "项目试用期"
-                    ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难随时找导师或下方求助通道。`
+                    ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难可以用下方求助通道。`
                     : me.stage === "独立阶段"
                       ? "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。"
                       : CHURN_STAGES.some((stage) => stage === me.stage)
@@ -494,6 +667,10 @@ export default function MyGrowthPage() {
 
   return (
     <PageWrapper className="space-y-6">
+      {profileFailed && <p role="alert" className="surface-danger-soft p-2 text-xs">档案未能刷新，显示的是上次记录。
+        <button type="button" className="btn-secondary ml-2" onClick={load}>重试</button></p>}
+      {requestedReply && !requestedTicket && (!located || isPreServiceStage) &&
+        <p id="my-mentor-reply" tabIndex={-1} role="status" className="surface-subtle p-3 text-sm">这条回复暂时无法打开，请在本人的成长记录中核对。</p>}
       <div className="hero-aurora p-6 lg:p-7 text-white">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
@@ -508,7 +685,7 @@ export default function MyGrowthPage() {
               ) : me.cohort?.name ? (
                 <CohortBadge kind="preservice" name={me.cohort.name} mode={me.cohort.mode} status={me.cohort.status} size="sm" className="max-w-full whitespace-normal! wrap-anywhere" />
               ) : null}
-              <span>带教导师：{me.mentorName || "待分配"}</span>
+              <span>带教导师：{me.selfCheckin?.canContact ? me.mentorName : "安排中"}</span>
               {me.onboardWeeks > 0 && <span>第 {me.onboardWeeks} 周</span>}
             </div>
             <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
@@ -522,7 +699,7 @@ export default function MyGrowthPage() {
                 <div className="min-w-0">
                   <div className="text-xs text-secondary font-medium">当前带教</div>
                   <div className="text-base font-extrabold truncate">
-                    {me.mentorName || "即将为你匹配"}
+                    {me.selfCheckin?.canContact ? me.mentorName + " · " + me.selfCheckin.mentorStatus : "安排中"}
                   </div>
                   <div className="text-xs text-secondary mt-0.5">
                     {me.onboardWeeks > 0 ? `入职第 ${me.onboardWeeks} 周 · 成长里程碑` : "成长里程碑"}
@@ -531,19 +708,9 @@ export default function MyGrowthPage() {
               </>
             ) : (
               <>
-                <ScoreRing
-                  value={me.preService?.totalPoints ?? 0}
-                  max={preTotalMax}
-                  size={48}
-                  strokeWidth={5}
-                  color="var(--brand-color)"
-                  trackColor="var(--border-subtle)"
-                />
                 <div>
-                  <div className="text-xs text-secondary font-medium">职前成长积分</div>
-                  <div className="text-base font-extrabold tabular-nums">
-                    {me.preService ? `${me.preService.totalPoints} / ${preTotalMax}` : "待录入"}
-                  </div>
+                  <div className="text-xs text-secondary font-medium">本轮职前记分（可能含预填）</div>
+                  <div className="text-base font-extrabold tabular-nums">{scores?.points==null?"待核对":scores.points+" 分"}</div>
                 </div>
               </>
             )}
@@ -551,7 +718,8 @@ export default function MyGrowthPage() {
         </div>
 
         <div className="mt-5 rounded-2xl bg-(--surface-card) text-(--page-text) p-4 shadow-xs">
-          <SproutGrowthPath currentStep={Math.min(3, getStageStepIndex(me.stage))} />
+          <p className="mb-3 text-xs text-secondary">当前成长阶段 · 独立授课经历与转正阶段分开记录</p>
+          <SproutGrowthPath currentStep={getTeacherJourneyStep(me.stage)} steps={teacherJourneySteps} />
         </div>
       </div>
 
@@ -565,6 +733,7 @@ export default function MyGrowthPage() {
             <div className="min-w-0">
               <div className="truncate text-sm font-extrabold">
                 {campHighlight.campName}
+                <span className="block text-xs text-secondary">{campHighlight.participation}</span>
                 <span className="text-secondary ml-2 text-xs font-semibold">{campHighlight.teamName}</span>
               </div>
               <div className="text-secondary mt-0.5 flex flex-wrap items-center gap-2 text-xs">
@@ -600,7 +769,7 @@ export default function MyGrowthPage() {
             {
               value: "tools",
               label: "备课与求助",
-              badge: tickets.filter((t) => t.status !== "已解决").length || undefined,
+              badge: tickets.filter(t => !isAnsweredClosure(t)).length || undefined,
             },
             { value: "archive", label: "成长档案" },
           ]}
@@ -612,16 +781,7 @@ export default function MyGrowthPage() {
         <AdaptationCheck
           key={"adaptation"+me.id}
           changed={load}
-          onOpenTickets={() => {
-            setTab("tools");
-            setTimeout(
-              () =>
-                document
-                  .getElementById("my-support-tickets")
-                  ?.scrollIntoView({ behavior: "smooth", block: "start" }),
-              60
-            );
-          }}
+          onOpenTickets={openSupport}
         />
       )}
 
@@ -634,9 +794,9 @@ export default function MyGrowthPage() {
               <div className="text-sm font-extrabold">
                 入职审核进度（第 {me.trainingRound || 1} 轮 · 当前：{displayStageLabel(me.stage, "teacher")}）
               </div>
-              {me.stage === "二培待分班" && me.finalDecisionNote && (
+              {me.stage === "二培待分班" && (
                 <span className="surface-warm-soft rounded-lg border px-2.5 py-1 text-xs font-semibold">
-                  {me.finalDecisionNote}
+                  下一轮培训安排以师训老师通知为准。想了解接下来怎么练，可以联系师训老师。
                 </span>
               )}
             </div>
@@ -672,30 +832,37 @@ export default function MyGrowthPage() {
             </div>
           </BentoCard>
 
-          {me.stage === "职前培训中" && (
+          {me.stage === "职前培训中" && me.cohort?.status === "进行中" && me.id === user?.teacherProfileId && (
+            <PreServiceContacts account={user.id} cohortId={me.cohort?.id || ""} round={me.trainingRound || 1} />
+          )}
+
+          {me.stage === "职前培训中" && me.cohort?.status !== "进行中" &&
+            <p className="text-sm text-secondary">本期暂不接收新心得或请假，已提交的内容仍可在下方查看。</p>}
+          {me.stage === "职前培训中" && me.cohort?.status === "进行中" && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <form onSubmit={handleSubmitReflection} className="card-surface p-5 space-y-3 text-xs">
+              <form onSubmit={e => submitTraining(e,"reflection")} onChangeCapture={() => { reflectionContext.current ??= currentPreserviceContext(); }}
+                className="card-surface p-5 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得（直接在线提交）
+                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得
                   </h2>
                 </div>
-                {preErr && <div className="surface-danger-soft rounded-lg border p-2 font-semibold">{preErr}</div>}
-                {preMsg && <div className="surface-growth-soft rounded-lg border p-2 font-semibold">{preMsg}</div>}
+                {preErr && <div role="alert" className="surface-danger-soft rounded-lg border p-2 font-semibold">{preErr}</div>}
+                {preMsg && <div role="status" className="surface-growth-soft rounded-lg border p-2 font-semibold">{preMsg}</div>}
                 <div className="grid grid-cols-3 gap-2">
-                  <SelectField
+                  <SelectField disabled={sending.reflection}
                     aria-label="心得日期"
                     value={reflectionForm.dayLabel}
                     onChange={(e) => setReflectionForm({ ...reflectionForm, dayLabel: e.target.value })}
                   >
-                    <option value="Day1">Day1</option>
-                    <option value="Day2">Day2</option>
-                    <option value="Day3">Day3</option>
+                    <option value="Day1">第1天</option>
+                    <option value="Day2">第2天</option>
+                    <option value="Day3">第3天</option>
                     <option value="试讲复盘">试讲复盘</option>
                   </SelectField>
                   <input
                     required
-                    value={reflectionForm.courseTitle}
+                    disabled={sending.reflection} value={reflectionForm.courseTitle}
                     onChange={(e) => setReflectionForm({ ...reflectionForm, courseTitle: e.target.value })}
                     placeholder="课程/观摩主题，如：S1 绘本指令磨课"
                     className="input-refined col-span-2 px-3 py-2"
@@ -704,17 +871,17 @@ export default function MyGrowthPage() {
                 <textarea
                   rows={3}
                   required
-                  value={reflectionForm.content}
+                  disabled={sending.reflection} value={reflectionForm.content}
                   onChange={(e) => setReflectionForm({ ...reflectionForm, content: e.target.value })}
                   placeholder="写下今天的心得总结、课堂收获与待改进点..."
                   className="input-refined w-full px-3 py-2"
                 />
                 <div className="flex justify-end">
                   <button
-                    type="submit"
+                    disabled={sending.reflection} type="submit"
                     className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5"
                   >
-                    <Send className="size-3.5" /> 提交心得
+                    <Send className="size-3.5" /> {sending.reflection ? "正在提交…" : preErr ? "重试提交心得" : "提交心得"}
                   </button>
                 </div>
                 {(me.submissions?.length ?? 0) > 0 ? (
@@ -722,15 +889,15 @@ export default function MyGrowthPage() {
                     {me.submissions!.map((s) => (
                       <div key={s.id} className="surface-subtle rounded-lg border p-2.5">
                         <div className="flex justify-between font-bold">
-                          <span>{s.dayLabel} · {s.courseTitle}</span>
+                          <span>{reflectionDay(s.dayLabel)} · {s.courseTitle}</span>
                           <span className={s.reviewedBy ? "text-(--growth-text)" : "text-muted"}>
-                            {s.reviewedBy ? `老师已查看 (${s.reviewedBy})` : "待审阅"}
+                            {s.reviewedBy ? `点评人：${s.reviewedBy}` : "待审阅"}
                           </span>
                         </div>
                         <div className="text-secondary mt-0.5">{s.content}</div>
                         {s.reviewerComment && (
                           <div className="surface-brand-soft px-2 py-1 rounded-lg border mt-1">
-                            培训师批注：{s.reviewerComment}
+                            老师批注：{s.reviewerComment}
                           </div>
                         )}
                       </div>
@@ -748,17 +915,21 @@ export default function MyGrowthPage() {
                 )}
               </form>
 
-              <form onSubmit={handleSubmitLeave} className="card-surface p-5 space-y-3 text-xs">
+              <form onSubmit={e => submitTraining(e,"leave")} onChangeCapture={() => { leaveContext.current ??= currentPreserviceContext(); }}
+                className="card-surface p-5 space-y-3 text-xs">
                 <h2 className="font-bold text-sm flex items-center gap-1.5">
-                  <Calendar className="size-4 text-(--warm-color)" /> 职前在线请假申请（直达培训师与师训）
+                  <Calendar className="size-4 text-(--warm-color)" /> 职前在线请假申请
                 </h2>
+                <p className="text-secondary leading-relaxed">
+                  本项目培训师和师训人员可能收到安排提醒。通知不含事由和证明，详情保存在有权限查看的档案中。只写安排所需的信息即可。
+                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="text-secondary block font-semibold mb-1">请假日期</label>
                     <input
                       type="date"
                       required
-                      value={leaveForm.leaveDate}
+                      disabled={sending.leave} value={leaveForm.leaveDate}
                       onChange={(e) => setLeaveForm({ ...leaveForm, leaveDate: e.target.value })}
                       className="input-refined w-full px-3 py-2"
                     />
@@ -766,7 +937,7 @@ export default function MyGrowthPage() {
                   <div>
                     <label className="text-secondary block font-semibold mb-1">补充说明 / 证明</label>
                     <input
-                      value={leaveForm.proofNote}
+                      disabled={sending.leave} value={leaveForm.proofNote}
                       onChange={(e) => setLeaveForm({ ...leaveForm, proofNote: e.target.value })}
                       placeholder="如：上午校方手续，下午返营"
                       className="input-refined w-full px-3 py-2"
@@ -776,19 +947,19 @@ export default function MyGrowthPage() {
                 <textarea
                   rows={3}
                   required
-                  value={leaveForm.reason}
+                  disabled={sending.leave} value={leaveForm.reason}
                   onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
-                  placeholder="请填写请假具体事由及预计返营/补课安排..."
+                  placeholder="请简述请假原因和预计返营或补课安排…"
                   className="input-refined w-full px-3 py-2"
                 />
-                {leaveErr && <div className="surface-danger-soft rounded-lg border p-2 font-semibold">{leaveErr}</div>}
-                {leaveMsg && <div className="surface-growth-soft rounded-lg border p-2 font-semibold">{leaveMsg}</div>}
+                {leaveErr && <div role="alert" className="surface-danger-soft rounded-lg border p-2 font-semibold">{leaveErr}</div>}
+                {leaveMsg && <div role="status" className="surface-growth-soft rounded-lg border p-2 font-semibold">{leaveMsg}</div>}
                 <div className="flex justify-end">
                   <button
-                    type="submit"
+                    disabled={sending.leave} type="submit"
                     className="btn-primary-glow px-4 py-2 rounded-xl font-bold inline-flex items-center gap-1.5"
                   >
-                    <Send className="size-3.5" /> 提交请假申请
+                    <Send className="size-3.5" /> {sending.leave ? "正在提交…" : leaveErr ? "重试提交请假申请" : "提交请假申请"}
                   </button>
                 </div>
                 {(me.leaveRequests?.length ?? 0) > 0 && (
@@ -821,8 +992,10 @@ export default function MyGrowthPage() {
         </div>
       )}
 
-      {/* 1-Click Check-in Card */}
-      {!isPreServiceStage && tab === "today" && (
+      {!isPreServiceStage && tab === "today" && !me.selfCheckin?.canCheckin && (
+        <p className="surface-subtle p-3 rounded-xl text-sm">{me.selfCheckin?.reason || "正在核对入职信息，暂不能打卡。"}</p>
+      )}
+      {!isPreServiceStage && tab === "today" && me.selfCheckin?.canCheckin && (
       <BentoCard as="section" ariaLabel="今日出勤与磨课打卡" className="relative space-y-3">
         <CelebrateBurst active={justCheckedIn} />
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -832,22 +1005,22 @@ export default function MyGrowthPage() {
             />
             <div>
               <div className="font-bold text-sm">
-                今日出勤与磨课打卡（{today}）
+                今日出勤与磨课打卡（{today}，北京时间）
               </div>
               <div className="text-muted text-xs">
-                {checkedToday ? "今天已打卡" : "写好后点「今日打卡」就能记录成长，导师也会在下面回复你。"}
+                {checkedToday ? "今天已打卡" : "完成出勤与磨课后再打卡。"}
               </div>
             </div>
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
-            <button
+            {me.selfCheckin.canContact && <button
               type="button"
               onClick={() => setShowNote(!showNote)}
               className="text-secondary hover:text-(--brand-text) inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs cursor-pointer"
             >
               今日小记 / 状态标签
               {showNote ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-            </button>
+            </button>}
             <button
               type="button"
               onClick={() => setTab("archive")}
@@ -861,12 +1034,13 @@ export default function MyGrowthPage() {
               onClick={handleQuickCheckin}
               className="btn-primary-glow w-full sm:w-auto px-5 py-3 sm:py-2.5 rounded-xl text-base sm:text-sm font-bold cursor-pointer"
             >
-              {checkingIn ? "提交中..." : checkedToday ? "再次打卡" : "一键今日打卡"}
+              {checkingIn ? "提交中..." : checkinError ? "重试打卡" : checkedToday ? "再次打卡" : "一键今日打卡"}
             </button>
           </div>
         </div>
 
-        <p className="text-secondary text-xs leading-5">写给导师的小纸条，导师会看到并回复你；如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
+        {!me.selfCheckin.canContact ? <p className="text-secondary text-xs">带教导师安排中。需要了解进展，可在「备课与求助」里留言。</p> : <>
+        <p className="text-secondary text-xs leading-5">小记对导师可见，有回复后可到成长档案查看。如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
           <button
             type="button"
             onClick={() => setTab("tools")}
@@ -882,6 +1056,7 @@ export default function MyGrowthPage() {
             return (
               <button
                 key={chip}
+                disabled={checkingIn}
                 type="button"
                 aria-pressed={active}
                 onClick={() => {
@@ -910,12 +1085,19 @@ export default function MyGrowthPage() {
         {showNote && (
           <input
             value={note}
+            disabled={checkingIn}
             onChange={(e) => setNote(e.target.value)}
             placeholder="选填：如今天有需要导师协助的问题可写在这里..."
             className="input-refined w-full px-3.5 py-2 text-xs"
           />
         )}
 
+        </>}
+        {checkinError && (
+          <p role="alert" className="surface-danger-soft rounded-xl border p-2.5 text-xs font-semibold">
+            {checkinError}
+          </p>
+        )}
         {doneMsg && (
           <div className="surface-growth-soft rounded-xl border p-2.5 text-xs font-semibold">
             {doneMsg}
@@ -1037,18 +1219,19 @@ export default function MyGrowthPage() {
                   <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
                 </h2>
                 <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-                  <Shield className="size-3" /> 支持团队 48 小时内回应
+                  <Shield className="size-3" /> 可匿名求助
                 </span>
               </div>
 
               <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-                遇到备课卡壳、排班太满或心情压力大时都可以放心写下来。支持团队会在 48 小时内一对一回应你；若勾选对导师保密或匿名，系统会严格隐藏信息。
+                备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交，在「我的求助记录」里查看支持团队的回复。
               </div>
 
               <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 gap-2.5">
                   <SelectField
                     label="困惑类型"
+                    disabled={ticketFieldsLocked}
                     value={ticketForm.category}
                     onChange={(e) => setTicketForm({ ...ticketForm, category: e.target.value })}
                   >
@@ -1060,6 +1243,7 @@ export default function MyGrowthPage() {
                   </SelectField>
                   <div className="flex flex-col gap-2 pt-1">
                     <TactileCheckbox
+                      disabled={ticketFieldsLocked}
                       checked={ticketForm.hideFromMentor}
                       onChange={(checked) =>
                         setTicketForm({ ...ticketForm, hideFromMentor: checked })
@@ -1067,6 +1251,7 @@ export default function MyGrowthPage() {
                       label="对直属带教导师/项目主管保密"
                     />
                     <TactileCheckbox
+                      disabled={ticketFieldsLocked}
                       checked={ticketForm.isAnonymous}
                       onChange={(checked) =>
                         setTicketForm({ ...ticketForm, isAnonymous: checked })
@@ -1079,14 +1264,19 @@ export default function MyGrowthPage() {
                 <textarea
                   rows={2}
                   required
+                  readOnly={ticketFieldsLocked}
+                  aria-label="想向支持团队求助的情况"
                   value={ticketForm.content}
                   onChange={(e) => setTicketForm({ ...ticketForm, content: e.target.value })}
                   placeholder="作息与通勤压力、首班紧张、排课压力或带教磨合问题都可以坦诚写下来..."
                   className="input-refined w-full px-3 py-2"
                 />
+                {ticketError && <p role="alert" className="surface-danger-soft rounded-lg border p-2.5 font-semibold">{ticketError}</p>}
                 {ticketMsg && (
-                  <div className="surface-growth-soft rounded-lg border p-2.5 font-semibold">
-                    {ticketMsg}
+                  <div role="status" className="surface-growth-soft rounded-lg border p-2.5 font-semibold">
+                    <span>{ticketMsg}</span>
+                  {lastSentTicket && <button type="button" className="btn-secondary text-xs"
+                    onClick={() => openSupport(lastSentTicket)}>查看这条求助</button>}
                   </div>
                 )}
                 <div className="flex justify-end">
@@ -1097,6 +1287,7 @@ export default function MyGrowthPage() {
                   >
                     {ticketSubmitting
                       ? "发送中..."
+                      : ticketUncertain ? "重试同一次发送"
                       : ticketForm.hideFromMentor || ticketForm.isAnonymous
                         ? "发给支持团队（对导师保密）"
                         : "发送给支持团队"}
@@ -1105,60 +1296,7 @@ export default function MyGrowthPage() {
               </form>
             </BentoCard>
 
-            <BentoCard
-              as="section"
-              ariaLabel="我的求助记录"
-              id="my-support-tickets"
-              className="space-y-3 scroll-mt-24"
-            >
-              <div className="text-secondary text-xs font-bold">我的求助记录</div>
-              {tickets.length === 0 ? (
-                <EmptyState
-                  illustration="caught-up"
-                  compact
-                  title="暂无求助记录"
-                  description="希望一切都顺利；需要时随时在上方写给支持团队。"
-                />
-              ) : (
-                <div className="divide-y divide-(--border-subtle) max-h-72 overflow-y-auto">
-                  {tickets.map((tk) => (
-                    <div key={tk.id} className="py-3 text-xs space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">
-                          {tk.category}
-                          {tk.isAnonymous && (
-                            <span className="ml-1.5 rounded bg-(--page-text) px-1.5 py-0.5 text-[10px] text-(--page-bg)">
-                              匿名提交
-                            </span>
-                          )}
-                          {tk.hideFromMentor && !tk.isAnonymous && (
-                            <span className="text-(--warm-text) ml-1.5 text-[10px]">(对导师保密)</span>
-                          )}
-                        </span>
-                        <span
-                          className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
-                            tk.status === "已解决"
-                              ? "surface-growth-soft"
-                              : tk.status === "跟进中"
-                                ? "surface-warm-soft"
-                                : "surface-brand-soft"
-                          }`}
-                        >
-                          {tk.status}
-                        </span>
-                      </div>
-                      <div className="text-secondary">{tk.content}</div>
-                      {tk.replyToTeacher && (
-                        <div className="surface-growth-soft rounded-lg border p-2">
-                          <strong>{tk.handlerName || "支持团队"} 回复：</strong>
-                          {tk.replyToTeacher}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </BentoCard>
+            {supportHistory()}
           </div>
         </div>
       )}
@@ -1203,7 +1341,7 @@ export default function MyGrowthPage() {
               <EmptyState
                 illustration="compass"
                 title="能力雷达待生成"
-                description="随着功底测、终试与导师评分陆续录入，个人能力雷达将自动生成。"
+                description="功底测、带教和完整月份的出勤记录齐全后，会自动生成个人能力雷达。"
               />
               {realDimensions.length > 0 && (
                 <div className="flex flex-wrap justify-center gap-2">
@@ -1232,7 +1370,8 @@ export default function MyGrowthPage() {
               />
             ) : (
               me.mentorshipLogs.map((l) => (
-                <div key={l.id} className="py-3 text-xs space-y-1">
+                <div key={l.id} id={located && requestedReply === l.id ? "my-mentor-reply" : undefined} tabIndex={-1}
+                  className={"py-3 text-xs space-y-1 " + (located && requestedReply === l.id ? "surface-brand-soft p-3 rounded-xl" : "")}>
                   <div className="flex justify-between text-muted">
                     <strong className="text-(--page-text)">
                       {l.logType} · {l.courseLevel}
@@ -1260,7 +1399,7 @@ export default function MyGrowthPage() {
       )}
 
       {/* 职前培训心得与请假记录（成长档案 Tab，扁平列表无嵌套卡片） */}
-      {!isPreServiceStage && tab === "archive" &&
+      {((!isPreServiceStage && tab === "archive") || (isPreServiceStage && (me.stage !== "职前培训中" || me.cohort?.status !== "进行中"))) &&
         ((me.submissions?.length ?? 0) > 0 || (me.leaveRequests?.length ?? 0) > 0) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="card-surface p-6 space-y-3">
@@ -1269,15 +1408,15 @@ export default function MyGrowthPage() {
               {(me.submissions ?? []).map((s) => (
                 <div key={s.id} className="py-2.5 text-xs space-y-0.5">
                   <div className="flex justify-between font-bold">
-                    <span>{s.dayLabel} · {s.courseTitle}</span>
+                    <span>{reflectionDay(s.dayLabel)} · {s.courseTitle}</span>
                     <span className={s.reviewedBy ? "text-(--growth-text)" : "text-muted"}>
-                      {s.reviewedBy ? `老师已查看 (${s.reviewedBy})` : "待审阅"}
+                      {s.reviewedBy ? `点评人：${s.reviewedBy}` : "待审阅"}
                     </span>
                   </div>
                   <div className="text-secondary">{s.content}</div>
                   {s.reviewerComment && (
                     <div className="surface-brand-soft rounded-lg px-2 py-1">
-                      培训师批注：{s.reviewerComment}
+                      老师批注：{s.reviewerComment}
                     </div>
                   )}
                 </div>
@@ -1331,30 +1470,17 @@ export default function MyGrowthPage() {
             )}
           </div>
 
-          {me.preService ? (
-            <div className="grid grid-cols-4 gap-2 text-center text-xs">
-              <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">第1天（满分20）</div>
-                <div className="font-extrabold mt-0.5">{preD1}</div>
-              </div>
-              <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">第2天（满分30）</div>
-                <div className="font-extrabold mt-0.5">{preD2}</div>
-              </div>
-              <div className="surface-subtle rounded-xl border p-2.5">
-                <div className="text-muted">第3天（满分5）</div>
-                <div className="font-extrabold mt-0.5">{preD3}</div>
-              </div>
-              <div className="surface-brand-soft rounded-xl border p-2.5">
-                <div>功底测</div>
-                <div className="font-extrabold mt-0.5">
-                  {me.preService.subjectTestScore != null ? `${me.preService.subjectTestScore}分` : "待录"}
-                </div>
-              </div>
+          <p className="text-xs text-secondary">积分可能含模板预置值，不代表每项都已实评，不计入能力雷达。</p>
+          <div className="grid grid-cols-2 gap-2 text-center text-xs">
+            <div className="surface-subtle rounded-xl border p-2.5">
+              <div className="text-muted">本轮职前记分</div>
+              <div className="font-extrabold mt-0.5">{scores?.points==null?"待核对":scores.points+" 分"}</div>
             </div>
-          ) : (
-            <div className="text-muted text-xs">职前训积分待录入</div>
-          )}
+            <div className="surface-brand-soft rounded-xl border p-2.5">
+              <div>功底测</div>
+              <div className="font-extrabold mt-0.5">{scores?.subject==null?"待核对":scores.subject+" 分"}</div>
+            </div>
+          </div>
 
           {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
             <div className="surface-warm-soft rounded-xl p-4 space-y-2 text-xs">
@@ -1377,16 +1503,19 @@ export default function MyGrowthPage() {
             </div>
           )}
 
-          {me.finalExams && me.finalExams.some((ex) => ex.strengths || ex.improvements) && (
-            <div className="surface-subtle rounded-xl p-3.5 space-y-1.5 text-xs">
-              <div className="font-bold">终试老师的暖心建议</div>
-              {me.finalExams.map((ex, idx) => (
-                <div key={idx} className="text-secondary space-y-0.5">
-                  {ex.strengths && <div>优点：{ex.strengths}</div>}
-                  {ex.improvements && <div className="text-(--warm-text)">成长建议：{ex.improvements}</div>}
-                </div>
-              ))}
-            </div>
+          {!!me.examFeedback?.length && (
+            <section aria-label="本轮终试反馈" className="surface-subtle rounded-xl p-3.5 space-y-2 text-sm">
+              <h3 className="font-bold">本轮终试反馈</h3>
+              <p className="text-xs text-secondary">这是终试老师给你的建议，不代表最终录用结果。</p>
+              <ul className="space-y-2">
+                {me.examFeedback.map((entry, idx) => (
+                  <li key={idx} className="space-y-1 break-words whitespace-pre-wrap text-secondary">
+                    {entry.strengths && <p><strong>做得好的地方：</strong>{entry.strengths}</p>}
+                    {entry.improvements && <p><strong>下次可以试试：</strong>{entry.improvements}</p>}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
 
@@ -1402,18 +1531,19 @@ export default function MyGrowthPage() {
               <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
             </h2>
             <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-              <Shield className="size-3" /> 支持团队 48 小时内回应
+              <Shield className="size-3" /> 可匿名求助
             </span>
           </div>
 
           <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-            遇到备课卡壳、排班太满或心情压力大时都可以放心写下来。支持团队会在 48 小时内一对一回应你；若勾选对导师保密或匿名，系统会严格隐藏信息。
+            备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交，在「我的求助记录」里查看支持团队的回复。
           </div>
 
           <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <SelectField
                 label="困惑类型"
+                disabled={ticketFieldsLocked}
                 value={ticketForm.category}
                 onChange={(e) => setTicketForm({ ...ticketForm, category: e.target.value })}
               >
@@ -1425,6 +1555,7 @@ export default function MyGrowthPage() {
               </SelectField>
               <div className="flex flex-col justify-end gap-1.5 pb-1">
                 <TactileCheckbox
+                  disabled={ticketFieldsLocked}
                   checked={ticketForm.hideFromMentor}
                   onChange={(checked) =>
                     setTicketForm({ ...ticketForm, hideFromMentor: checked })
@@ -1432,6 +1563,7 @@ export default function MyGrowthPage() {
                   label="对直属带教导师/项目主管保密"
                 />
                 <TactileCheckbox
+                  disabled={ticketFieldsLocked}
                   checked={ticketForm.isAnonymous}
                   onChange={(checked) =>
                     setTicketForm({ ...ticketForm, isAnonymous: checked })
@@ -1444,14 +1576,19 @@ export default function MyGrowthPage() {
             <textarea
               rows={2}
               required
+              readOnly={ticketFieldsLocked}
+              aria-label="想向支持团队求助的情况"
               value={ticketForm.content}
               onChange={(e) => setTicketForm({ ...ticketForm, content: e.target.value })}
               placeholder="作息与通勤压力、首班紧张、排课压力或带教磨合问题都可以坦诚写下来..."
               className="input-refined w-full px-3 py-2"
             />
+            {ticketError && <p role="alert" className="surface-danger-soft rounded-lg border p-2.5 font-semibold">{ticketError}</p>}
             {ticketMsg && (
-              <div className="surface-growth-soft rounded-lg border p-2.5 font-semibold">
-                {ticketMsg}
+              <div role="status" className="surface-growth-soft rounded-lg border p-2.5 font-semibold">
+                <span>{ticketMsg}</span>
+                  {lastSentTicket && <button type="button" className="btn-secondary text-xs"
+                    onClick={() => openSupport(lastSentTicket)}>查看这条求助</button>}
               </div>
             )}
             <div className="flex justify-end">
@@ -1462,6 +1599,7 @@ export default function MyGrowthPage() {
               >
                 {ticketSubmitting
                   ? "发送中..."
+                      : ticketUncertain ? "重试同一次发送"
                   : ticketForm.hideFromMentor || ticketForm.isAnonymous
                     ? "发给支持团队（对导师保密）"
                     : "发送给支持团队"}
@@ -1469,55 +1607,7 @@ export default function MyGrowthPage() {
             </div>
           </form>
 
-          <div className="space-y-2 pt-2 border-t border-(--border-subtle)">
-            <div className="text-secondary text-xs font-bold">我的求助记录</div>
-            {tickets.length === 0 ? (
-              <EmptyState
-                illustration="caught-up"
-                compact
-                title="暂无求助记录"
-                description="希望一切都顺利；需要时随时在上方写给支持团队。"
-              />
-            ) : (
-              <div className="space-y-2 max-h-56 overflow-y-auto">
-              {tickets.map((tk) => (
-                <div key={tk.id} className="surface-subtle rounded-xl border p-3 text-xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">
-                      {tk.category}
-                      {tk.isAnonymous && (
-                        <span className="ml-1.5 rounded bg-(--page-text) px-1.5 py-0.5 text-[10px] text-(--page-bg)">
-                          匿名提交
-                        </span>
-                      )}
-                      {tk.hideFromMentor && !tk.isAnonymous && (
-                        <span className="text-(--warm-text) ml-1.5 text-[10px]">(对导师保密)</span>
-                      )}
-                    </span>
-                    <span
-                      className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
-                        tk.status === "已解决"
-                          ? "surface-growth-soft"
-                          : tk.status === "跟进中"
-                            ? "surface-warm-soft"
-                            : "surface-brand-soft"
-                      }`}
-                    >
-                      {tk.status}
-                    </span>
-                  </div>
-                  <div className="text-secondary">{tk.content}</div>
-                  {tk.replyToTeacher && (
-                    <div className="surface-growth-soft rounded-lg border p-2">
-                      <strong>{tk.handlerName || "支持团队"} 回复：</strong>
-                      {tk.replyToTeacher}
-                    </div>
-                  )}
-                </div>
-              ))}
-              </div>
-            )}
-          </div>
+          {supportHistory()}
         </div>
       )}
     </PageWrapper>

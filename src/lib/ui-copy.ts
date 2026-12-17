@@ -72,6 +72,8 @@ export function displayRiskBadgeLabel(label: string): string {
 }
 
 const AUDIT_ACTION_LABELS: Record<string, string> = {
+  camp_correction: "岗前营记录更正",
+  camp_attendance: "岗前营出勤登记与更正",
   view_gpi: "查看测评详情",
   preview_gpi_pdf: "在线预览测评报告",
   download_gpi_pdf: "下载测评报告",

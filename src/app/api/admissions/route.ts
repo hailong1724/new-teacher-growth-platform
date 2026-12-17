@@ -1,18 +1,26 @@
+import { canAssignTrainer, canManageRoster } from "@/lib/preservice-trainer";
+import { readDecisionGroups } from "@/lib/final-decision-owner-service";
+import { reviewFor } from "@/lib/judge-review";
 import { examEntry } from "@/lib/exam-entry";
 import { NextRequest, NextResponse } from "next/server";
+import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
 import { prisma } from "@/lib/prisma";
 import {
+  buildTeacherWhereForUser,
   canAccessTeacher,
+  canTrainTeacherProject,
   getSessionUser,
   getScopedProjects,
   hideOwnHandoffNotes,
   sanitizeTeacherForRole,
   userHasPermission,
+  userHasRole,
 } from "@/lib/auth";
 import {
   AdmissionDecision,
   AdmissionGate,
   applyAdmissionGateDecision,
+  currentHrReview,
 } from "@/lib/admissions";
 
 export async function GET() {
@@ -25,6 +33,7 @@ export async function GET() {
     const [teachers, config] = await Promise.all([
       prisma.teacherProfile.findMany({
         where: {
+          ...buildTeacherWhereForUser(user),
           stage: {
             in: [
               "职前培训中",
@@ -33,6 +42,7 @@ export async function GET() {
               "待人力核验",
               "待校长终审",
               "待入职",
+              OFFER_WITHDRAWN,
               "职前淘汰",
             ],
           },
@@ -46,7 +56,7 @@ export async function GET() {
             orderBy: { round: "asc" },
           },
           finalExams: { orderBy: [{ round: "desc" }, { createdAt: "desc" }] },
-          admissionApprovals: { orderBy: { createdAt: "asc" } },
+          admissionApprovals: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
         },
         orderBy: { updatedAt: "desc" },
       }),
@@ -56,30 +66,59 @@ export async function GET() {
     const scope = getScopedProjects(user);
     const ready = new Set(teachers.filter(t => t.stage === "职前培训中" &&
       t.finalDecisionStatus === "待定" && !t.pendingTransferProject && examEntry(t).eligible).map(t => t.id));
+    const own = (t: { id: string }) => user.teacherProfileId === t.id && userHasRole(user, "new_teacher");
+    const hideEvaluation = <T extends object>(row: T) => ({
+      ...row, trainerStageEval: "", trainerAttitudeEval: "", trainerSocialEval: "", first4WeeksFocus: "", focusTagsJson: "[]",
+    });
     const visible = teachers
       .filter((t) => canAccessTeacher(user, t))
-      .map((t) =>
-        sanitizeTeacherForRole(
-          hideOwnHandoffNotes(user, t) as unknown as Record<string, unknown>,
-          user.roles,
-          user.permissions
-        ) as typeof t
-      );
+      .map((t) => {
+        const { finalExams, hasCurrentScore, blindReviewLocked } = reviewFor(user, t);
+        return sanitizeTeacherForRole(hideOwnHandoffNotes(user, {
+          ...t, finalExams, hasCurrentScore, blindReviewLocked,
+          ...currentHrReview(t),
+          // Keep stage, points and history access, not the internal review packet, even for a mixed account.
+          ...(own(t) ? {
+            finalExams: [], admissionApprovals: [], assessment: null,
+            hrVerifyNote: "", hrVerifiedBy: "", hrVerifiedAt: null, hrReviewId: null, pendingSupplement: null, hrDispute: null,
+            transferRequestNote: "", finalDecisionNote: "",
+            preService: t.preService ? hideEvaluation(t.preService) : null,
+            enrollments: t.enrollments.map(e => ({ ...hideEvaluation(e), overrideReason: "" })),
+            specialExamOverrideReason: "",
+          } : {}),
+        }), user.roles, user.permissions);
+      });
 
+    const actionable = visible.filter(t => !own(t));
+    const trainerQueue = actionable.filter(t => ready.has(t.id) &&
+      (!user.roleProjects || !userHasRole(user,"trainer") || canTrainTeacherProject(user,t) || canManageRoster(user)));
+    const canManage = canAssignTrainer(user);
+    const gate = trainerQueue.length && (userHasPermission(user,"decide_final_exam") || canManage) ?
+      await prisma.$transaction(tx => readDecisionGroups(tx,user,{teacherIds:trainerQueue.map(t => t.id),manage:canManage}),
+        {isolationLevel:"Serializable"}) : null;
+    const decisions = new Map(gate?.groups.flatMap(g => g.rows.map(row => [row.teacherId,{
+      enabled:g.enabled,ownerName:row.ownerName,decisionVersion:row.decisionVersion,
+      canDecide:row.canDecide,observedAt:row.observedAt,
+    }] as const)));
     return NextResponse.json({
-      trainerQueue: visible.filter(
-        (t) => ready.has(t.id)
+      trainerQueue: trainerQueue.map(t => {
+        const info = decisions.get(t.id);
+        const decisionOwner = info && info.observedAt === t.updatedAt.toISOString() ? info : undefined;
+        const canDecide = gate?.storageReady === false
+          ? userHasPermission(user,"decide_final_exam") && canTrainTeacherProject(user,t)
+          : !!decisionOwner?.canDecide;
+        return {...t,decisionOwner,canDecide};
+      }),
+      transferConfirmQueue: actionable.filter(t =>
+        t.stage !== OFFER_WITHDRAWN && t.pendingTransferProject && (!scope || scope.includes(t.pendingTransferProject))
       ),
-      transferConfirmQueue: visible.filter(t =>
-        t.pendingTransferProject && (!scope || scope.includes(t.pendingTransferProject))
-      ),
-      directorQueue: visible.filter((t) => t.stage === "待总监审批"),
-      hrQueue: visible.filter((t) => t.stage === "待人力核验"),
-      principalQueue: visible.filter((t) => t.stage === "待校长终审"),
-      retrainPool: visible.filter((t) => t.stage === "二培待分班"),
+      directorQueue: actionable.filter((t) => t.stage === "待总监审批"),
+      hrQueue: actionable.filter((t) => t.stage === "待人力核验"),
+      principalQueue: actionable.filter((t) => t.stage === "待校长终审"),
+      retrainPool: actionable.filter((t) => t.stage === "二培待分班"),
       history: visible
         .filter((t) =>
-          ["待入职", "职前淘汰", "待总监审批", "待人力核验", "待校长终审"].includes(t.stage)
+          ["待入职", OFFER_WITHDRAWN, "职前淘汰", "待总监审批", "待人力核验", "待校长终审"].includes(t.stage)
         )
         .slice(0, 40),
       showSensitive,
@@ -121,21 +160,30 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "请选择需要审批的候选人" }, { status: 400 });
     }
 
-    if (ids.length > 1 && decision !== "通过") {
+    const batch = Array.isArray(body.teacherIds);
+    if (batch && decision !== "通过") {
       return NextResponse.json(
         { error: "「二培」「不通过」「退回补资料」涉及重要决策，请逐人填写理由操作" },
         { status: 400 }
       );
     }
 
-    if (ids.length === 1) {
+    const contextFor = (id: string) => ({
+      observedAt: body.contexts?.[id] ? body.contexts[id].observedAt : body.observedAt,
+      decisionVersion: body.contexts?.[id] ? body.contexts[id].decisionVersion : body.decisionVersion,
+      hrReviewId: body.contexts?.[id] ? body.contexts[id].hrReviewId : body.hrReviewId,
+      trainingRound: body.contexts?.[id]?.trainingRound ?? body.trainingRound,
+      cohortId: body.contexts?.[id] ? body.contexts[id].cohortId : body.cohortId,
+    });
+    if (!batch) {
       const res = await applyAdmissionGateDecision(user, {
         teacherId: ids[0],
-        trainingRound:body.trainingRound, cohortId:body.cohortId,
+        ...contextFor(ids[0]),
         gate,
         decision,
         comment,
         finalClassRole,
+        supplementResolution: body.supplementResolution,
         suggestedTransferProject,
         hrVerifyNote,
       });
@@ -145,25 +193,46 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, teacher: res.teacher, processed: 1 });
     }
 
+    // Preserve the existing stop-at-first-error contract. A one-person array
+    // is still a batch; never use it to resolve an open supplement.
+    const results: {
+      teacherId: string;
+      status: "success" | "skipped" | "failed" | "unattempted" | "unknown";
+      reason?: string;
+    }[] = ids.map(teacherId => ({ teacherId, status: "unattempted" }));
     let processed = 0;
-    for (const id of ids) {
-      const res = await applyAdmissionGateDecision(user, {
-        teacherId: id,
-        gate,
-        decision,
-        comment,
-        hrVerifyNote,
-      });
-      if (!res.ok) {
-        return NextResponse.json(
-          { error: `批量审批在部分候选人中断（已完成 ${processed} 人）：${res.error}`, processed },
-          { status: res.status }
-        );
+    const seen = new Set<string>();
+    for (const item of results) {
+      const id = item.teacherId;
+      if (seen.has(id)) {
+        item.status = "skipped";
+        item.reason = "重复选择，本次仅处理一次";
+        continue;
       }
-      processed++;
+      seen.add(id);
+      try {
+        const res = await applyAdmissionGateDecision(user, {
+          teacherId: id, ...contextFor(id), batch: true, gate, decision, comment, hrVerifyNote,
+        });
+        if (!res.ok) {
+          item.status = res.status === 409 ? "skipped" : "failed";
+          item.reason = res.error;
+          return NextResponse.json(
+            { error: `批量审批中断（已完成 ${processed} 人）：${res.error}`, processed, results },
+            { status: res.status }
+          );
+        }
+        item.status = "success";
+        processed++;
+      } catch (err) {
+        console.error("POST /api/admissions batch error:", err);
+        // The transaction might have committed before a notification failed.
+        item.status = "unknown";
+        item.reason = "结果未确认，请先核对审批记录";
+        return NextResponse.json({ error: item.reason, processed, results }, { status: 500 });
+      }
     }
-
-    return NextResponse.json({ success: true, processed });
+    return NextResponse.json({ success: true, processed, results });
   } catch (err) {
     console.error("POST /api/admissions error:", err);
     return NextResponse.json({ error: "执行录用审批失败" }, { status: 500 });

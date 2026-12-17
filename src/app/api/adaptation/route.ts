@@ -5,6 +5,7 @@ import { getSessionUser, userHasRole } from "@/lib/auth";
 import { TICKET_HANDLER_ROLES } from "@/lib/domain";
 import { notifyBusinessEvent } from "@/lib/notifications";
 import { prisma } from "@/lib/prisma";
+import { hasTeacherReply, keepReply, nextSupportTicketVersion, supportDeskHref } from "@/lib/support-ticket";
 import { businessDate } from "@/lib/retention";
 
 import { normalizeSupportNote, reopenTicketAppend, supportTicketContent } from "@/lib/growth-assistant";
@@ -64,10 +65,11 @@ export async function POST(req:NextRequest) {
           teacherId,category,isAnonymous,hideFromMentor:true,status:{not:"已解决"},
         }});
         if (open) {
-          if (note) {
+          if (note || previous || hasTeacherReply(open.replyToTeacher)) {
             const changed=await tx.teacherSupportTicket.updateMany({
               where:{id:open.id,teacherId,status:{not:"已解决"},updatedAt:open.updatedAt},
-              data:{content:open.content+reopenTicketAppend(today,note)},
+              data:{content:keepReply(open)+reopenTicketAppend(today,note),replyToTeacher:"",resolvedAt:null,
+                updatedAt:nextSupportTicketVersion(open.updatedAt)},
             });
             if (!changed.count) return stale();
             notify=true;
@@ -77,7 +79,8 @@ export async function POST(req:NextRequest) {
           const changed=await tx.teacherSupportTicket.updateMany({
             where:{id:previous.id,teacherId,status:"已解决",updatedAt:previous.updatedAt},
             data:{status:"待跟进",resolvedAt:null,hideFromMentor:true,
-              content:previous.content+reopenTicketAppend(today,note)},
+              content:keepReply(previous)+reopenTicketAppend(today,note),replyToTeacher:"",
+              updatedAt:nextSupportTicketVersion(previous.updatedAt)},
           });
           if (!changed.count) return stale();
           ticketId=previous.id;
@@ -90,12 +93,13 @@ export async function POST(req:NextRequest) {
         }
       }
       await tx.adaptationResponse.create({data:{teacherId,triggerKey:prompt.key,answer,answeredOn:today,topic,ticketId}});
-      return { notify, linked:!!ticketId };
+      return { notify, linked:!!ticketId, ticketId };
     });
     if (result instanceof NextResponse) return result;
     if (result.notify) await notifyBusinessEvent({eventType:"support_ticket",title:"适应期求助待跟进",
-      body:"请进入保密求助工作台查看。",linkUrl:"/",targets:TICKET_HANDLER_ROLES.map(role=>({role})),skipWebhook:true});
-    return NextResponse.json({linked:result.linked});
+      body:"请进入保密求助工作台查看。",linkUrl:supportDeskHref(result.ticketId),targets:TICKET_HANDLER_ROLES.map(role=>({role})),skipWebhook:true});
+    return NextResponse.json({linked:result.linked,...(result.ticketId ? {ticketId:result.ticketId} : {})},
+      {headers:{"Cache-Control":"private, no-store"}});
   } catch(e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2034"].includes(e.code)) return stale();
     return fail("暂时无法确认提交结果，请刷新查看",500);

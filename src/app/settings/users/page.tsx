@@ -1,12 +1,17 @@
 "use client";
 
+import { activationDeadline, activationInvitation } from "@/lib/activation-invitation";
+
 import React, { useCallback, useEffect, useState } from "react";
 import { Edit3, KeyRound, Plus, Trash2, Users } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
+import { UnlockReview } from "@/components/UnlockReview";
+import { StaffIdentityDialog } from "@/components/StaffIdentityDialog";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
-import { displayRoleLabel, displayStageLabel } from "@/lib/ui-copy";
+import { displayRoleLabel } from "@/lib/ui-copy";
+import { RoleProjectsEditor } from "@/components/RoleProjectsEditor";
 import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
 
 interface StaffUser {
@@ -30,7 +35,8 @@ interface TeacherOption {
   id: string;
   name: string;
   project: string;
-  stage: string;
+  candidateCode: string;
+  bound: boolean;
 }
 
 interface MentorOption {
@@ -66,6 +72,7 @@ export default function SettingsUsersPage() {
     mentorProfileId: "",
   });
 
+  const [openingEdit, setOpeningEdit] = useState("");
   const [editTarget, setEditTarget] = useState<StaffUser | null>(null);
   const [editForm, setEditForm] = useState({
     name: "",
@@ -82,6 +89,7 @@ export default function SettingsUsersPage() {
   const [resetPwd, setResetPwd] = useState("");
   const [resetTarget, setResetTarget] = useState<StaffUser | null>(null);
   const [keyword, setKeyword] = useState("");
+  const [identityTarget, setIdentityTarget] = useState<StaffUser | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<StaffUser | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [issuing, setIssuing] = useState(false);
@@ -98,14 +106,9 @@ export default function SettingsUsersPage() {
 
   const copyInvitation = async (full: boolean) => {
     if (!resetTarget || !activation) return;
-    const expiry = new Date(activation.expiresAt).toLocaleString("zh-CN");
-    const welcome = [
-      `${resetTarget.name}老师，欢迎加入！`,
-      `请打开 ${window.location.origin}/login 并选择「新师首次激活或重置密码」。`,
-      `登录账号：${resetTarget.username}`,
-      `个人激活码：${activation.code}`,
-      `请在 ${expiry} 前设置个人密码。激活码仅可使用一次，请勿转发。`,
-    ].join("\n");
+    const welcome = activationInvitation({
+      name: resetTarget.name, username: resetTarget.username, ...activation,
+    }, window.location.origin);
     try {
       await navigator.clipboard.writeText(full ? welcome : activation.code);
       setCopyFeedback(full ? "已复制完整欢迎语，请私发给本人。" : "已复制激活码。");
@@ -189,8 +192,22 @@ export default function SettingsUsersPage() {
     loadUsers();
   };
 
-  const openEditModal = (u: StaffUser) => {
+  const openEditModal = async (row: StaffUser) => {
+    if (openingEdit) return;
+    setOpeningEdit(row.id);
     setUserErr("");
+    let u: StaffUser;
+    try {
+      const res = await fetch("/api/users?accountId=" + encodeURIComponent(row.id), { cache: "no-store" });
+      if (!res.ok) throw new Error();
+      u = (await res.json()).user;
+      if (u?.id !== row.id || typeof u.email !== "string") throw new Error();
+    } catch {
+      setUserErr("暂时无法读取该账号，请刷新后重试。");
+      return;
+    } finally {
+      setOpeningEdit("");
+    }
     setEditTarget(u);
     setEditForm({
       name: u.name,
@@ -247,7 +264,7 @@ export default function SettingsUsersPage() {
           body: JSON.stringify({ id: resetTarget.id, action: "issue_activation" }),
         });
         const data = await res.json();
-        if (!res.ok) return setUserErr(data.error?.replace(/签发/g, "生成") || "生成失败");
+        if (!res.ok) return setUserErr(data.error || "生成失败");
         setActivation(data);
       } catch {
         setUserErr("未收到生成结果，请重新生成邀请，并仅使用最新的激活码。");
@@ -258,19 +275,27 @@ export default function SettingsUsersPage() {
     }
     setUserMsg("");
     setUserErr("");
-    const res = await fetch("/api/users", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: resetTarget.id, password: resetPwd }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setUserErr(data.error || "重置密码失败");
-      return;
+    setIssuing(true);
+    try {
+      const res = await fetch("/api/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: resetTarget.id, password: resetPwd }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUserErr(data.error || "重置密码失败");
+        return;
+      }
+      setUserMsg("已重置 " + resetTarget.name + " 的登录密码。所有原密码登录均已失效。");
+      setResetTarget(null);
+      setResetPwd("");
+      if (resetTarget.id === user?.id && user.authSource === "password") window.location.replace("/login");
+    } catch {
+      setUserErr("没有收到重置结果，请先核对密码是否已经生效。");
+    } finally {
+      setIssuing(false);
     }
-    setUserMsg(`已更新 ${resetTarget.name}（${resetTarget.username}）的登录密码`);
-    setResetTarget(null);
-    setResetPwd("");
   };
 
   const handleDeleteUser = async (target: StaffUser) => {
@@ -391,17 +416,18 @@ export default function SettingsUsersPage() {
                     <tr key={u.id} className="hover:bg-(--surface-hover)">
                       <td className="py-2.5 px-3">
                         <div className="font-mono font-semibold text-(--page-text)">{u.username}</div>
-                        {(u.employeeCode || u.email) && (
-                          <div className="text-[11px] text-muted">
-                            {u.employeeCode} {u.email}
-                          </div>
-                        )}
+                        {u.employeeCode && <div className="text-[11px] text-muted">{u.employeeCode}</div>}
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-(--page-text)">{u.name}</span>
                           {isSelf && <StatusBadge label="当前登录" />}
                           {!u.isActive && <StatusBadge tone="danger" label="已停用" />}
+                          {!isSelf && !uRoles.includes("new_teacher") && user?.roles.includes("sys_admin") && (
+                            <button type="button" className="text-brand underline" onClick={() => setIdentityTarget(u)}>
+                              公司身份
+                            </button>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
@@ -415,13 +441,19 @@ export default function SettingsUsersPage() {
                       <td className="py-2.5 px-3 text-secondary">{u.department || "-"}</td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {u.teacherProfileId && can("unlock_locked_records") && user?.roles.includes("sys_admin") && (
+                            <UnlockReview accountId={u.id} teacherId={u.teacherProfileId} />
+                          )}
                           <button
                             type="button"
+                            disabled={Boolean(openingEdit)}
                             onClick={() => openEditModal(u)}
                             className="btn-secondary !px-2.5 !py-1 font-semibold"
                           >
-                            <Edit3 className="w-3 h-3" /> 编辑
+                            <Edit3 className="w-3 h-3" /> {openingEdit === u.id ? "读取中…" : "编辑"}
                           </button>
+                          {!isSelf && u.isActive && user?.roles.includes("sys_admin") &&
+                            (uRoles.includes("trainer") || uRoles.includes("mentor")) && <RoleProjectsEditor userId={u.id} />}
                           <button
                             type="button"
                             onClick={() => {
@@ -454,6 +486,8 @@ export default function SettingsUsersPage() {
           </div>
         )}
       </BentoCard>
+
+      {identityTarget && <StaffIdentityDialog account={identityTarget} onClose={() => setIdentityTarget(null)} />}
 
       <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
         {deleteTarget && (
@@ -521,9 +555,9 @@ export default function SettingsUsersPage() {
                 className="input-refined w-full px-3 py-2"
               />
             </div>
-            <p className="sm:col-span-2 font-bold">企业账号绑定</p>
+            <p className="sm:col-span-2 font-bold">员工信息</p>
             <div>
-              <label className="block font-semibold text-secondary mb-1">工号（用于企业登录匹配）</label>
+              <label className="block font-semibold text-secondary mb-1">工号</label>
               <input
                 value={newUserForm.employeeCode}
                 onChange={(e) => setNewUserForm({ ...newUserForm, employeeCode: e.target.value })}
@@ -532,7 +566,7 @@ export default function SettingsUsersPage() {
               />
             </div>
             <div>
-              <label className="block font-semibold text-secondary mb-1">企业邮箱（用于企业登录匹配）</label>
+              <label className="block font-semibold text-secondary mb-1">企业邮箱</label>
               <input
                 type="email"
                 value={newUserForm.email}
@@ -618,8 +652,8 @@ export default function SettingsUsersPage() {
               >
                 <option value="">不绑定</option>
                 {teacherOptions.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}（{t.project} · {displayStageLabel(t.stage, "staff")}）
+                  <option key={t.id} value={t.id} disabled={t.bound}>
+                    {t.name}（{t.project} · {t.candidateCode} · {t.bound ? "已绑定" : "未绑定"}）
                   </option>
                 ))}
               </SelectField>
@@ -682,9 +716,16 @@ export default function SettingsUsersPage() {
                   className="input-refined w-full px-3 py-2"
                 />
               </div>
-              <p className="sm:col-span-2 font-bold">企业账号绑定</p>
+              <p className="sm:col-span-2 font-bold">员工信息</p>
+              {(editForm.employeeCode.trim() !== editTarget.employeeCode ||
+                (!editForm.isActive && editTarget.isActive) ||
+                (!editTarget.teacherProfileId && editForm.teacherProfileId) ||
+                (!editTarget.roles.includes("new_teacher") && editForm.roles.includes("new_teacher"))) &&
+                <p className="sm:col-span-2 surface-warm-soft rounded-xl p-3">
+                  修改工号、停用账号或关联新师身份时，如已绑定正式公司身份，保存后会解除绑定。
+                </p>}
               <div>
-                <label className="block font-semibold text-secondary mb-1">工号（用于企业登录匹配）</label>
+                <label className="block font-semibold text-secondary mb-1">工号</label>
                 <input
                   value={editForm.employeeCode}
                   onChange={(e) => setEditForm({ ...editForm, employeeCode: e.target.value })}
@@ -692,7 +733,7 @@ export default function SettingsUsersPage() {
                 />
               </div>
               <div>
-                <label className="block font-semibold text-secondary mb-1">企业邮箱（用于企业登录匹配）</label>
+                <label className="block font-semibold text-secondary mb-1">企业邮箱</label>
                 <input
                   type="email"
                   value={editForm.email}
@@ -777,8 +818,8 @@ export default function SettingsUsersPage() {
                 >
                   <option value="">不绑定</option>
                   {teacherOptions.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}（{t.project} · {displayStageLabel(t.stage, "staff")}）
+                    <option key={t.id} value={t.id} disabled={t.bound && t.id !== editTarget.teacherProfileId}>
+                      {t.name}（{t.project} · {t.candidateCode} · {t.bound ? "已绑定" : "未绑定"}）
                     </option>
                   ))}
                 </SelectField>
@@ -820,7 +861,7 @@ export default function SettingsUsersPage() {
               {!resetTarget.isActive ? <p>账号已停用，无法生成邀请。</p> : activation ? <>
                 <p>请仅私下交给本人。关闭后无法再次查看。</p>
                 <code className="block select-all break-all rounded-lg surface-subtle p-3">{activation.code}</code>
-                <p>有效至 {new Date(activation.expiresAt).toLocaleString("zh-CN")}，使用一次后失效。</p>
+                <p>有效至 {activationDeadline(activation.expiresAt)}，使用一次后失效。</p>
                 <p>请本人在登录页选择「新师首次激活或重置密码」设置个人密码。</p>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" className="btn-secondary" onClick={() => copyInvitation(false)}>复制激活码</button>
@@ -829,11 +870,12 @@ export default function SettingsUsersPage() {
                 <p role="status" className="text-secondary">{copyFeedback}</p>
               </> : <>
                 <p>请先核对本人身份。生成邀请后，原密码和旧激活码立即失效，已登录的设备会退出。企业登录不受影响。</p>
-                <p>激活码仅显示一次，有效期 24 小时。</p>
+                <p>激活码仅显示一次，自生成起 24 小时有效。</p>
                 <button type="submit" disabled={issuing} className="btn-primary-glow rounded-xl px-4 py-2">{issuing ? "生成中…" : "确认生成邀请"}</button>
               </>}
               <button type="button" disabled={issuing} onClick={closeReset} className="btn-secondary">关闭</button>
             </div> : <>
+            <p className="text-sm text-secondary">重置后，所有使用原密码登录的设备都需重新登录。公司登录不受影响。</p>
             <div className="text-xs">
               <label className="block font-semibold text-secondary mb-1">
                 新密码（至少 6 位）*
@@ -852,15 +894,17 @@ export default function SettingsUsersPage() {
               <button
                 type="button"
                 onClick={closeReset}
+                disabled={issuing}
                 className="btn-secondary text-sm"
               >
                 取消
               </button>
               <button
                 type="submit"
+                disabled={issuing}
                 className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
               >
-                确认重置
+                {issuing ? "重置中…" : "确认重置"}
               </button>
             </div></>}
           </form>

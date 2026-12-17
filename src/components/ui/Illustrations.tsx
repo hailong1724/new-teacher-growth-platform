@@ -56,25 +56,25 @@ function StageIcon({ index }: { index: number }) {
 }
 
 type GrowthPathProps = {
-  currentStep: number;
-  steps?: ReadonlyArray<{ key: string; title: string; subtitle: string }>;
+  currentStep: number | null;
+  steps?: ReadonlyArray<{ key: string; title: string; subtitle: string; icon?: number }>;
   className?: string;
 };
 
 export function SproutGrowthPath({ currentStep, steps = stages, className = "" }: GrowthPathProps) {
-  const nodes = steps.slice(0, 4);
+  const nodes = steps;
   if (!nodes.length) return null;
   const last = nodes.length - 1;
-  const current = Math.min(last, Math.max(0, Math.floor(currentStep)));
+  const current = currentStep === null ? -1 : Math.min(last, Math.max(0, Math.floor(currentStep)));
   const inset = 50 / nodes.length;
   const curve = "M0 16" + "c32 -18 68 18 100 0".repeat(last);
   return (
-    <ol className={`relative flex ${className}`}>
+    <ol aria-label="当前成长阶段" className={`relative flex ${className}`}>
       {last > 0 && (
         <li aria-hidden="true" className="absolute top-2 h-8" style={{ left: `${inset}%`, right: `${inset}%` }}>
           <svg aria-hidden="true" viewBox={`0 0 ${last * 100} 32`} preserveAspectRatio="none" className="size-full" fill="none" strokeWidth="3">
             <path d={curve} stroke={line} />
-            <path d={curve} stroke={brand} pathLength="1" strokeDasharray="1" strokeDashoffset={1 - current / last}
+            <path d={curve} stroke={brand} pathLength="1" strokeDasharray="1" strokeDashoffset={1 - Math.max(0, current) / last}
               className="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-700" />
           </svg>
         </li>
@@ -85,7 +85,7 @@ export function SproutGrowthPath({ currentStep, steps = stages, className = "" }
           <span className={`grid size-12 place-items-center rounded-full border ${
             index <= current ? "surface-brand-soft" : "border-(--border-strong) bg-(--surface-card)"
           } ${index === current ? "ring-2 ring-(--brand-color) ring-offset-2" : ""}`}>
-            <StageIcon index={index} />
+            <StageIcon index={step.icon ?? index} />
           </span>
           <span className={`mt-1 text-sm ${index === current ? "text-brand font-bold underline underline-offset-4" : "font-medium text-(--page-text)"}`}>{step.title}</span>
           <span className="text-secondary text-xs">{step.subtitle}</span>

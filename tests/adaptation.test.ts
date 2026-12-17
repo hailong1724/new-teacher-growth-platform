@@ -56,3 +56,16 @@ test("工单结案优先于项目复查，观察后保留匿名方式，超期�
   assert.equal(retry?.anonymous,true);
   assert.equal(retry?.ticketId,"t");
 });
+
+test("空回复旧结案和跟进中的答复不发起结案复问，也不触发其后续追问",()=>{
+  const t={id:"g",category:"团队融入",isAnonymous:true,updatedAt:new Date("2026-12-01T18:00:00Z")};
+  const previous={...record,triggerKey:"reply:g:"+t.updatedAt.getTime(),answer:"还需观察",topic:"团队融入"};
+  for (const ticket of [
+    {...t,status:"已解决",replyToTeacher:"\u200b"},
+    {...t,status:"跟进中",replyToTeacher:"已联系"},
+  ]) {
+    const profile={...base,supportTickets:[ticket]};
+    assert.equal(nextPrompt(profile,"2026-12-02"),null);
+    assert.equal(nextPrompt({...profile,adaptationResponses:[previous]},"2026-12-05"),null);
+  }
+});

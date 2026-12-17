@@ -9,7 +9,7 @@ import { measures, validMonth } from "./month-report";
 export const goals = [
   {id:"exit",title:"入职后离开"}, {id:"award",title:"转正时获评优秀"}, ...measures, {id:"sustained",title:"连续独立表现"},
 ];
-export const dimensions = {early:"入职头14天观察",hireMajor:"专业类别",graduateStatus:"毕业身份",hireSchool:"学校标签",
+export const dimensions = {preservice_evidence:"职前试讲与入职后表现（核对资料）",early:"入职头14天观察",hireMajor:"专业类别",graduateStatus:"毕业身份",hireSchool:"学校标签",
   project:"入职项目",classRole:"入职岗位",pair:"专业类别 × 毕业身份",batch:"入职月份"};
 export const defaults = {goal:"exit",course:"体验课",item:"课堂组织",setting:"独立整课",axis:"hireMajor",anchor:"入职",days:90,months:3,minimum:1,
   threshold:70,operator:"≥",project:"",role:"",from:"",to:"",control:"其余组"};
@@ -43,6 +43,7 @@ export function readStudy(raw:unknown):Study|null {
     (c.from && !validMonth(c.from)) || (c.to && !validMonth(c.to)) || (c.from && c.to && c.to<c.from)) return null;
   if(!courses.includes(c.course) || !researchScenes(c.item).includes(c.setting) ||
     (c.goal==="sustained" && c.months<2) || (c.goal==="exit" && c.axis==="early" && c.days<=14))return null;
+  if(c.axis==="preservice_evidence" && (c.goal!=="exit" || c.days!==90 || c.months!==3 || c.anchor!=="入职")) return null;
   return c;
 }
 export const realLogTypes=["线上督课","线下督课","带教观察"];
@@ -64,7 +65,7 @@ function comparable(t:Teacher,c:Study,today:string) {
       independent:o.level==="待观察"?null:["独立完成","稳定复现"].includes(o.level)}];
   }).sort((a,b)=>b.date.localeCompare(a.date)||b.time-a.time);
 }
-function monthAfter(date:string,n:number) {
+export function monthAfter(date:string,n:number) {
   const d=new Date(date.slice(0,7)+"-01T00:00:00Z");
   d.setUTCMonth(d.getUTCMonth()+n);
   return d.toISOString().slice(0,7);

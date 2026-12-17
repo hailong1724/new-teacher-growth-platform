@@ -204,6 +204,7 @@ export function ScopeFilterBar({
   extraFiltered,
   extraActiveBadges,
   extraRight,
+  cohortSelector,
   className = "",
 }: {
   projects: readonly string[];
@@ -225,6 +226,7 @@ export function ScopeFilterBar({
   extraFiltered?: boolean;
   extraActiveBadges?: React.ReactNode;
   extraRight?: React.ReactNode;
+  cohortSelector?: React.ReactNode;
   className?: string;
 }) {
   const activeCohort = cohorts?.find((c) => c.id === cohortValue);
@@ -298,8 +300,8 @@ export function ScopeFilterBar({
         </div>
 
         {/* Right controls: cohort selector + grouping toggle + extra slot */}
-        <div className="flex flex-wrap items-center gap-2">
-          {cohorts && onCohortChange && (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {cohortSelector ?? (cohorts && onCohortChange && (
             <SelectField
               aria-label="按职前批次筛选"
               wrapperClassName="max-w-full"
@@ -317,7 +319,7 @@ export function ScopeFilterBar({
                 </option>
               ))}
             </SelectField>
-          )}
+          ))}
           {groupBy && onGroupByChange && (
             <SegmentedTabs<GroupByMode>
               size="sm"
@@ -343,6 +345,7 @@ export function ScopeFilterBar({
                 name={cohortValue === "未分批次" ? "未分批次" : activeCohort?.name || cohortValue}
                 mode={activeCohort?.mode}
                 status={activeCohort?.status}
+                className="max-w-full !whitespace-normal break-all"
                 size="xs"
               />
             )}
@@ -380,6 +383,8 @@ export function useScopedFilters({
   defaultCohortValue,
   allowUnassignedCohort = false,
   disableProjectMemory = false,
+  visitFilters,
+  freshScope = false,
 }: {
   userId?: string | null;
   allowedProjects: readonly string[];
@@ -390,12 +395,18 @@ export function useScopedFilters({
   defaultCohortValue?: string;
   allowUnassignedCohort?: boolean;
   disableProjectMemory?: boolean;
+  /** A returning list takes priority over the last cross-page project preference. */
+  visitFilters?: Record<string, string>;
+  freshScope?: boolean;
 }) {
   const [project, setProjectState] = useState<string>(allProjectValue);
   const [cohortId, setCohortIdState] = useState<string>(
     defaultCohortValue ?? allCohortValue
   );
-  const [groupBy, setGroupBy] = useState<GroupByMode>("none");
+  const [groupBy, setGroupBy] = useState<GroupByMode>(() => {
+    const saved = visitFilters?.groupBy;
+    return saved === "project" || saved === "cohort" ? saved : "none";
+  });
   const restoredForUserRef = useRef<string | null>(null);
 
   const storageScope = userId || "anon";
@@ -421,7 +432,7 @@ export function useScopedFilters({
     if (!disableProjectMemory) {
       const urlProject = params.get("project");
       const savedProject =
-        urlProject || window.sessionStorage.getItem(projectKey) || "";
+        visitFilters?.project ?? (urlProject || (!freshScope && window.sessionStorage.getItem(projectKey)) || "");
       if (savedProject && savedProject !== allProjectValue) {
         if (projectAllowedSet.size === 0 || projectAllowedSet.has(savedProject)) {
           setProjectState(savedProject);
@@ -432,7 +443,7 @@ export function useScopedFilters({
     if (syncCohort) {
       const urlCohort = params.get("cohortId");
       const savedCohort =
-        urlCohort || window.sessionStorage.getItem(cohortKey) || "";
+        visitFilters?.cohortId ?? (urlCohort || (!freshScope && window.sessionStorage.getItem(cohortKey)) || "");
       if (savedCohort) {
         if (savedCohort === "未分批次" && !allowUnassignedCohort) {
           return;
@@ -458,7 +469,13 @@ export function useScopedFilters({
     disableProjectMemory,
     projectAllowedSet,
     cohortAllowedSet,
+    visitFilters,
+    freshScope,
   ]);
+
+  useEffect(() => {
+    if (visitFilters) Object.assign(visitFilters, { groupBy, project, cohortId });
+  }, [visitFilters, project, cohortId, groupBy]);
 
   // 2. Re-validate once async allowed lists load
   useEffect(() => {

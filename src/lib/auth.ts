@@ -1,3 +1,7 @@
+import { staffGateway } from "@/lib/staff-identity";
+import { resolveStaffLogin, staffSessionTags } from "@/lib/staff-identity-service";
+import { withRoleProjects } from "./role-project-store";
+import { projectSession, permitsProject, type RoleScope } from "./role-projects";
 import { cookies, headers } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import {
@@ -12,7 +16,6 @@ import {
   allowedImportKinds,
   isImportKind,
   PermissionKey,
-  computeEffectivePermissions,
   parseRolePermissions,
 } from "@/lib/rbac";
 import { credentialTag, verifySessionToken } from "@/lib/security";
@@ -36,6 +39,8 @@ export interface SessionUser {
   teacherStage?: string | null;
   mentorProfileId: string | null;
   permissions: PermissionKey[];
+  technicalPermissions?: PermissionKey[];
+  roleProjects?: RoleScope;
   authSource: "sso" | "password";
 }
 
@@ -67,7 +72,7 @@ async function hydrateSessionUser(
   const roles = normalizeRoles(user.rolesJson, user.role);
   const projects = parseStringListJson(user.projectsJson, user.project);
   const matrix = parseRolePermissions(rolePermissionsJson);
-  const permissions = computeEffectivePermissions(roles, matrix);
+  const access = projectSession(await withRoleProjects(prisma,user), matrix);
   return {
     id: user.id,
     username: user.username,
@@ -83,7 +88,8 @@ async function hydrateSessionUser(
     teacherProfileId: user.teacherProfileId,
     teacherStage: teacher?.stage ?? null,
     mentorProfileId: user.mentorProfileId,
-    permissions,
+    ...access,
+    ...(roles.includes("sys_admin") ? { technicalPermissions: matrix.sys_admin } : {}),
     authSource,
   };
 }
@@ -102,11 +108,19 @@ export async function getSessionUser(): Promise<SessionUser | null> {
       const parsed = verifySessionToken(rawCookie);
       if (parsed?.uid) {
         const user = await prisma.user.findUnique({ where: { id: parsed.uid } });
-        if (user && user.isActive && (!normalizeRoles(user.rolesJson,user.role).includes("new_teacher") ||
-            (user.password.startsWith("scrypt$") && parsed.tag===credentialTag(user.password)))) {
+        if (user && user.isActive && (normalizeRoles(user.rolesJson, user.role).includes("new_teacher")
+            ? user.password.startsWith("scrypt$") && parsed.tag === credentialTag(user.password)
+            : (await staffSessionTags(prisma, user)).accepts(parsed.tag))) {
           return await hydrateSessionUser(user, config?.rolePermissionsJson, "password");
         }
       }
+    }
+
+    // 显式选择公司身份模式后只接受已绑定的验签身份；准备中或配置不全时仅保留上方的密码入口。
+    const gateway = staffGateway();
+    if (gateway.mode !== "off") {
+      const user = await resolveStaffLogin(prisma, gateway, reqHeaders.get("x-kt-staff-assertion"));
+      return user ? await hydrateSessionUser(user, config?.rolePermissionsJson, "sso") : null;
     }
 
     // 2. 双轨兼容：读取网关 E2 OAuth SSO 透传身份头自动免密认领
@@ -180,22 +194,28 @@ export function userHasRole(
   return targetRoles.some((r) => list.includes(r));
 }
 
-/**
- * 判断用户是否拥有跨项目全机构档案视角。
- */
+// 技术岗位的全局权限仅在相应作业入口有效，绝不从兼岗权限并集推导。
+type MaintenancePurpose = "import_data" | "manage_onboarding_camp";
+type ScopeViewer = { role?: RoleKey; roles?: RoleKey[]; technicalPermissions?: PermissionKey[] };
 export function hasGlobalTeacherScope(
-  user: { role?: RoleKey; roles?: RoleKey[] } | null | undefined
+  user: ScopeViewer | null | undefined, purpose?: MaintenancePurpose
 ): boolean {
-  return userHasRole(user, ...GLOBAL_SCOPE_ROLES);
+  return userHasRole(user, ...GLOBAL_SCOPE_ROLES) ||
+    Boolean(purpose && userHasRole(user, "sys_admin") && user?.technicalPermissions?.includes(purpose));
 }
 
 /**
  * 若用户受限于项目级管辖（项目经理 / 项目主管 / 分项目培训师），返回其管辖的项目列表；全局角色返回 null。
  */
 export function getScopedProjects(
-  user: { role?: RoleKey; roles?: RoleKey[]; project?: string; projects?: string[] } | null | undefined
+  user: (ScopeViewer & { project?: string; projects?: string[]; roleProjects?: RoleScope }) | null | undefined,
+  purpose?: MaintenancePurpose
 ): string[] | null {
-  if (!user || hasGlobalTeacherScope(user)) return null;
+  if (!user || hasGlobalTeacherScope(user, purpose)) return null;
+  if (user.roleProjects && !userHasRole(user, ...PROJECT_LEAD_ROLES)) {
+    if (userHasRole(user, "trainer")) return user.roleProjects.trainer;
+    if (userHasRole(user, "mentor")) return user.roleProjects.mentor;
+  }
   if (userHasRole(user, ...PROJECT_LEAD_ROLES, "trainer")) {
     const projs =
       user.projects && user.projects.length > 0
@@ -205,14 +225,15 @@ export function getScopedProjects(
           : [];
     return projs;
   }
-  return null;
+  // null 由若干调用点解释为跨项目。技术岗不能借此获得全量读取。
+  return userHasRole(user, "sys_admin") ? [] : null;
 }
 
 /**
  * 为 /api/teachers 列表构建严格的多角色并集行级 Prisma Where 条件。
  */
-export function buildTeacherWhereForUser(user: SessionUser): Record<string, unknown> {
-  if (hasGlobalTeacherScope(user)) {
+export function buildTeacherWhereForUser(user: SessionUser, purpose?: MaintenancePurpose): Record<string, unknown> {
+  if (hasGlobalTeacherScope(user, purpose)) {
     return {};
   }
 
@@ -226,15 +247,16 @@ export function buildTeacherWhereForUser(user: SessionUser): Record<string, unkn
         orClauses.push({ pendingTransferProject: { in: scoped } });
       }
     } else if (!userHasRole(user, "mentor")) {
-      orClauses.push({ id: "__no_project_assigned__" });
+      orClauses.push({ id: { in: [] } });
     }
   }
 
   if (userHasRole(user, "mentor")) {
     if (user.mentorProfileId) {
-      orClauses.push({ mentorId: user.mentorProfileId });
+      orClauses.push({ mentorId: user.mentorProfileId,
+        ...(user.roleProjects ? { project: { in: user.roleProjects.mentor } } : {}) });
     }
-    orClauses.push({ mentorName: user.name });
+    if (!user.roleProjects) orClauses.push({ mentorName: user.name });
   }
 
   if (userHasRole(user, "new_teacher") && user.teacherProfileId) {
@@ -242,7 +264,7 @@ export function buildTeacherWhereForUser(user: SessionUser): Record<string, unkn
   }
 
   if (orClauses.length === 0) {
-    return { id: "__no_access__" };
+    return { id: { in: [] } };
   }
   if (orClauses.length === 1) {
     return orClauses[0];
@@ -261,10 +283,11 @@ export function canAccessTeacher(
     pendingTransferProject?: string | null;
     mentorId?: string | null;
     mentorName?: string;
-  }
+  },
+  purpose?: MaintenancePurpose
 ): boolean {
   if (!user) return false;
-  if (hasGlobalTeacherScope(user)) return true;
+  if (hasGlobalTeacherScope(user, purpose)) return true;
 
   if (userHasRole(user, ...PROJECT_LEAD_ROLES, "trainer")) {
     const scoped = getScopedProjects(user);
@@ -280,7 +303,10 @@ export function canAccessTeacher(
   }
 
   if (userHasRole(user, "mentor")) {
-    if (
+    if (user.roleProjects) {
+      if (user.roleProjects.mentor.includes(teacher.project) && user.mentorProfileId &&
+          teacher.mentorId === user.mentorProfileId) return true;
+    } else if (
       (user.mentorProfileId && teacher.mentorId === user.mentorProfileId) ||
       (teacher.mentorName && teacher.mentorName === user.name)
     ) {
@@ -300,9 +326,15 @@ export function canAccessTeacher(
  */
 export function canMentorTeacher(
   user: SessionUser | null | undefined,
-  teacher: { mentorId?: string | null; mentorName?: string }
+  teacher: { project: string; mentorId?: string | null; mentorName?: string },
+  permission: "record_mentorship" | "submit_probation" = "record_mentorship"
 ): boolean {
   if (!user) return false;
+  if (user.roleProjects) {
+    if (GLOBAL_SCOPE_ROLES.some(r => permitsProject(user, permission, teacher.project, r))) return true;
+    return !!user.mentorProfileId && teacher.mentorId === user.mentorProfileId &&
+      permitsProject(user, permission, teacher.project, "mentor");
+  }
   if (hasGlobalTeacherScope(user)) return true;
   if (!userHasRole(user, "mentor")) return false;
   return Boolean(
@@ -333,6 +365,10 @@ export function canTrainTeacherProject(
   teacher: { project: string }
 ): boolean {
   if (!user) return false;
+  if (user.roleProjects) {
+    return GLOBAL_SCOPE_ROLES.some(r => permitsProject(user, "decide_final_exam", teacher.project, r)) ||
+      permitsProject(user, "decide_final_exam", teacher.project, "trainer");
+  }
   if (hasGlobalTeacherScope(user)) return true;
   if (!userHasRole(user, "trainer")) return false;
   const scoped = getScopedProjects(user);
