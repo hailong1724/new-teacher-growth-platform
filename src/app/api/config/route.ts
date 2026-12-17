@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser, userHasPermission } from "@/lib/auth";
 import { CAMPUSES, DRAW_GROUPS, PROJECTS, ROLES, parseStringListJson, parseWebhookEvents } from "@/lib/domain";
+import { normalizeModuleFlags, parseModuleFlags } from "@/lib/module-flags";
 
 function parseCampuses(raw?: string | null): string[] {
   if (!raw) return [...CAMPUSES];
@@ -60,8 +61,9 @@ export async function GET() {
     const canSeeConfigAudit =
       canManageConfig || userHasPermission(user, "view_audit_logs");
 
-    const [config, cohorts, templates, auditLogs, webhookLogs] = await Promise.all([
+    const [config, flagsRow, cohorts, templates, auditLogs, webhookLogs] = await Promise.all([
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
+      prisma.systemConfig.findUnique({ where: { id: "module_flags" } }),
       prisma.cohort.findMany({ include: { template: true }, orderBy: { startDate: "desc" } }),
       prisma.preServiceTemplate.findMany({
         include: { _count: { select: { cohorts: true } } },
@@ -82,6 +84,7 @@ export async function GET() {
     })();
     const webhookEvents = parseWebhookEvents(config?.webhookEventsJson);
     const teachingResources = parseTeachingResources(config?.teachingResourcesJson);
+    const moduleFlags = parseModuleFlags(flagsRow?.teachingResourcesJson);
     return NextResponse.json({
       config: {
         id: config?.id ?? "default",
@@ -106,6 +109,7 @@ export async function GET() {
       campuses,
       drawGroups,
       teachingResources,
+      moduleFlags,
       cohorts,
       templates,
       auditLogs,
@@ -127,8 +131,15 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const existing = await prisma.systemConfig.findUnique({ where: { id: "default" } });
+    const [existing, flagsRow] = await Promise.all([
+      prisma.systemConfig.findUnique({ where: { id: "default" } }),
+      prisma.systemConfig.findUnique({ where: { id: "module_flags" } }),
+    ]);
     const body = await req.json();
+    const moduleFlagsProvided = body.moduleFlags !== undefined;
+    const nextModuleFlags = moduleFlagsProvided
+      ? normalizeModuleFlags(body.moduleFlags)
+      : parseModuleFlags(flagsRow?.teachingResourcesJson);
     const mentorWeight = Number(body.mentorWeight ?? existing?.mentorWeight ?? 60);
     const businessWeight = Number(body.businessWeight ?? existing?.businessWeight ?? 20);
     const dailyWeight = Number(body.dailyWeight ?? existing?.dailyWeight ?? 20);
@@ -295,12 +306,42 @@ export async function PATCH(req: NextRequest) {
       },
     });
 
+    if (moduleFlagsProvided) {
+      await prisma.systemConfig.upsert({
+        where: { id: "module_flags" },
+        update: { teachingResourcesJson: JSON.stringify(nextModuleFlags) },
+        create: {
+          id: "module_flags",
+          teachingResourcesJson: JSON.stringify(nextModuleFlags),
+        },
+      });
+      const modeLabel =
+        nextModuleFlags.mode === "lightweight" ? "轻量成长看板模式" : "全流程完整模式";
+      await prisma.configAuditLog.create({
+        data: {
+          operatorName: user.name,
+          operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
+          summary:
+            `更新平台运行模式与模块开关（${modeLabel}：` +
+            [
+              `岗前训练营${nextModuleFlags.onboardingCamp ? "开" : "关"}`,
+              `求助处理台${nextModuleFlags.supportDesk ? "开" : "关"}`,
+              `入职初期关怀卡${nextModuleFlags.adaptationCheck ? "开" : "关"}`,
+              `进阶管控${nextModuleFlags.advancedGovernance ? "开" : "关"}`,
+              `新师端聚焦成长看板${nextModuleFlags.focusedNewTeacherMode ? "开" : "关"}`,
+            ].join("、") +
+            "）",
+        },
+      });
+    }
+
     return NextResponse.json({
       config: { ...updated, projects: nextProjects, campuses: nextCampuses, drawGroups: nextDrawGroups, teachingResources: nextTeachingResources },
       projects: nextProjects,
       campuses: nextCampuses,
       drawGroups: nextDrawGroups,
       teachingResources: nextTeachingResources,
+      moduleFlags: nextModuleFlags,
     });
   } catch (err) {
     console.error("PATCH /api/config error:", err);

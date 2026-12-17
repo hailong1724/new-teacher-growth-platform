@@ -1702,7 +1702,7 @@ export default function OnboardingCampPage() {
             "出勤已更新，本次积分变化已核对。")) setCorrection(null);
         }}>
           <h2 className="font-bold">核对出勤 · {correction.name}</h2>
-          <p className="text-xs text-secondary">{correction.day} · 原记录：{correction.previousStatus}。只调整本次出勤分，原流水保留。</p>
+          <p className="text-xs text-secondary">{correction.day} · 原记录：{correction.previousStatus}。只调整本次出勤分，原积分明细保留。</p>
           <SelectField label="更正为" value={correction.status}
             onChange={e => setCorrection({...correction,status:e.target.value})}>
             {["已签到","请假","缺勤"].filter(v => v !== correction.previousStatus).map(v => <option key={v}>{v}</option>)}

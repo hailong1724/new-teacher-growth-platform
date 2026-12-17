@@ -386,6 +386,9 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const { teacherId } = body;
     if (!teacherId) return NextResponse.json({ error: "缺少 teacherId" }, { status: 400 });
+    if (user.teacherProfileId && teacherId === user.teacherProfileId) {
+      return NextResponse.json({ error: "不能审批或评分自己的职前记录" }, { status: 403 });
+    }
 
     const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
     if (!teacher) return NextResponse.json({ error: "学员档案不存在" }, { status: 404 });
@@ -440,6 +443,12 @@ export async function PUT(req: NextRequest) {
     };
     if (!Array.isArray(rows)) {
       return NextResponse.json({ error: "参数格式错误" }, { status: 400 });
+    }
+    if (
+      user.teacherProfileId &&
+      rows.some((r) => String(r.teacherId || "") === user.teacherProfileId)
+    ) {
+      return NextResponse.json({ error: "不能审批或评分自己的职前记录" }, { status: 403 });
     }
 
     let saved = 0, stale = 0;
@@ -697,6 +706,9 @@ export async function POST(req: NextRequest) {
               permitsProject(user, "approve_preservice_exception", existing.teacher.project))) {
           return NextResponse.json({ error: "记录不存在或无权操作" }, { status: 404 });
         }
+        if (user.teacherProfileId && existing.teacherId === user.teacherProfileId) {
+          return NextResponse.json({ error: "不能审批或评分自己的职前记录" }, { status: 403 });
+        }
         if (existing.enrollment?.teacherId !== existing.teacherId) return missingEnrollment();
         const reviewerComment = typeof body.reviewerComment === "string" ? body.reviewerComment.trim() : "";
         if (!reviewerComment) return NextResponse.json({error:"请先填写批注，原批注未修改。"}, {status:400});
@@ -722,6 +734,9 @@ export async function POST(req: NextRequest) {
             !(permitsProject(user, "score_preservice", existing.teacher.project) ||
               permitsProject(user, "approve_preservice_exception", existing.teacher.project))) {
           return NextResponse.json({ error: "请假申请不存在或无权操作" }, { status: 404 });
+        }
+        if (user.teacherProfileId && existing.teacherId === user.teacherProfileId) {
+          return NextResponse.json({ error: "不能审批或评分自己的职前记录" }, { status: 403 });
         }
         if (existing.enrollment?.teacherId !== existing.teacherId) return missingEnrollment();
         if (body.status !== "已批准" && body.status !== "已驳回") {

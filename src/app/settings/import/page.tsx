@@ -642,7 +642,7 @@ function ImportForm({ allowedKinds }: { allowedKinds: ImportKind[] }) {
                 )}
                 {blockedBatchRows.length > 0 && (
                   <div className="surface-danger-soft rounded-lg border p-3 text-xs space-y-2">
-                    <p role="status" className="font-bold">{blockedBatchRows.length} 行的期次需要核对，不会导入。</p>
+                    <p role="alert" className="font-bold">{blockedBatchRows.length} 行的期次需要核对，不会导入。</p>
                     <ul aria-label="期次需要核对的候选人行" className="max-h-56 overflow-y-auto space-y-1">
                       {blockedBatchRows.map(({ index, issue }) => (
                         <li key={index} className="break-words">{formatCandidateOrigin(index)}：{candidateBatchMessages[issue]}</li>

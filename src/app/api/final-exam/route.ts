@@ -58,6 +58,9 @@ export async function POST(req: NextRequest) {
       cohort: { select: { ...scoreEntryInclude.cohort.select, drawLockedAt: true } },
     } });
     if (!teacher) return NextResponse.json({ error: "候选人不存在" }, { status: 404 });
+    if (user.teacherProfileId && teacherId === user.teacherProfileId) {
+      return NextResponse.json({ error: "不能为自己的终试打分" }, { status: 403 });
+    }
     if (!canAccessTeacher(user, teacher) || !permitsProject(user,"judge_final_exam",teacher.project)) {
       return NextResponse.json({ error: "无权对该候选人提交终试评分" }, { status: 403 });
     }
@@ -149,7 +152,11 @@ export async function POST(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const user = await getSessionUser();
-    if (!user || !userHasPermission(user, "judge_final_exam")) {
+    if (
+      !user ||
+      (!userHasPermission(user, "judge_final_exam") &&
+        !userHasPermission(user, "approve_preservice_exception"))
+    ) {
       return NextResponse.json({ error: "无权删除终试评委打分" }, { status: 403 });
     }
     const id = req.nextUrl.searchParams.get("id") || "";
@@ -162,9 +169,12 @@ export async function DELETE(req: NextRequest) {
     if (!existing) return NextResponse.json({ error: "评分记录不存在" }, { status: 404 });
 
     const isOwner = existing.judgeId === user.id;
-    const isAdmin = permitsProject(user, "approve_preservice_exception", existing.teacher.project);
-    if ((!isOwner && !isAdmin) || !canAccessTeacher(user, existing.teacher) ||
-        !permitsProject(user,"judge_final_exam",existing.teacher.project)) {
+    const isAdmin = userHasPermission(user, "approve_preservice_exception");
+    const canDeleteAsOwner = isOwner &&
+      permitsProject(user, "judge_final_exam", existing.teacher.project);
+    const canDeleteAsAdmin = isAdmin &&
+      permitsProject(user, "approve_preservice_exception", existing.teacher.project);
+    if ((!canDeleteAsOwner && !canDeleteAsAdmin) || !canAccessTeacher(user, existing.teacher)) {
       return NextResponse.json({ error: "仅本人或师训主管可删除误录评分" }, { status: 403 });
     }
     if (

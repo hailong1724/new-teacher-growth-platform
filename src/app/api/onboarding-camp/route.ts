@@ -833,12 +833,15 @@ export async function POST(req: NextRequest) {
       const teacherId = String(body.teacherId || "");
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
       if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
+      if (user.teacherProfileId && teacherId === user.teacherProfileId) {
+        return NextResponse.json({ error: "不能为自己的结营赛课打分" }, { status: 403 });
+      }
       const canJudge =
         permitsProject(user, "manage_onboarding_camp", teacher.project) ||
         permitsProject(user, "judge_final_exam", teacher.project) ||
         (permitsProject(user, "record_mentorship", teacher.project) && (!user.roleProjects || canMentorTeacher(user, teacher))) ||
         permitsProject(user, "approve_probation", teacher.project);
-      if (!canJudge || !canAccessTeacher(user, teacher)) {
+      if (!canJudge || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
         return NextResponse.json({ error: "无权提交结营赛课评分" }, { status: 403 });
       }
       const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });

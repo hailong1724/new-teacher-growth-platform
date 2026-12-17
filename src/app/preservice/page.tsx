@@ -198,6 +198,12 @@ function reflectionNeedsReview(row: SubmissionItem) {
   return row.reviewedAt === null && row.reviewerComment === "";
 }
 
+/** 仅用于展示：把模板里的 Day1/Day2/Day3 转成更口语的「第 1 天」，存储键保持不变。 */
+function formatDayHint(day: string): string {
+  const matched = /^Day\s*(\d+)$/i.exec(day.trim());
+  return matched ? `第 ${Number(matched[1])} 天` : day;
+}
+
 export default function PreServicePage() {
   const { user, can, hasRole } = useAuth();
   const [deleteTarget, setDeleteTarget] = useState<{ kind: "cohort" | "template"; id: string; name: string } | null>(null);
@@ -1490,7 +1496,7 @@ export default function PreServicePage() {
                     max={item.maxScore}
                     disabled={!canScore}
                     label={item.label}
-                    hint={`${item.day} · 满分 ${item.maxScore}${activeRow.templateOnly.includes(item.code) ? " · 模板预置，待核对" : ""}`}
+                    hint={`${formatDayHint(item.day)} · 满分 ${item.maxScore}${activeRow.templateOnly.includes(item.code) ? " · 模板预置，待核对" : ""}`}
                     quickValues={[{ label: "0", value: 0 }, { label: "满分", value: item.maxScore }]}
                   />
                 ))}

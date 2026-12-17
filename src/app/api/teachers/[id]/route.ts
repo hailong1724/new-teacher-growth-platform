@@ -211,7 +211,7 @@ export async function GET(
     const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && canAccessTeacher(user, { id, project: teacher.project }) &&
       (userHasRole(user, "training_lead", "training_specialist", "teaching_center_mgr", "director", "principal") ||
         (userHasRole(user, "trainer", "project_manager", "project_supervisor") &&
-          getScopedProjects(user)?.includes(teacher.project)));
+          (getScopedProjects(user) === null || getScopedProjects(user)!.includes(teacher.project))));
     const changedAt=careerEvents.find(e => e.project !== e.priorProject)?.createdAt;
     const terminalDossier = canSeeTerminalSummary
       ? buildTerminalDossier(teacher, teacher.cohort?.name ?? "当前批次",changedAt) : null;
