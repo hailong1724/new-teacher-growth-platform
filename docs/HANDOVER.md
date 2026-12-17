@@ -555,3 +555,21 @@ PostgreSQL 发布使用[独立构建上下文和版本化迁移](RELEASE_READINE
 - 该轮不修改数据库、登录权限、业务规则与开发机。下一步扩面得等同一数字能对账到人、返回无误、真机与真人无提示验证通过；未承诺播放视频、预测或项目续班归因。
 
 **隔离验收**：248 项单测、TypeScript、生产构建，45 组主流程及 12 组角色与交接等回归通过；Chrome 通过双主题桌面/手机视口 4 个闭环、15 个边界及键盘场景、14 类角色与 1 个兼岗实际登录。示例 90 天留存 12/15，四组 12/3/4/1 逐人一致。非实体手机测试，未部署。
+
+### 7.46 产品愿景聚焦（OCR 画像反哺、成长看板与轻量模式）及往期 GPI 回填（2026-12-17）
+
+对照最初产品愿景与当前 43 表运行版本（与开发机 `10.176.241.53` 一致，零 Schema 变更）完成三路聚焦交付，并修复跨模型审校发现的隐私与边界问题：
+
+- **Track 1 · 北森 GPI 测评 OCR 解析与人力「招人参考画像」**（`src/lib/gpi-parser.ts`、`src/lib/hiring-portrait.ts`、`src/app/api/analytics/hiring-portrait/route.ts`、`src/components/analytics/HiringPortraitPanel.tsx`）：
+  - 兼容北森「综合简版报告」与「GPI 升级版报告」常见排版及 macOS Vision OCR 格式（支持 `一般推荐`→`谨慎推荐`、`较高/中等/较低` 归一化、`10`/`10.0` 原值保留、`1| 教师基础` 与日期/百分比/短价值观词防误匹配、竖排 10 项风险表提取、`mergeParsedGpiResults` 简版/升级版差异提示）；`teachers/[id]` 编辑弹窗同步补齐 `乐群性`。
+  - `/analytics` 新增「招人参考画像」页签（隐藏与该视角无关的批次与日期筛选），按归属项目严格隔离，未获 `view_sensitive_gpi` 权限时不查询敏感测评字段；所有不足 5 人的组合及未关联历史离职细分均严格隐去（仅展示隐藏计数提示），且不再将离职前「获评优秀」计入转正；禁用词零残留。
+- **Track 2 · 自动化「教师成长看板与能力评估」与聚焦新师端**（`src/lib/teacher-growth-board.ts`、`src/components/TeacherGrowthBoard.tsx`、`src/app/teachers/[id]/page.tsx`、`src/app/my-growth/page.tsx`）：
+  - 基于导入终试打分表、师训数据、导师带教与月度授课记录自动合成四维能力评估、5 步转正里程碑、已展现亮点与当前重点提升，无记录处如实显示「暂未录入，待补充」。
+  - 严格隔离新师视角与团队内部视角：新师 `/my-growth` 仅读取公开反馈且始终隐藏 `probationReview.mentorComment` 与内部 `finalExams`，并在 `/api/config` 载入完成前避免可选卡片闪烁；离退阶段（含 `试用期淘汰`）不误亮转正完成状态。
+- **Track 3 · 零迁移模块运行开关与边界审计优化**（`src/lib/module-flags.ts`、`src/app/api/config/route.ts`、`src/app/settings/rules/page.tsx`、`src/components/AppShell.tsx`、`src/app/final-exam/page.tsx`）：
+  - 复用 `SystemConfig(id="module_flags")` 零迁移提供「全流程完整模式」/「轻量成长看板模式」与 5 项模块开关；仅保存模块开关时不生成冗余权重变更审计日志，保存后立即刷新审计列表；`/final-exam` 的初判指定入口受 `advancedGovernance` 控制。
+- **本地 43 表升级与 252 份北森 PDF OCR 回填**：
+  - 将本地 `prisma/dev.db` 离线升级至完整 43 表结构（12 期次、179 名新师：16 名演示新师 + 163 名已导入 FY27Q1 往期候选人）。
+  - 通过 Apple Vision OCR 提取 `FYQ1往期` 252 份 PDF（126 简版 + 126 升级版；原目录只读未改动），按 `(规范化期次, 姓名)` 精确回填 **122 名唯一往期候选人** 至 `AssessmentRecord`（121 更新 + 1 新建；推荐等级/风险等级/基础分 122/122、风险明细 119/122、胜任力 121/122、抗压性 77/122），全库已录入数值测评覆盖达 `137 / 179` 人。
+
+**本轮整体验收**：271 项单元测试、`tsc --noEmit`、`npm run build`（59/59 路由）、`dashboard-flow.mjs`、`training-integrity-flow.mjs`、`role-handoff-flow.mjs`、`role-account-flow.mjs` 全部通过；UX 静态扫描 0 原生弹窗、0 UI 禁用词、0 `oklch(` 与设置页硬编码浅色类；本机 `http://localhost:3099` 浏览器实测覆盖 `wangxinrui`（`/analytics?view=hiring`、司晗/杨蕊铭档案）、`linxiaoqing`（`/my-growth`）、`peiweisen`（`/final-exam`）与 `admin`（`/settings/rules` 模块开关切换、仅记一条模块审计、恢复默认全流程模式），双主题（`sprout`/`ink`）与桌面 `1440×900` / 移动 `390×844` 均 0 横向溢出、0 控制台错误、0 5xx 响应。
