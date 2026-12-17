@@ -10,6 +10,7 @@ import { monthForm, measures, counts, displayRate, type MonthData } from "@/lib/
 import {graduateStatuses, majorTypes, schoolTypes, knownCategory} from "@/lib/hire-background";
 
 import { GrowthPlan } from "@/components/GrowthPlan";
+import { TeacherGrowthBoard } from "@/components/TeacherGrowthBoard";
 import { DossierInteractionCard } from "@/components/DossierInteractionCard";
 import type { DossierInteraction } from "@/lib/dossier-interaction";
 
@@ -1620,6 +1621,7 @@ export default function TeacherDossierPage() {
         >
           {tab === "profile" && (
             <div className="space-y-6">
+              <TeacherGrowthBoard teacher={teacher} audience={ownProfile ? "teacher" : "staff"} />
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="card-surface p-6 space-y-4">
                 <div className="flex items-center justify-between">
