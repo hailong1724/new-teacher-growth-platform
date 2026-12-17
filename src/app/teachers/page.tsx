@@ -15,7 +15,9 @@ import {
   Sparkles,
   FileSearch,
   Upload,
+  Download,
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import {
@@ -144,6 +146,8 @@ const INITIAL_FORM = {
   gpiValues: {} as Record<string, number>,
 };
 
+const PAGE_SIZE = 20;
+
 export default function TeachersRosterPage() {
   const { user, can, hasRole } = useAuth();
   const [teachers, setTeachers] = useState<TeacherRow[]>([]);
@@ -155,6 +159,7 @@ export default function TeachersRosterPage() {
   const [stage, setStage] = useBoardFilter<string>("stage", ["全部", ...STAGES], "全部");
   const [riskFilter, setRiskFilter] = useBoardFilter<string>("risk", ["全部", "high", "medium", "positive"], "全部");
   const [search, setSearch] = useState(visit?.filters.appliedQuery ?? "");
+  const [page, setPage] = useState(1);
   const createCode = useRef("");
   const [creating, setCreating] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -165,6 +170,8 @@ export default function TeachersRosterPage() {
   const [form, setForm] = useState(INITIAL_FORM);
 
   const canCreate = can("manage_teachers");
+  const canExportRoster = can("export_reports") || can("manage_teachers") ||
+    hasRole(...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES, "mentor_supervisor", ...TRAINING_OPS_ROLES);
   const showSensitive = can("view_sensitive_gpi");
   const rosterImportKinds = allowedImportKinds(can).filter(
     (k) => k === "candidates" || k === "metrics" || k === "churn"
@@ -387,10 +394,44 @@ export default function TeachersRosterPage() {
     projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
     return project === "全部" || t.project === project ? [{ ...t, risks }] : [];
   });
+  const totalPages = Math.max(1, Math.ceil(filteredTeachers.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedTeachers = filteredTeachers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const groups: CohortGroup<(typeof filteredTeachers)[number]>[] =
-    groupBy === "project" ? groupByProject(filteredTeachers, (t) => t.project, projects)
-    : groupBy === "cohort" ? groupByCohort(filteredTeachers, (t) => t.cohort)
-    : [{ key: "all", label: "", items: filteredTeachers }];
+    groupBy === "project" ? groupByProject(pagedTeachers, (t) => t.project, projects)
+    : groupBy === "cohort" ? groupByCohort(pagedTeachers, (t) => t.cohort)
+    : [{ key: "all", label: "", items: pagedTeachers }];
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, stage, riskFilter, project, cohortId, groupBy]);
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
+
+  const handleExportRoster = () => {
+    if (!canExportRoster || filteredTeachers.length === 0) return;
+    const rows = filteredTeachers.map((t) => ({
+      档案编号: t.candidateCode,
+      姓名: t.name,
+      所属项目: t.project,
+      职前批次: t.cohort?.name || "未分批次",
+      当前阶段: displayStageLabel(t.stage),
+      定岗: t.classRole || "-",
+      意向校区: t.targetCampus || "-",
+      带教导师: t.mentorName || "待分配",
+      毕业院校: t.university || "-",
+      学历: t.education || "-",
+      专业: t.major || "-",
+      毕业年份: t.graduationYear || "",
+      职前积分: t.training?.points ?? "",
+      学科功底测: t.training?.subject ?? "",
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "新师档案");
+    XLSX.writeFile(wb, `新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
 
   return (
     <PageWrapper className="space-y-6">
@@ -411,6 +452,17 @@ export default function TeachersRosterPage() {
               className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap"
             >
               <Upload className="w-4 h-4" /> 批量导入
+            </button>
+          )}
+          {canExportRoster && (
+            <button
+              type="button"
+              onClick={handleExportRoster}
+              disabled={listState !== "ready" || filteredTeachers.length === 0}
+              title={filteredTeachers.length === 0 ? "当前筛选没有可导出的记录" : "导出当前筛选下的全部新师档案"}
+              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Download className="w-4 h-4" /> 导出当前名单
             </button>
           )}
           {canCreate && (
@@ -522,6 +574,32 @@ export default function TeachersRosterPage() {
         allowCohortGroup
         onResetAll={resetScope}
       />
+
+      {listState === "ready" && filteredTeachers.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+          <span>
+            共匹配 {filteredTeachers.length} 位新师 · 第 {safePage} / {totalPages} 页（每页 {PAGE_SIZE} 条）
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage(safePage - 1)}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
 
       <BentoCard padding="none" className="overflow-x-auto">
         {listState === "loading" ? (
@@ -664,6 +742,32 @@ export default function TeachersRosterPage() {
         </table>
         )}
       </BentoCard>
+
+      {listState === "ready" && filteredTeachers.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+          <span>
+            共匹配 {filteredTeachers.length} 位新师 · 第 {safePage} / {totalPages} 页（每页 {PAGE_SIZE} 条）
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage(safePage - 1)}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* HR New Candidate Modal with Full Fields + Auto GPI PDF Parser */}
       <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-3xl">

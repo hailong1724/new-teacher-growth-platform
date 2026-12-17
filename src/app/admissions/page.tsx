@@ -14,6 +14,7 @@ import {
   Gavel,
   Info,
   RefreshCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
@@ -171,6 +172,7 @@ export default function AdmissionsPage() {
     principalQueue: CandidatePacket[];
     retrainPool: CandidatePacket[];
     history: CandidatePacket[];
+    historyTotal?: number;
     showSensitive: boolean;
     maxRetrainRounds: number;
   }>({
@@ -191,6 +193,12 @@ export default function AdmissionsPage() {
   const [activeTab, setActiveTab] = useState<QueueTab>("history");
   const [tabInitialized, setTabInitialized] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [density, setDensity] = useState<"compact" | "full">("compact");
+  const [detailOverrides, setDetailOverrides] = useState<Record<string, boolean>>({});
+  const [trainerScope, setTrainerScope] = useState<"all" | "ongoing" | "history">("all");
+  const [page, setPage] = useState(1);
+  const [batchComment, setBatchComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -237,6 +245,7 @@ export default function AdmissionsPage() {
           principalQueue: ad.principalQueue || [],
           retrainPool: ad.retrainPool || [],
           history: ad.history || [],
+          historyTotal: typeof ad.historyTotal === "number" ? ad.historyTotal : undefined,
           showSensitive: Boolean(ad.showSensitive),
           maxRetrainRounds: ad.maxRetrainRounds ?? 1,
         });
@@ -331,6 +340,10 @@ export default function AdmissionsPage() {
     setBatchConfirm(false);
   }, [activeTab, project, cohortId, data]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, project, cohortId, searchQuery, trainerScope]);
+
   const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
   const scopedTabs = tabs.map(({ key, label, items }) => ({
     key,
@@ -350,8 +363,28 @@ export default function AdmissionsPage() {
     }),
   }));
   const currentList = scopedTabs.find((tab) => tab.key === activeTab)?.items ?? [];
-  const passable = currentList.filter(t => t.hasCurrentScore &&
+  const hasOngoingCohort = currentList.some((t) => t.cohort?.status === "进行中");
+  const hasHistoryCohort = currentList.some((t) => t.cohort?.status !== "进行中");
+  const showTrainerScope = activeTab === "trainer" && hasOngoingCohort && hasHistoryCohort;
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredList = currentList.filter((t) => {
+    if (normalizedSearch &&
+        !t.name.toLowerCase().includes(normalizedSearch) &&
+        !t.candidateCode.toLowerCase().includes(normalizedSearch)) return false;
+    if (showTrainerScope && trainerScope !== "all") {
+      const ongoing = t.cohort?.status === "进行中";
+      if (trainerScope === "ongoing" && !ongoing) return false;
+      if (trainerScope === "history" && ongoing) return false;
+    }
+    return true;
+  });
+  const PAGE_SIZE = 15;
+  const totalPages = Math.max(1, Math.ceil(filteredList.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedList = filteredList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const passable = filteredList.filter(t => t.hasCurrentScore &&
     !(activeTab === "hr" && t.pendingSupplement) && !(activeTab === "principal" && t.hrDispute));
+  const pagedPassable = pagedList.filter((t) => passable.includes(t));
   const selected = passable.filter(t => selectedIds.includes(t.id));
   const visibleReceipt = receipt?.tab === activeTab && receipt.project === project && receipt.cohortId === cohortId
     ? receipt : null;
@@ -359,9 +392,13 @@ export default function AdmissionsPage() {
     row.teacherId === t.id && row.observedAt === t.updatedAt &&
     (row.status === "unattempted" || row.status === "failed"))).map(t => t.id) : [];
   const groups: CohortGroup<CandidatePacket>[] =
-    groupBy === "project" ? groupByProject(currentList, (t) => t.project, projects)
-    : groupBy === "cohort" ? groupByCohort(currentList, (t) => t.cohort)
-    : [{ key: "all", label: "", items: currentList }];
+    groupBy === "project" ? groupByProject(pagedList, (t) => t.project, projects)
+    : groupBy === "cohort" ? groupByCohort(pagedList, (t) => t.cohort)
+    : [{ key: "all", label: "", items: pagedList }];
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
 
   const canActOnCurrentTab = (tab: QueueTab): boolean => {
     if (tab === "trainer") return can("decide_final_exam");
@@ -432,7 +469,7 @@ export default function AdmissionsPage() {
     }
   };
 
-  const handleBatchPass = async () => {
+  const handleBatchPass = async (comment?: string) => {
     if (!selected.length || loading || loadError || submitting || !canBatchApproveTab) return;
     const remember = (results: BatchResult[]) => setReceipt({
       tab: activeTab, project, cohortId,
@@ -454,7 +491,7 @@ export default function AdmissionsPage() {
           contexts: Object.fromEntries(selected.map(t => [t.id, reviewContext(t)])),
           gate: activeTab,
           decision: "通过",
-          comment: activeTab === "hr" ? "已批量核验，提交校长终审" : `${GATE_LABEL[activeTab]} 批量通过`,
+          comment: comment?.trim() || (activeTab === "hr" ? "已批量核验，提交校长终审" : `${GATE_LABEL[activeTab]} 批量通过`),
         }),
       });
       const out = await res.json();
@@ -580,6 +617,94 @@ export default function AdmissionsPage() {
         </p>
       )}
 
+      {!loading && !loadError && (
+        <BentoCard padding="sm" className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="w-4 h-4 text-muted absolute left-3 top-2.5" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索姓名或编号"
+                aria-label="搜索候选人姓名或编号"
+                className="input-refined w-full pl-9 pr-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-secondary font-semibold">展示密度</span>
+              {([
+                { value: "compact", label: "紧凑摘要（默认）" },
+                { value: "full", label: "完整评审详情" },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={density === opt.value}
+                  onClick={() => setDensity(opt.value)}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                    density === opt.value
+                      ? "surface-brand-soft border-(--brand-color) text-brand"
+                      : "surface-subtle text-secondary border-(--border-subtle)"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {showTrainerScope && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-secondary font-semibold">优先处理：</span>
+              {([
+                { value: "all", label: "全部" },
+                { value: "ongoing", label: "进行中期次" },
+                { value: "history", label: "历史结营期次" },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={trainerScope === opt.value}
+                  onClick={() => setTrainerScope(opt.value)}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
+                    trainerScope === opt.value
+                      ? "surface-warm-soft border-(--border-subtle) text-(--page-text)"
+                      : "surface-subtle text-secondary border-(--border-subtle)"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+            <span>
+              共 {filteredList.length} 位{searchQuery.trim() ? "符合搜索" : ""}
+              {activeTab === "history" && typeof data.historyTotal === "number"
+                ? ` · 历史审批记录共 ${data.historyTotal} 条` : ""}
+              {" · "}第 {safePage} / {totalPages} 页
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage(safePage - 1)}
+                className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+                className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        </BentoCard>
+      )}
+
       {msg && (
         <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
           {msg}
@@ -617,8 +742,11 @@ export default function AdmissionsPage() {
       )}
 
       {/* Batch Toolbar */}
-      {!loading && !loadError && canBatchApproveTab && currentList.length > 0 && (
-        <BentoCard padding="sm" className="flex flex-wrap items-center justify-between gap-3 text-xs">
+      {!loading && !loadError && canBatchApproveTab && filteredList.length > 0 && (
+        <BentoCard
+          padding="sm"
+          className={`flex flex-wrap items-center justify-between gap-3 text-xs ${selected.length > 0 ? "sticky bottom-3 z-20 shadow-lg" : ""}`}
+        >
           <div className="flex flex-wrap items-center gap-3">
             <TactileCheckbox
               disabled={submitting || !passable.length}
@@ -626,8 +754,16 @@ export default function AdmissionsPage() {
               onChange={(checked) =>
                 setSelectedIds(checked ? passable.map((c) => c.id) : [])
               }
-              label={<>全选可批量通过的候选人（已选 {selected.length} 人）</>}
+              label={<>全选当前筛选可批量通过的候选人（已选 {selected.length} 人）</>}
             />
+            <button
+              type="button"
+              disabled={submitting || !pagedPassable.length}
+              onClick={() => setSelectedIds(pagedPassable.map((c) => c.id))}
+              className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              只选本页（{pagedPassable.length} 人）
+            </button>
             <span className="text-muted">
               只有本期本轮评分完整的候选人可批量通过。{activeTab === "hr" ? "待补资料者请单独处理。" :
                 activeTab === "principal" ? "人力核验仍有疑问的候选人须单独裁定。" : "二培或不通过请逐人填写理由。"}
@@ -642,6 +778,18 @@ export default function AdmissionsPage() {
             <CheckCircle2 className="w-3.5 h-3.5" />
             {activeTab === "hr" ? "批量核验通过并提交校长" : `批量通过 (${selected.length})`}
           </button>
+          <div className="w-full space-y-1 border-t border-(--border-subtle) pt-2">
+            <label htmlFor="batch-comment" className="block font-semibold text-secondary">
+              批量备注（可选，留空沿用系统默认说明）
+            </label>
+            <input
+              id="batch-comment"
+              value={batchComment}
+              onChange={(e) => setBatchComment(e.target.value)}
+              placeholder="写下本次批量审批的统一说明，方便后续同事核对..."
+              className="input-refined w-full px-3 py-2 text-xs"
+            />
+          </div>
         </BentoCard>
       )}
 
@@ -652,12 +800,14 @@ export default function AdmissionsPage() {
         <div role="alert" className="surface-danger-soft p-4 rounded-xl border text-sm">
           未能刷新审批列表。请点击「刷新列表」重新核对后再办理。
         </div>
-      ) : currentList.length === 0 ? (
+      ) : filteredList.length === 0 ? (
         <BentoCard padding="lg">
           <EmptyState
             illustration="caught-up"
-            title="当前范围内暂无候选人"
-            description="可以调整项目或职前批次，也可以切换审批环节查看。"
+            title={searchQuery.trim() ? "没有找到匹配的候选人" : "当前范围内暂无候选人"}
+            description={searchQuery.trim()
+              ? "换个姓名或编号试试，或清空搜索查看当前范围的全部候选人。"
+              : "可以调整项目或职前批次，也可以切换审批环节查看。"}
           />
         </BentoCard>
       ) : (
@@ -670,6 +820,7 @@ export default function AdmissionsPage() {
               )}
               {group.items.map((t) => {
                 const latestRound = t.trainingRound || 1;
+                const showDetails = detailOverrides[t.id] ?? (density === "full");
                 const currentEnr = t.enrollments.find(e => e.round === latestRound && e.cohortId === t.cohortId);
                 const score = currentEnr ?? (latestRound === 1 && !t.enrollments.length ? t.preService : null);
                 const pts = score?.totalPoints ?? "—";
@@ -744,6 +895,13 @@ export default function AdmissionsPage() {
 
                       {/* Action Buttons */}
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOverrides((prev) => ({ ...prev, [t.id]: !showDetails }))}
+                          className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
+                        >
+                          {showDetails ? "收起详情" : "展开评审详情"}
+                        </button>
                         <Link
                           href={`/teachers/${t.id}?tab=preservice`}
                           className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
@@ -889,8 +1047,20 @@ export default function AdmissionsPage() {
                       </div>
                     </div>
 
+                    {!showDetails && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
+                        <span>当轮积分：<strong className="text-(--page-text)">{pts}</strong> 分</span>
+                        <span>功底测：<strong className="text-(--page-text)">{subTest ?? "-"}</strong> 分</span>
+                        <span>终试评分：<strong className="text-(--page-text)">{t.finalExams.length}</strong> 份</span>
+                        {t.pendingSupplement && <span className="surface-warm-soft px-2 py-0.5 rounded-lg">待补资料</span>}
+                        {activeTab === "trainer" && t.decisionOwner?.enabled && (
+                          <span>初判培训师：{t.decisionOwner.ownerName || "待师训主管安排"}{t.canDecide ? "（我负责）" : ""}</span>
+                        )}
+                      </div>
+                    )}
+
                     {/* 4-Step Relay Progress Strip */}
-                    {(() => {
+                    {showDetails && (() => {
                       const flowGates = ["trainer", "director", "hr", "principal"] as const;
                       const step = t.admissionGate;
                       const isRejected =
@@ -989,7 +1159,7 @@ export default function AdmissionsPage() {
                     })()}
 
                     {/* Decision Packet Summary */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                    <div className={`grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs ${showDetails ? "" : "hidden"}`}>
                       <div className="surface-subtle p-3 rounded-xl border space-y-1">
                         <div className="font-bold text-secondary flex items-center gap-1.5">
                           <ClipboardList className="w-3.5 h-3.5 text-brand" /> 职前积分与功底
@@ -1064,6 +1234,33 @@ export default function AdmissionsPage() {
         </div>
       )}
 
+      {!loading && !loadError && filteredList.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+          <span>
+            共匹配 {filteredList.length} 位 · 每页 {PAGE_SIZE} 条 · 第 {safePage} / {totalPages} 页
+            {selected.length > 0 ? ` · 已勾选 ${selected.length} 位（翻页保留）` : ""}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage(safePage - 1)}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
+
       <ModalPortal open={batchConfirm} onClose={() => setBatchConfirm(false)}>
         <div className="space-y-4">
           <h2 className="text-lg font-bold">确认批量通过 {selected.length} 人？</h2>
@@ -1077,7 +1274,7 @@ export default function AdmissionsPage() {
           </ol>
           <div className="flex flex-wrap justify-end gap-3">
             <button type="button" onClick={() => setBatchConfirm(false)} className="btn-secondary px-4 py-2">取消</button>
-            <button type="button" disabled={!selected.length || submitting} onClick={handleBatchPass}
+            <button type="button" disabled={!selected.length || submitting} onClick={() => handleBatchPass(batchComment)}
               className="btn-primary-glow px-4 py-2">确认批量通过</button>
           </div>
         </div>

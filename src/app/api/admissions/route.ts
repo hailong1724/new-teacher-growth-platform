@@ -100,6 +100,9 @@ export async function GET() {
       enabled:g.enabled,ownerName:row.ownerName,decisionVersion:row.decisionVersion,
       canDecide:row.canDecide,observedAt:row.observedAt,
     }] as const)));
+    const visibleHistory = visible.filter((t) =>
+      ["待入职", OFFER_WITHDRAWN, "职前淘汰", "待总监审批", "待人力核验", "待校长终审"].includes(t.stage)
+    );
     return NextResponse.json({
       trainerQueue: trainerQueue.map(t => {
         const info = decisions.get(t.id);
@@ -116,11 +119,8 @@ export async function GET() {
       hrQueue: actionable.filter((t) => t.stage === "待人力核验"),
       principalQueue: actionable.filter((t) => t.stage === "待校长终审"),
       retrainPool: actionable.filter((t) => t.stage === "二培待分班"),
-      history: visible
-        .filter((t) =>
-          ["待入职", OFFER_WITHDRAWN, "职前淘汰", "待总监审批", "待人力核验", "待校长终审"].includes(t.stage)
-        )
-        .slice(0, 40),
+      history: visibleHistory.slice(0, 200),
+      historyTotal: visibleHistory.length,
       showSensitive,
       maxRetrainRounds: config?.maxRetrainRounds ?? 1,
     });
