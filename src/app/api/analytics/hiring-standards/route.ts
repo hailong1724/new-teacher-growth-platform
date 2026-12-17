@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser, userHasPermission } from "@/lib/auth";
+import { getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
 import { ROLES } from "@/lib/domain";
 import {
   HIRING_STANDARDS_CONFIG_ID,
@@ -19,9 +19,13 @@ export async function GET() {
         { status: 401, headers: NO_STORE_HEADERS }
       );
     }
+    const canEdit =
+      userHasPermission(user, "manage_config") ||
+      userHasRole(user, "director", "hr_lead", "training_lead");
     if (
       !userHasPermission(user, "view_analytics") &&
-      !userHasPermission(user, "manage_teachers")
+      !userHasPermission(user, "manage_teachers") &&
+      !canEdit
     ) {
       return NextResponse.json(
         { error: "无权查看选人标准" },
@@ -38,7 +42,7 @@ export async function GET() {
     return NextResponse.json(
       {
         standards,
-        canEdit: userHasPermission(user, "manage_config"),
+        canEdit,
       },
       { headers: NO_STORE_HEADERS }
     );
@@ -60,7 +64,10 @@ export async function PATCH(req: NextRequest) {
         { status: 401, headers: NO_STORE_HEADERS }
       );
     }
-    if (!userHasPermission(user, "manage_config")) {
+    if (
+      !userHasPermission(user, "manage_config") &&
+      !userHasRole(user, "director", "hr_lead", "training_lead")
+    ) {
       return NextResponse.json(
         { error: "无权修改选人标准" },
         { status: 403, headers: NO_STORE_HEADERS }

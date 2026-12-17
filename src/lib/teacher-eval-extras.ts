@@ -160,6 +160,19 @@ function normalizeAiInterview(value: unknown): AiInterviewEval | null {
     strengths: cleanText(raw.strengths, LIMITS.summary),
     watchSummary: cleanText(raw.watchSummary, LIMITS.summary),
   };
+  const hasAnyContent =
+    result.englishScore !== null ||
+    result.mandarinScore !== null ||
+    result.behaviorScore !== null ||
+    result.communicationScore !== null ||
+    result.logicScore !== null ||
+    result.resilienceScore !== null ||
+    Boolean(result.recommendation) ||
+    Boolean(result.stabilityFlag) ||
+    Boolean(result.stabilityNote) ||
+    Boolean(result.strengths) ||
+    Boolean(result.watchSummary);
+  if (!hasAnyContent) return null;
   const updatedAt = cleanText(raw.updatedAt, LIMITS.scoreText);
   if (updatedAt) result.updatedAt = updatedAt;
   return result;
@@ -198,12 +211,33 @@ function normalizeVideoReview(value: unknown): TrialVideoReview | null {
     }
   }
   const checkedUrl = validateSafeVideoUrl(cleanText(raw.videoUrl, LIMITS.url));
+  const videoUrl = checkedUrl.ok ? checkedUrl.value : "";
+  const durationText = cleanText(raw.durationText, LIMITS.durationText);
+  const lessonTitle = cleanText(raw.lessonTitle, LIMITS.lessonTitle);
+  const overallSummary = cleanText(raw.overallSummary, LIMITS.overallSummary);
+  const segments = VIDEO_SEGMENT_KINDS.map((kind) =>
+    normalizeSegment(byKind.get(kind), kind)
+  );
+  const hasAnyVideo =
+    Boolean(videoUrl || durationText || lessonTitle || overallSummary) ||
+    segments.some((seg) =>
+      Boolean(
+        seg.missingSegment ||
+          seg.startTime ||
+          seg.endTime ||
+          seg.clipUrl ||
+          seg.contentSummary ||
+          seg.strengths ||
+          seg.focusWatch
+      )
+    );
+  if (!hasAnyVideo) return null;
   return {
-    videoUrl: checkedUrl.ok ? checkedUrl.value : "",
-    durationText: cleanText(raw.durationText, LIMITS.durationText),
-    lessonTitle: cleanText(raw.lessonTitle, LIMITS.lessonTitle),
-    overallSummary: cleanText(raw.overallSummary, LIMITS.overallSummary),
-    segments: VIDEO_SEGMENT_KINDS.map((kind) => normalizeSegment(byKind.get(kind), kind)),
+    videoUrl,
+    durationText,
+    lessonTitle,
+    overallSummary,
+    segments,
   };
 }
 

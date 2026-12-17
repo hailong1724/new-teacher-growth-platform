@@ -470,7 +470,11 @@ export function buildCandidateEvalBrief(
   const schoolTag = cleanFreeText(teacher.schoolTag, 30);
   const major = cleanFreeText(teacher.major, 60);
   const majorCategory = cleanFreeText(teacher.majorCategory, 30);
-  const graduationYear = finite(teacher.graduationYear);
+  const rawGraduationYear = finite(teacher.graduationYear);
+  const graduationYear =
+    rawGraduationYear !== null && rawGraduationYear >= 1990
+      ? Math.trunc(rawGraduationYear)
+      : null;
   const isUngraduated = teacher.isUngraduated === true;
   const civilPlan = teacher.hasCivilServicePlan === true;
   const certStatus = cleanFreeText(teacher.certStatus, 20);

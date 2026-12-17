@@ -5,6 +5,7 @@ import {
   getScopedProjects,
   getSessionUser,
   userHasPermission,
+  userHasRole,
 } from "@/lib/auth";
 import {
   buildHiringPortrait,
@@ -276,7 +277,9 @@ export async function GET(req: NextRequest) {
         projectRadars,
         preHireExitSummary,
         hiringStandards,
-        canEditStandards: userHasPermission(user, "manage_config"),
+        canEditStandards:
+          userHasPermission(user, "manage_config") ||
+          userHasRole(user, "director", "hr_lead", "training_lead"),
       },
       { headers: NO_STORE_HEADERS }
     );
