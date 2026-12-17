@@ -5,7 +5,7 @@ import { complaintStatus } from "@/lib/quality";
 import { CareerBoard } from "./CareerBoard";
 import { useBoardFilter } from "./useBoardFilter";
 import { useVisit } from "./ListVisit";
-import React, { useId, useMemo, useRef } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning } from "lucide-react";
 import { hasStarted, isCalendarDate, retentionDays, retentionLabels, retentionLedger, type retentionAt, type RetentionGroup } from "@/lib/retention";
@@ -88,7 +88,8 @@ type ExecutiveExtraProps = {
 export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesNode, trackingNode, trackingBadge }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
 } & ExecutiveExtraProps) {
-  const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], "");
+  const singleProject = projects.length === 1 ? projects[0] : "";
+  const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], singleProject);
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
   const index = Number(point);
   const [detail, setDetail] = useBoardFilter<Metric | "">("executiveMetric", ["", "started", "retention", "regular", "complaints", "gaps"], "");
@@ -97,7 +98,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
   // 曲线上的选中点只是预览；必须点“查看名单”才更换已打开名单的观察期。
   const [rosterDays, setRosterDays] = useBoardFilter("executiveRosterDays", retentionDays.map(String), "90");
   const [subgroup, setSubgroup] = useBoardFilter<RetentionGroup>("executiveRetentionGroup", groups, "sample");
+  const [rosterSearch, setRosterSearch] = useState("");
+  const [rosterPage, setRosterPage] = useState(1);
   const opener = useRef<HTMLButtonElement | null>(null);
+
   const started = useMemo(() => teachers.filter(t => hasStarted(t, today)), [teachers, today]);
   const months = [...new Set(started.map(t => t.onboardDate!.slice(0,7)))].sort().reverse();
   // 同一授权访问中，若最后一人离开所选月份，保持空名单，不能静默退回全部月份。
@@ -105,6 +109,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
   const emptyMonth = savedMonth && isCalendarDate(`${savedMonth}-01`) &&
     savedMonth <= today.slice(0, 7) && !months.includes(savedMonth) ? savedMonth : "";
   const [month, setMonth] = useBoardFilter("month", ["", ...months, ...(emptyMonth ? [emptyMonth] : [])], "");
+  useEffect(() => {
+    setRosterSearch("");
+    setRosterPage(1);
+  }, [detail, rosterDays, subgroup, month, project]);
   const lastMonth = previousMonth(month);
   const period = useMemo(() => started.filter(t => !month || t.onboardDate!.startsWith(month)), [month, started]);
   const group = useMemo(() => period.filter(t => !project || t.project === project), [period, project]);
@@ -129,9 +137,17 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
       hint: stats.expected.length ? `两项填齐 ${stats.reports} / ${stats.expected.length} 人` : "暂无应填月报" },
   ] as const;
   const selectedRows = detail === "retention" ? ledger.groups[subgroup] : detail ? stats[detail] : [];
+  const rosterNeedsSearch = selectedRows.length > 12;
+  const rosterKeyword = rosterSearch.trim().toLowerCase();
+  const visibleRosterRows = rosterNeedsSearch && rosterKeyword
+    ? selectedRows.filter(t => t.name.toLowerCase().includes(rosterKeyword))
+    : selectedRows;
+  const rosterTotalPages = Math.max(1, Math.ceil(visibleRosterRows.length / 15));
+  const rosterSafePage = Math.min(rosterPage, rosterTotalPages);
+  const rosterPageRows = visibleRosterRows.slice((rosterSafePage - 1) * 15, rosterSafePage * 15);
   const selectedTitle = detail === "retention" ? `${windowDays} 天留存构成 · ${retentionLabels[subgroup]}`
     : detail === "gaps" ? `${stats.reportMonth} 客诉待核对` : kpis.find(k => k.id === detail)?.label;
-  const scope = `当前项目：${project || "全部可见项目"} · 入职月份：${month || "全部"}`;
+  const scope = `项目范围：${project || "全部可见项目"} · 入职月份：${month || "全部"}`;
   const cutoff = `截至 ${today} 北京时间零点`;
   const pendingTasks = tasks.filter(task => task.count > 0);
   const isOpen = (days: number, key: RetentionGroup = "sample") =>
@@ -183,16 +199,22 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         ]}
       />
       {boardTab !== "tracking" && <div className="flex flex-wrap items-end gap-3">
-        {boardTab === "focus" && <SelectField label="当前项目" wrapperClassName="min-w-0 flex-1 sm:flex-none sm:max-w-xs" aria-label="经营项目"
-          className="min-h-11 w-full text-sm" value={project} onChange={e => setProject(e.target.value)}>
-          <option value="">全部可见项目</option>{projects.map(p => <option key={p}>{p}</option>)}
-        </SelectField>}
         <SelectField label="入职月份" wrapperClassName="min-w-0 flex-1 sm:flex-none" aria-label="入职月份"
           className="min-h-11 w-full text-sm" value={month} onChange={e => setMonth(e.target.value)}>
           <option value="">全部入职月份</option>
           {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（暂无记录）</option>}
           {months.map(m => <option key={m} value={m}>{m} 入职</option>)}
         </SelectField>
+        {boardTab === "focus" && project && (
+          <span className="surface-brand-soft inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold">
+            正在查看 <ProjectBadge project={project} size="xs" />
+            <button type="button" aria-label="清除项目筛选"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-(--surface-hover)"
+              onClick={() => setProject("")}>
+              <X size={13} aria-hidden />
+            </button>
+          </span>
+        )}
         <span className="inline-flex items-center gap-1.5 text-xs text-secondary max-sm:w-full sm:ml-auto sm:min-h-11">
           <CalendarDays size={14} aria-hidden /> 留存统计{cutoff}
         </span>
@@ -278,8 +300,26 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
                 : "可统计的人包括期末留存和期内离开。观察中和待核对的人不计入。"}
             </p>
           </div>}
+          {rosterNeedsSearch && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-(--border-subtle) py-2">
+              <input
+                type="search"
+                value={rosterSearch}
+                onChange={e => {
+                  setRosterSearch(e.target.value);
+                  setRosterPage(1);
+                }}
+                placeholder="按姓名搜索名单"
+                aria-label="按姓名搜索名单"
+                className="input-refined min-h-9 min-w-0 flex-1 px-3 py-1.5 text-xs"
+              />
+              <span className="text-xs text-muted">
+                共 {selectedRows.length} 人{rosterKeyword ? `，筛出 ${visibleRosterRows.length} 人` : ""}
+              </span>
+            </div>
+          )}
           <div className="divide-y divide-(--border-subtle)">
-            {selectedRows.map(t => {
+            {rosterPageRows.map(t => {
               const result = detail === "retention" ? ledger.byId.get(t.id) : undefined;
               const report = stats.reportFor(t);
               const hireProject = t.career?.hireProject;
@@ -305,11 +345,26 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
                 <ChevronRight size={16} aria-hidden className="shrink-0 text-brand"/>
               </Link>;
             })}
-            {!selectedRows.length && <EmptyState compact title={!group.length ? "当前范围暂无已入职记录"
+            {!rosterPageRows.length && <EmptyState compact title={rosterKeyword && selectedRows.length ? "没有匹配的姓名" : !group.length ? "当前范围暂无已入职记录"
               : detail === "retention" && !ledger.stats.sample && (subgroup === "sample" || subgroup === "left" || subgroup === "retained")
                 ? `暂时无人可统计 ${windowDays} 天留存`
                 : detail === "complaints" && stats.gaps.length ? "暂无已报客诉，仍有月报待核对" : "当前范围没有匹配的档案"} />}
           </div>
+          {visibleRosterRows.length > 15 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) py-3 text-xs" role="navigation" aria-label="名单分页">
+              <button type="button" className="btn-secondary min-h-9 px-3 font-semibold"
+                disabled={rosterSafePage <= 1} onClick={() => setRosterPage(rosterSafePage - 1)}>
+                上一页
+              </button>
+              <span className="text-secondary tabular-nums">
+                第 {rosterSafePage} / {rosterTotalPages} 页 · 每页 15 条
+              </span>
+              <button type="button" className="btn-secondary min-h-9 px-3 font-semibold"
+                disabled={rosterSafePage >= rosterTotalPages} onClick={() => setRosterPage(rosterSafePage + 1)}>
+                下一页
+              </button>
+            </div>
+          )}
         </section>}
       </section>
 
