@@ -12,6 +12,15 @@ import {
   type HiringPortraitChurnInput,
   type HiringPortraitTeacherInput,
 } from "@/lib/hiring-portrait";
+import { PROJECTS } from "@/lib/domain";
+import { OFFER_WITHDRAWAL_AUDIT } from "@/lib/offer-withdrawal";
+import {
+  buildPreHireExitBreakdown,
+  computeProjectRadarComparison,
+  DEFAULT_HIRING_STANDARDS,
+  HIRING_STANDARDS_CONFIG_ID,
+  parseHiringStandards,
+} from "@/lib/hiring-standards";
 
 const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 
@@ -69,6 +78,23 @@ export async function GET(req: NextRequest) {
       channel: true,
       isExcellent: true,
       onboardDate: true,
+      hasCivilServicePlan: true,
+      finalExams: {
+        select: {
+          teachingContent: true,
+          teachingForm: true,
+          teachingState: true,
+          result: true,
+          strengths: true,
+          improvements: true,
+        },
+      },
+      enrollments: {
+        select: {
+          status: true,
+          overrideReason: true,
+        },
+      },
       churnRecord: {
         select: {
           onboardDate: true,
@@ -94,10 +120,14 @@ export async function GET(req: NextRequest) {
         : {}),
     };
 
-    const [config, teachers, churnRecords] = await Promise.all([
+    const [config, standardsConfig, teachers, churnRecords] = await Promise.all([
       prisma.systemConfig.findUnique({
         where: { id: "default" },
         select: { shortChurnDays: true },
+      }),
+      prisma.systemConfig.findUnique({
+        where: { id: HIRING_STANDARDS_CONFIG_ID },
+        select: { teachingResourcesJson: true },
       }),
       prisma.teacherProfile.findMany({
         where: teacherWhere,
@@ -119,6 +149,28 @@ export async function GET(req: NextRequest) {
         },
       }),
     ]);
+
+    const hiringStandards = parseHiringStandards(standardsConfig?.teachingResourcesJson);
+
+    const teacherIds = teachers.map((t) => t.id);
+    const withdrawalLogs =
+      teacherIds.length > 0
+        ? await prisma.sensitiveAuditLog.findMany({
+            where: {
+              action: OFFER_WITHDRAWAL_AUDIT,
+              targetType: "teacher",
+              targetId: { in: teacherIds },
+            },
+            select: { targetId: true, detail: true },
+            orderBy: { createdAt: "desc" },
+          })
+        : [];
+    const withdrawalDetailsByTeacherId: Record<string, string> = {};
+    for (const log of withdrawalLogs) {
+      if (!log.targetId || withdrawalDetailsByTeacherId[log.targetId] != null) continue;
+      const detail = (log.detail || "").trim();
+      if (detail) withdrawalDetailsByTeacherId[log.targetId] = detail;
+    }
 
     const teacherInputs: HiringPortraitTeacherInput[] = teachers.map((t) => ({
       id: t.id,
@@ -175,7 +227,57 @@ export async function GET(req: NextRequest) {
       shortChurnDays: config?.shortChurnDays ?? DEFAULT_PORTRAIT_SHORT_CHURN_DAYS,
     });
 
-    return NextResponse.json(result, { headers: NO_STORE_HEADERS });
+    const coreProjects = [...PROJECTS] as string[];
+    const projectNames = projectFilter
+      ? [projectFilter]
+      : scopedProjects !== null
+        ? coreProjects.filter((name) => scopedProjects.includes(name))
+        : coreProjects;
+
+    const projectRadars = projectNames.map((project) => {
+      const standard =
+        hiringStandards.projects.find((item) => item.project === project) ||
+        DEFAULT_HIRING_STANDARDS.projects.find((item) => item.project === project) ||
+        DEFAULT_HIRING_STANDARDS.projects[0];
+      const projectTeachers = teachers
+        .filter((t) => t.project === project)
+        .map((t) => ({
+          stage: t.stage,
+          isUngraduated: t.isUngraduated,
+          hasCivilServicePlan: t.hasCivilServicePlan,
+          onboardDate: t.onboardDate,
+          finalExams: t.finalExams || [],
+        }));
+      return computeProjectRadarComparison({
+        project,
+        standard,
+        teachers: projectTeachers,
+      });
+    });
+
+    const preHireExitSummary = buildPreHireExitBreakdown({
+      teachers: teachers.map((t) => ({
+        id: t.id,
+        stage: t.stage,
+        project: t.project,
+        enrollments: (t.enrollments || []).map((e) => ({
+          status: e.status,
+          overrideReason: e.overrideReason || undefined,
+        })),
+      })),
+      withdrawalDetailsByTeacherId,
+    });
+
+    return NextResponse.json(
+      {
+        ...result,
+        projectRadars,
+        preHireExitSummary,
+        hiringStandards,
+        canEditStandards: userHasPermission(user, "manage_config"),
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     console.error("GET /api/analytics/hiring-portrait error:", err);
     return NextResponse.json(
