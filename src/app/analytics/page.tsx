@@ -6,6 +6,7 @@ import { formatCohortMeta } from "@/lib/project-cohort";
 import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
+import { HiringPortraitPanel } from "@/components/analytics/HiringPortraitPanel";
 import type { CohortComparison } from "@/lib/cohort-comparison";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -285,16 +286,19 @@ const GROUP_ORDER: Array<{ key: DimensionCatalogItem["group"]; label: string }> 
 export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
-  type ViewKey = "overview" | "research" | "explore";
+  type ViewKey = "overview" | "research" | "explore" | "hiring";
   const viewTabs = [
     { value: "overview", label: "经营总览" },
     { value: "explore", label: "重点关注与规律对比" },
     { value: "research", label: "自由分析与专题探索" },
+    { value: "hiring", label: "招人参考画像" },
   ] as const;
   const [view, setView] = useState<ViewKey>(() => {
     if (typeof window === "undefined") return "overview";
     const param = new URLSearchParams(window.location.search).get("view");
-    return param === "research" || param === "explore" || param === "overview" ? param : "overview";
+    return param === "research" || param === "explore" || param === "overview" || param === "hiring"
+      ? param
+      : "overview";
   });
   const selectView = (next: ViewKey) => {
     setView(next);
@@ -916,6 +920,8 @@ export default function AnalyticsPage() {
             content="职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。导师带教人数只随项目变化。" />
         </BentoCard>
       )}
+
+      {view === "hiring" && <HiringPortraitPanel projectFilter={projectFilter} />}
 
       {view === "overview" && <>
 

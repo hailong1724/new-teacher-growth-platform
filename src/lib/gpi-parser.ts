@@ -41,6 +41,7 @@ const COMP_KEYS = [
   "乐观的",
   "支持性",
   "敏锐学习",
+  "乐群性",
 ];
 
 const VALUE_KEYS = [
@@ -203,31 +204,174 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function matchScoreForLabel(text: string, label: string): number | undefined {
-  const esc = escapeRegExp(label);
-  const re = new RegExp(`${esc}\\s*[:：]?\\s*([0-9]+(?:\\.[0-9]+)?)`, "i");
-  const m = re.exec(text);
-  if (!m) return undefined;
-  const val = Number(m[1]);
+function parseBoundedScore(raw: string): number | undefined {
+  const val = Number(raw);
   if (!Number.isFinite(val) || val < 0 || val > 10) return undefined;
   return Number(val.toFixed(1));
 }
 
 /**
- * 解析北森 GPI 测评报告文本，提取推荐等级、心理风险等级、核心 5 维及 34 项扩展明细。
+ * 解析紧贴在维度名称前面的分值：
+ * - `9.5同理心` 按正常 0–10 区间读取；
+ * - `98支持性` 这类两位整数（10–99）视为 OCR 漏掉小数点，还原为 9.8；
+ * - 已带小数点的 `10.0支持性` 保持 10。
+ */
+function parsePrecedingScore(raw: string): number | undefined {
+  if (raw.includes(".")) return parseBoundedScore(raw);
+  const val = Number(raw);
+  if (!Number.isFinite(val)) return undefined;
+  if (/^[0-9]{2}$/.test(raw) && val >= 10 && val <= 99) {
+    return Number((val / 10).toFixed(1));
+  }
+  return parseBoundedScore(raw);
+}
+
+function matchScoreForLabel(text: string, label: string): number | undefined {
+  const esc = escapeRegExp(label);
+  // 1) 维度名与分值在同一行：如 "抗压性 | 7.9"、"教师基础分：5.9"（保持拒绝 -3 等负数）
+  const labelSameLine = new RegExp(
+    `${esc}[ \\t]*[:：|｜]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)`,
+    "i"
+  );
+  const m1 = labelSameLine.exec(text);
+  if (m1) {
+    const val = parseBoundedScore(m1[1]);
+    if (val !== undefined) return val;
+  }
+
+  // 1b) PDF 文本流里标签与纯分值分处相邻两行：如 "抗压性\n7.5"
+  const labelNextLine = new RegExp(
+    `${esc}[ \\t]*(?:[:：|｜][ \\t]*)?\\n[ \\t]*[|｜:：]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)(?=$|[\\s|｜,，;；])`,
+    "i"
+  );
+  const m1b = labelNextLine.exec(text);
+  if (m1b) {
+    const val = parseBoundedScore(m1b[1]);
+    if (val !== undefined) return val;
+  }
+
+  // 2) 分值在前（同一行）：如 macOS Vision OCR 常见的 "9.5同理心"、"98支持性"
+  const scoreSameLine = new RegExp(
+    `(?:^|[\\n\\r|｜,，;； \\t])([0-9]+(?:\\.[0-9]+)?)[ \\t]*(?:分[ \\t]*)?[|｜:：]?[ \\t]*(?:[*＊])?${esc}`,
+    "i"
+  );
+  const m2 = scoreSameLine.exec(text);
+  if (m2) {
+    const val = parsePrecedingScore(m2[1]);
+    if (val !== undefined) return val;
+  }
+
+  // 2b) 分值独立成行、维度名在下一行：如 "9.5\n同理心"
+  const scoreAboveLine = new RegExp(
+    `(?:^|\\n)[ \\t]*([0-9]+(?:\\.[0-9]+)?)[ \\t]*\\n[ \\t]*(?:[*＊])?${esc}`,
+    "i"
+  );
+  const m2b = scoreAboveLine.exec(text);
+  if (m2b) {
+    const val = parsePrecedingScore(m2b[1]);
+    if (val !== undefined) return val;
+  }
+  return undefined;
+}
+
+const RECOMMENDATION_LABEL_RE =
+  /(?:推荐等级|推荐程度|推荐结论|综合建议|教师岗推荐建议|推荐建议)\s*[:：|｜]?\s*(强烈推荐|比较推荐|谨慎推荐|不推荐)/g;
+const RECOMMENDATION_GRADE_RE = /(强烈推荐|比较推荐|谨慎推荐|不推荐)/g;
+const RISK_PATTERNS: RegExp[] = [
+  /(?:心理风险等级|心理风险|风险等级)\s*[:：|｜]?\s*(高|中|低)/g,
+  /心理风险\s*[|｜]\s*(高|中|低)/g,
+  /心理风险测验\s*[|｜]?\s*整体风险等级\s*[:：|｜]?\s*(高|中|低)/g,
+  /整体风险等级为\s*(高|中|低)/g,
+];
+const RISK_LEVEL_TOKEN_RE = /(?:^|[\s|｜/／、,，:：])([高中低])(?=[\s|｜/／、,，]|$)/g;
+
+function extractRecommendation(normalized: string): string {
+  // A blank scan or a legend listing all grades is not a recommendation.
+  const candidates = new Set<string>();
+  let ambiguous = false;
+  for (const m of normalized.matchAll(RECOMMENDATION_LABEL_RE)) {
+    const start = m.index ?? 0;
+    const lineEnd = normalized.indexOf("\n", start);
+    const line = normalized.slice(start, lineEnd === -1 ? undefined : lineEnd);
+    const lineGrades = new Set(Array.from(line.matchAll(RECOMMENDATION_GRADE_RE), (x) => x[1]));
+    if (lineGrades.size > 1) ambiguous = true;
+    candidates.add(m[1]);
+  }
+  return !ambiguous && candidates.size === 1 ? [...candidates][0] : "";
+}
+
+function extractRiskLevel(normalized: string): string {
+  const candidates = new Set<string>();
+  let ambiguous = false;
+  for (const re of RISK_PATTERNS) {
+    for (const m of normalized.matchAll(re)) {
+      const value = m[1];
+      const start = m.index ?? 0;
+      const lineEnd = normalized.indexOf("\n", start);
+      const line = normalized.slice(start, lineEnd === -1 ? undefined : lineEnd);
+      const lineTokens = new Set<string>([value]);
+      for (const tm of line.matchAll(RISK_LEVEL_TOKEN_RE)) {
+        lineTokens.add(tm[1]);
+      }
+      if (lineTokens.size > 1) ambiguous = true;
+      candidates.add(value);
+    }
+  }
+  return !ambiguous && candidates.size === 1 ? [...candidates][0] : "";
+}
+
+function buildGpiWarnings(
+  matchedCount: number,
+  baseScore: number | undefined,
+  stressScore: number | undefined
+): string[] {
+  const warnings: string[] = [];
+  if (matchedCount === 0) {
+    warnings.push(
+      "未能从该 PDF 提取到可识别的 GPI 数值指标（可能为扫描版图片 PDF 或非标准文本排版），已保留原件文件，请手动核对录入关键分数。"
+    );
+  } else if (baseScore === undefined || stressScore === undefined) {
+    warnings.push("已提取部分指标，建议人工核对核心分值（教师基础分 / 抗压性）是否准确。");
+  }
+  return warnings;
+}
+
+function countMatchedGpi(input: {
+  baseScore?: number;
+  stressScore?: number;
+  willpowerScore?: number;
+  empathyScore?: number;
+  learningScore?: number;
+  riskDetails: Record<string, number>;
+  competency: Record<string, number>;
+  values: Record<string, number>;
+}): number {
+  return (
+    [
+      input.baseScore,
+      input.stressScore,
+      input.willpowerScore,
+      input.empathyScore,
+      input.learningScore,
+    ].filter((x) => x !== undefined).length +
+    Object.keys(input.riskDetails).length +
+    Object.keys(input.competency).length +
+    Object.keys(input.values).length
+  );
+}
+
+/**
+ * 解析北森 GPI 测评报告文本（含 macOS Vision OCR 的简版/升级版输出），提取推荐等级、心理风险等级、核心 5 维及 34 项扩展明细。
  */
 export function parseBeisenGpiText(text: string): ParsedGpiResult {
   const normalized = text.replace(/\r/g, "\n");
-  const warnings: string[] = [];
 
-  // A blank scan or a legend listing all grades is not a recommendation.
-  const grades = new Set(Array.from(normalized.matchAll(/(?:推荐等级|推荐程度|推荐结论|综合建议)\s*[:：]?\s*(强烈推荐|比较推荐|谨慎推荐|不推荐)/g), m => m[1]));
-  const recommendation = grades.size === 1 ? [...grades][0] : "";
-  const risks = new Set(Array.from(normalized.matchAll(/(?:心理风险等级|心理风险|风险等级)\s*[:：]?\s*(高|中|低)/gi), m => m[1]));
-  const riskLevel = risks.size === 1 ? [...risks][0] : "";
+  const recommendation = extractRecommendation(normalized);
+  const riskLevel = extractRiskLevel(normalized);
 
   const baseScore =
     matchScoreForLabel(normalized, "教师基础分") ??
+    matchScoreForLabel(normalized, "教师基础") ??
     matchScoreForLabel(normalized, "基础分");
   const stressScore = matchScoreForLabel(normalized, "抗压性");
   const willpowerScore = matchScoreForLabel(normalized, "意志力");
@@ -254,21 +398,16 @@ export function parseBeisenGpiText(text: string): ParsedGpiResult {
     if (val !== undefined) values[k] = val;
   }
 
-  const matchedCount =
-    [baseScore, stressScore, willpowerScore, empathyScore, learningScore].filter(
-      (x) => x !== undefined
-    ).length +
-    Object.keys(riskDetails).length +
-    Object.keys(competency).length +
-    Object.keys(values).length;
-
-  if (matchedCount === 0) {
-    warnings.push(
-      "未能从该 PDF 提取到可识别的 GPI 数值指标（可能为扫描版图片 PDF 或非标准文本排版），已保留原件文件，请手动核对录入关键分数。"
-    );
-  } else if (baseScore === undefined || stressScore === undefined) {
-    warnings.push("已提取部分指标，建议人工核对核心分值（教师基础分 / 抗压性）是否准确。");
-  }
+  const matchedCount = countMatchedGpi({
+    baseScore,
+    stressScore,
+    willpowerScore,
+    empathyScore,
+    learningScore,
+    riskDetails,
+    competency,
+    values,
+  });
 
   return {
     recommendation,
@@ -282,7 +421,67 @@ export function parseBeisenGpiText(text: string): ParsedGpiResult {
     competency,
     values,
     matchedCount,
-    warnings,
+    warnings: buildGpiWarnings(matchedCount, baseScore, stressScore),
+  };
+}
+
+function mergeScoreMap(
+  primary: Record<string, number>,
+  fallback: Record<string, number>
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const source of [fallback, primary]) {
+    for (const [key, value] of Object.entries(source || {})) {
+      if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * 合并简版报告（2 页）与升级版报告（18 页）的解析结果：
+ * 简版优先提供推荐等级/风险等级/基础分，升级版补齐缺失维度与扩展明细。
+ */
+export function mergeParsedGpiResults(
+  brief: ParsedGpiResult,
+  full: ParsedGpiResult
+): ParsedGpiResult {
+  const recommendation = brief.recommendation || full.recommendation;
+  const riskLevel = brief.riskLevel || full.riskLevel;
+  const baseScore = brief.baseScore ?? full.baseScore;
+  const stressScore = brief.stressScore ?? full.stressScore;
+  const willpowerScore = brief.willpowerScore ?? full.willpowerScore;
+  const empathyScore = brief.empathyScore ?? full.empathyScore;
+  const learningScore = brief.learningScore ?? full.learningScore;
+
+  const riskDetails = mergeScoreMap(brief.riskDetails, full.riskDetails);
+  const competency = mergeScoreMap(brief.competency, full.competency);
+  const values = mergeScoreMap(brief.values, full.values);
+
+  const matchedCount = countMatchedGpi({
+    baseScore,
+    stressScore,
+    willpowerScore,
+    empathyScore,
+    learningScore,
+    riskDetails,
+    competency,
+    values,
+  });
+
+  return {
+    recommendation,
+    riskLevel,
+    baseScore,
+    stressScore,
+    willpowerScore,
+    empathyScore,
+    learningScore,
+    riskDetails,
+    competency,
+    values,
+    matchedCount,
+    warnings: buildGpiWarnings(matchedCount, baseScore, stressScore),
   };
 }
 
