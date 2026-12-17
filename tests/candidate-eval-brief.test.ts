@@ -243,4 +243,31 @@ test("全量序列化结果不含禁用词，且已结束阶段使用温和展�
   assert.equal(ended.verdictStatus, "暂未进入下一阶段");
   assert.equal(ended.sanitizedMeta.stageLabel, "职前未通过");
   assert.doesNotMatch(JSON.stringify(ended), /淘汰/);
+
+  // 空白 videoReview（仅有 3 个空环节占位）不应标记为已补录视频审核
+  const blankVideoBrief = buildCandidateEvalBrief(
+    {
+      ...sampleTeacher,
+      evalExtras: {
+        aiInterview: null,
+        videoReview: {
+          videoUrl: "",
+          durationText: "",
+          lessonTitle: "",
+          overallSummary: "",
+          segments: [
+            { kind: "朗诵环节", startTime: "", endTime: "" },
+            { kind: "展课环节", startTime: "", endTime: "" },
+            { kind: "答辩环节", startTime: "", endTime: "" },
+          ],
+        },
+        preOfferChecks: [],
+      },
+    },
+    { showSensitiveGpi: false }
+  );
+  const videoMat = blankVideoBrief.materialCompleteness.find(
+    (m) => m.key === "video_review"
+  );
+  assert.equal(videoMat?.present, false);
 });

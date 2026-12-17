@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canAccessTeacher, getSessionUser, userHasPermission, type SessionUser } from "@/lib/auth";
+import { canAccessTeacher, getSessionUser, type SessionUser } from "@/lib/auth";
+import { ROLES, type RoleKey } from "@/lib/domain";
 import type { PermissionKey } from "@/lib/rbac";
+import { permitsProject } from "@/lib/role-projects";
 import { isSelfTeacherProfile } from "@/lib/self-teacher-profile";
 import { prisma } from "@/lib/prisma";
 import {
@@ -11,37 +13,52 @@ import {
 
 type Context = { params: Promise<{ id: string }> };
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" };
 const SELF_VISIBILITY_ERROR = "该内部评估资料仅团队可见，暂不支持个人查看";
 const NO_ACCESS_ERROR = "无权查看或操作该候选人的内部评估资料";
 const NO_EDIT_ERROR = "当前账号无权修改该候选人的内部评估资料";
 
-// 兼容角色矩阵中已经落地的审批权限，同时接受业务规划里使用的别名。
-const EDIT_PERMISSIONS = [
+const EDIT_PERMISSIONS: readonly PermissionKey[] = [
   "manage_teachers",
   "decide_final_exam",
-  "approve_admission",
+  "approve_probation",
   "approve_admission_director",
   "approve_admission_principal",
-  "manage_preservice",
   "manage_preservice_templates",
-] as const;
+];
 
-// 机评原文只向敏感信息查看人或候选人管理/终试/录用审批角色展开。
-const AI_VIEW_PERMISSIONS = [
+// 机评原文只向敏感信息查看人或本项目有候选人管理/终试/录用审批权限的角色展开。
+const AI_VIEW_PERMISSIONS: readonly PermissionKey[] = [
   "view_sensitive_gpi",
   "manage_teachers",
   "decide_final_exam",
-  "approve_admission",
   "approve_admission_director",
   "approve_admission_principal",
-] as const;
+];
 
 function error(message: string, status: number) {
-  return NextResponse.json({ error: message }, { status });
+  return NextResponse.json({ error: message }, { status, headers: NO_STORE_HEADERS });
 }
 
-function hasAnyPermission(user: SessionUser, keys: readonly string[]) {
-  return keys.some((key) => userHasPermission(user, key as PermissionKey));
+function hasProjectPermission(
+  user: SessionUser,
+  project: string,
+  keys: readonly PermissionKey[]
+): boolean {
+  return keys.some((key) => permitsProject(user, key, project));
+}
+
+function isSelfAccess(user: SessionUser, teacher: { id: string }): boolean {
+  return (
+    (Boolean(user.teacherProfileId) && user.teacherProfileId === teacher.id) ||
+    isSelfTeacherProfile(user, teacher)
+  );
+}
+
+function formatOperatorRole(user: SessionUser): string {
+  const roles: RoleKey[] =
+    user.roles && user.roles.length > 0 ? user.roles : [user.role];
+  return roles.map((role) => ROLES[role]?.shortLabel || role).join(" / ");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -70,7 +87,7 @@ export async function GET(_req: NextRequest, context: Context) {
   const { id } = await context.params;
   const teacher = await prisma.teacherProfile.findUnique({ where: { id }, select: teacherSelect });
   if (!teacher) return error("未找到该候选人", 404);
-  if (isSelfTeacherProfile(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
+  if (isSelfAccess(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
   if (!canAccessTeacher(user, teacher)) return error(NO_ACCESS_ERROR, 403);
 
   const config = await prisma.systemConfig.findUnique({
@@ -78,11 +95,11 @@ export async function GET(_req: NextRequest, context: Context) {
     select: { teachingResourcesJson: true },
   });
   let extras = parseTeacherEvalExtras(config?.teachingResourcesJson);
-  if (!hasAnyPermission(user, AI_VIEW_PERMISSIONS)) {
+  if (!hasProjectPermission(user, teacher.project, AI_VIEW_PERMISSIONS)) {
     extras = { ...extras, aiInterview: null };
   }
-  const canEdit = hasAnyPermission(user, EDIT_PERMISSIONS);
-  return NextResponse.json({ extras, canEdit });
+  const canEdit = hasProjectPermission(user, teacher.project, EDIT_PERMISSIONS);
+  return NextResponse.json({ extras, canEdit }, { headers: NO_STORE_HEADERS });
 }
 
 export async function PATCH(req: NextRequest, context: Context) {
@@ -91,9 +108,11 @@ export async function PATCH(req: NextRequest, context: Context) {
   const { id } = await context.params;
   const teacher = await prisma.teacherProfile.findUnique({ where: { id }, select: teacherSelect });
   if (!teacher) return error("未找到该候选人", 404);
-  if (isSelfTeacherProfile(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
+  if (isSelfAccess(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
   if (!canAccessTeacher(user, teacher)) return error(NO_ACCESS_ERROR, 403);
-  if (!hasAnyPermission(user, EDIT_PERMISSIONS)) return error(NO_EDIT_ERROR, 403);
+  if (!hasProjectPermission(user, teacher.project, EDIT_PERMISSIONS)) {
+    return error(NO_EDIT_ERROR, 403);
+  }
 
   const body = await req.json().catch(() => null);
   if (!isRecord(body)) return error("提交内容无效", 400);
@@ -125,7 +144,7 @@ export async function PATCH(req: NextRequest, context: Context) {
   });
   const existing = parseTeacherEvalExtras(existingConfig?.teachingResourcesJson);
   const merged: Record<string, unknown> = { ...existing, ...payload };
-  const canViewAi = hasAnyPermission(user, AI_VIEW_PERMISSIONS);
+  const canViewAi = hasProjectPermission(user, teacher.project, AI_VIEW_PERMISSIONS);
   // 没有机评查看权限的编辑人只改视频与清单，不能覆盖或清空既有 AI 机评。
   if (!canViewAi) merged.aiInterview = existing.aiInterview;
 
@@ -147,7 +166,7 @@ export async function PATCH(req: NextRequest, context: Context) {
       data: {
         operatorId: user.id,
         operatorName: user.name,
-        operatorRole: user.role,
+        operatorRole: formatOperatorRole(user),
         action: "update_eval_extras",
         targetType: "teacher",
         targetId: teacher.id,
@@ -159,9 +178,10 @@ export async function PATCH(req: NextRequest, context: Context) {
     // 记录失败不阻塞本次保存结果。
   }
 
-  return NextResponse.json({
-    extras: canViewAi ? extras : { ...extras, aiInterview: null },
-  });
+  return NextResponse.json(
+    { extras: canViewAi ? extras : { ...extras, aiInterview: null } },
+    { headers: NO_STORE_HEADERS }
+  );
 }
 
 export async function POST(req: NextRequest, context: Context) {
@@ -170,7 +190,7 @@ export async function POST(req: NextRequest, context: Context) {
   const { id } = await context.params;
   const teacher = await prisma.teacherProfile.findUnique({ where: { id }, select: teacherSelect });
   if (!teacher) return error("未找到该候选人", 404);
-  if (isSelfTeacherProfile(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
+  if (isSelfAccess(user, teacher)) return error(SELF_VISIBILITY_ERROR, 403);
   if (!canAccessTeacher(user, teacher)) return error(NO_ACCESS_ERROR, 403);
 
   const body = await req.json().catch(() => null);
@@ -181,7 +201,7 @@ export async function POST(req: NextRequest, context: Context) {
       data: {
         operatorId: user.id,
         operatorName: user.name,
-        operatorRole: user.role,
+        operatorRole: formatOperatorRole(user),
         action: "export_eval_brief",
         targetType: "teacher",
         targetId: teacher.id,
@@ -193,5 +213,5 @@ export async function POST(req: NextRequest, context: Context) {
     return error("评估简报暂时无法导出，请稍后重试", 500);
   }
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
 }

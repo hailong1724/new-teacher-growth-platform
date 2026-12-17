@@ -204,4 +204,9 @@ test("默认结构与损坏配置都能安全回退", () => {
   assert.equal(roundTrip.videoReview?.segments[1].kind, "展课环节");
   assert.equal(roundTrip.videoReview?.segments[1].startTime, "01:00");
   assert.equal(roundTrip.preOfferChecks[0].id, "check-1");
+
+  // 拒绝内部空白/换行及缺少斜杠的协议写法
+  assert.equal(validateSafeVideoUrl("ht\ttps://example.com").ok, false);
+  assert.equal(validateSafeVideoUrl("https://example.com/a\nb").ok, false);
+  assert.equal(validateSafeVideoUrl("https:example.com").ok, false);
 });

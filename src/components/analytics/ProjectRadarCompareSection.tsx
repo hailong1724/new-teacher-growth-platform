@@ -100,6 +100,18 @@ function DimensionRadar({
   const actualValid = dimensions.filter((dim) => dim.actualScore != null);
   const actual = valuePoints(dimensions, count, radius);
   const allActualPresent = actualValid.length === count;
+  const actualCoords = dimensions.map((dim, index) => {
+    if (dim.actualScore == null) return null;
+    const score = Math.max(1, Math.min(5, dim.actualScore));
+    return polar(cx, cy, (score / 5) * radius, axisAngle(index, count));
+  });
+  const adjacentActualEdges = actualCoords.flatMap((from, index) => {
+    if (!from) return [];
+    const nextIndex = (index + 1) % count;
+    const to = actualCoords[nextIndex];
+    if (!to) return [];
+    return [{ key: `${index}-${nextIndex}`, from, to }];
+  });
   const rings = [1, 2, 3, 4, 5];
 
   return (
@@ -107,7 +119,7 @@ function DimensionRadar({
       viewBox={`0 0 ${RADAR_VIEW.width} ${RADAR_VIEW.height}`}
       className="mx-auto h-auto w-full max-w-[320px]"
       role="img"
-      aria-label="理想模型与当前实测六维雷达对比"
+      aria-label={`理想模型与当前实测${count}维雷达对比`}
     >
       {rings.map((level) => (
         <polygon
@@ -171,12 +183,18 @@ function DimensionRadar({
               strokeWidth={2.2}
             />
           ) : (
-            <polyline
-              points={actual}
-              fill="none"
-              stroke="var(--warm-color)"
-              strokeWidth={2}
-            />
+            adjacentActualEdges.map((edge) => (
+              <line
+                key={`edge-${edge.key}`}
+                x1={edge.from.x}
+                y1={edge.from.y}
+                x2={edge.to.x}
+                y2={edge.to.y}
+                stroke="var(--warm-color)"
+                strokeWidth={2}
+                strokeLinecap="round"
+              />
+            ))
           )}
           {dimensions.map((dim, index) => {
             if (dim.actualScore == null) return null;
@@ -295,7 +313,7 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
         </>
       )}
 
-      {missingDims.length > 0 && (
+      {!radar.insufficientSample && missingDims.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-secondary">
             <AlertCircle className="h-3.5 w-3.5 text-muted" />

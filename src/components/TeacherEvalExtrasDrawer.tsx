@@ -474,7 +474,7 @@ export function TeacherEvalExtrasDrawer({
                       placeholder="https://example.com/trial-video"
                     />
                     <span className="text-muted mt-1 block text-xs leading-5">
-                      仅支持 http/https 开头的云盘或视频直链；系统不会上传大文件。
+                      请粘贴以 https:// 或 http:// 开头的云盘或视频直链；系统不会上传大文件。
                     </span>
                   </label>
                   <label className="block">
@@ -697,7 +697,7 @@ export function TeacherEvalExtrasDrawer({
                 </section>
 
                 {draft.preOfferChecks.length === 0 ? (
-                  <p className="text-secondary rounded-xl border border-dashed p-4 text-center text-sm">
+                  <p className="text-secondary rounded-xl border border-dashed border-(--border-subtle) p-4 text-center text-sm">
                     还没有核实事项，可按分类添加。
                   </p>
                 ) : (

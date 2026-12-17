@@ -185,6 +185,13 @@ function cleanFreeText(raw: string | null | undefined, maxLength = 180): string 
   return redacted.length > maxLength ? `${redacted.slice(0, maxLength)}…` : redacted;
 }
 
+export function sanitizeBriefText(
+  raw: string | null | undefined,
+  maxLength = 300
+): string {
+  return cleanFreeText(raw, maxLength);
+}
+
 function splitCopy(raw: string | null | undefined): string[] {
   const text = String(raw ?? "").trim();
   if (!text) return [];
@@ -268,11 +275,28 @@ function hasVideoReviewData(
   video: TrialVideoReview | null | undefined
 ): boolean {
   if (!video) return false;
-  return Boolean(
+  if (
     String(video.videoUrl ?? "").trim() ||
-      String(video.overallSummary ?? "").trim() ||
-      String(video.lessonTitle ?? "").trim() ||
-      (Array.isArray(video.segments) && video.segments.length > 0)
+    String(video.durationText ?? "").trim() ||
+    String(video.overallSummary ?? "").trim() ||
+    String(video.lessonTitle ?? "").trim()
+  ) {
+    return true;
+  }
+  return (
+    Array.isArray(video.segments) &&
+    video.segments.some((seg) =>
+      Boolean(
+        seg &&
+          (seg.missingSegment ||
+            String(seg.startTime ?? "").trim() ||
+            String(seg.endTime ?? "").trim() ||
+            String(seg.clipUrl ?? "").trim() ||
+            String(seg.contentSummary ?? "").trim() ||
+            String(seg.strengths ?? "").trim() ||
+            String(seg.focusWatch ?? "").trim())
+      )
+    )
   );
 }
 

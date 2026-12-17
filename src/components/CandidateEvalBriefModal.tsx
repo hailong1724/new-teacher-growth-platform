@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
@@ -18,6 +19,7 @@ import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { BentoCard, StatusBadge } from "@/components/ui/Primitives";
 import {
   buildCandidateEvalBrief,
+  sanitizeBriefText,
   type AiInterviewEval,
   type CandidateEvalBriefInput,
   type JobFitStatus,
@@ -53,20 +55,19 @@ const AI_SCORE_LABELS: Array<{
 
 const PRINT_STYLES = `
 @media print {
-  body * { visibility: hidden !important; }
-  .candidate-eval-brief-print-area,
-  .candidate-eval-brief-print-area * { visibility: visible !important; }
-  .candidate-eval-brief-print-area {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
+  body > *:not(.candidate-eval-brief-print-portal) { display: none !important; }
+  .candidate-eval-brief-print-portal {
+    display: block !important;
+    position: static !important;
     width: 100% !important;
+    height: auto !important;
     max-height: none !important;
     overflow: visible !important;
     padding: 0 !important;
+    color: var(--page-text) !important;
   }
   .candidate-eval-brief-no-print { display: none !important; }
-  .candidate-eval-brief-print-area .card-surface {
+  .candidate-eval-brief-print-portal .card-surface {
     box-shadow: none !important;
     break-inside: avoid;
   }
@@ -314,6 +315,10 @@ export function CandidateEvalBriefModal({
   const [checkError, setCheckError] = useState("");
   const [printing, setPrinting] = useState(false);
   const [printError, setPrintError] = useState("");
+  const [portalMounted, setPortalMounted] = useState(false);
+  useEffect(() => {
+    setPortalMounted(true);
+  }, []);
 
   const generatedChecks = brief.actionClosure.preOfferChecks;
   const checksSignature = generatedChecks
@@ -343,10 +348,13 @@ export function CandidateEvalBriefModal({
         return hasFiniteScore(value) ? [{ label: item.label, value }] : [];
       })
     : [];
-  const aiRecommendation = String(ai?.recommendation ?? "").trim();
-  const aiStabilityNote = String(ai?.stabilityNote ?? "").trim();
-  const aiStrengths = String(ai?.strengths ?? "").trim();
-  const aiWatchSummary = String(ai?.watchSummary ?? "").trim();
+  const aiRecommendation = sanitizeBriefText(ai?.recommendation, 40);
+  const aiStabilityNote = sanitizeBriefText(ai?.stabilityNote, 200);
+  const aiStrengths = sanitizeBriefText(ai?.strengths, 260);
+  const aiWatchSummary = sanitizeBriefText(ai?.watchSummary, 260);
+  const videoLessonTitle = sanitizeBriefText(video?.lessonTitle, 120);
+  const videoDurationText = sanitizeBriefText(video?.durationText, 40);
+  const videoOverallSummary = sanitizeBriefText(video?.overallSummary, 300);
 
   const safeVideoUrl = safeHttpUrl(video?.videoUrl);
   const videoSegmentsByKind = new Map<string, VideoReviewSegment>();
@@ -393,7 +401,7 @@ export function CandidateEvalBriefModal({
   }
 
   async function handleToggleCheck(item: PreOfferCheckItem) {
-    if (pendingCheckIds.includes(item.id)) return;
+    if (!onTogglePreOfferCheck || pendingCheckIds.length > 0) return;
     const nextDone = !item.done;
     setCheckError("");
     setChecks((prev) =>
@@ -403,7 +411,7 @@ export function CandidateEvalBriefModal({
     );
     setPendingCheckIds((prev) => [...prev, item.id]);
     try {
-      if (onTogglePreOfferCheck) await onTogglePreOfferCheck(item.id);
+      await onTogglePreOfferCheck(item.id);
     } catch {
       setChecks((prev) =>
         prev.map((entry) =>
@@ -416,67 +424,58 @@ export function CandidateEvalBriefModal({
     }
   }
 
-  return (
-    <ModalPortal open={open} onClose={onClose} maxWidth="max-w-4xl">
-      <style>{PRINT_STYLES}</style>
-      <div className="candidate-eval-brief-print-area max-h-[85vh] space-y-4 overflow-y-auto pr-0.5 text-(--page-text)">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-(--border-subtle) pb-3">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-extrabold tracking-tight">
-                内部综合评估简报
-              </h2>
-              <StatusBadge
-                label="仅内部审批与带教协同可见，新师不可见"
-                tone="danger"
-                icon={<EyeOff aria-hidden="true" className="size-3.5" />}
-              />
-            </div>
-            <p className="wrap-anywhere text-xs text-secondary">
-              {brief.sanitizedMeta.name} · {brief.sanitizedMeta.project} ·{" "}
-              {brief.sanitizedMeta.cohortName} · {brief.sanitizedMeta.stageLabel}
-            </p>
-          </div>
-          <div className="candidate-eval-brief-no-print flex flex-wrap items-center gap-2">
-            {onOpenExtrasDrawer && (
-              <button
-                type="button"
-                onClick={onOpenExtrasDrawer}
-                className="btn-secondary text-xs font-semibold sm:text-sm"
-              >
-                <ClipboardList aria-hidden="true" className="size-4" />
-                补录扩展评价
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void handlePrint()}
-              disabled={printing}
-              className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-60 sm:text-sm"
-            >
-              <Printer aria-hidden="true" className="size-4" />
-              {printing ? "正在准备…" : "打印 / 另存 PDF"}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭简报"
-              className="btn-secondary !p-2"
-            >
-              <X aria-hidden="true" className="size-4" />
-            </button>
-          </div>
+  const headerBanner = (
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-(--border-subtle) pb-3">
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg font-extrabold tracking-tight">
+            内部综合评估简报
+          </h2>
+          <StatusBadge
+            label="仅内部审批与带教协同可见，新师不可见"
+            tone="danger"
+            icon={<EyeOff aria-hidden="true" className="size-3.5" />}
+          />
         </div>
-
-        {printError && (
-          <div
-            role="alert"
-            className="surface-danger-soft flex items-start gap-2 rounded-xl border p-3 text-sm font-medium"
+        <p className="wrap-anywhere text-xs text-secondary">
+          {brief.sanitizedMeta.name} · {brief.sanitizedMeta.project} ·{" "}
+          {brief.sanitizedMeta.cohortName} · {brief.sanitizedMeta.stageLabel}
+        </p>
+      </div>
+      <div className="candidate-eval-brief-no-print flex flex-wrap items-center gap-2">
+        {onOpenExtrasDrawer && (
+          <button
+            type="button"
+            onClick={onOpenExtrasDrawer}
+            className="btn-secondary text-xs font-semibold sm:text-sm"
           >
-            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span className="wrap-anywhere">{printError}</span>
-          </div>
+            <ClipboardList aria-hidden="true" className="size-4" />
+            补录扩展评价
+          </button>
         )}
+        <button
+          type="button"
+          onClick={() => void handlePrint()}
+          disabled={printing}
+          className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-60 sm:text-sm"
+        >
+          <Printer aria-hidden="true" className="size-4" />
+          {printing ? "正在准备…" : "打印 / 另存 PDF"}
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭简报"
+          className="btn-secondary !p-2"
+        >
+          <X aria-hidden="true" className="size-4" />
+        </button>
+      </div>
+    </div>
+  );
+
+  const reportSections = (
+    <>
 
         <BentoCard tone="brand" padding="md" className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -760,9 +759,9 @@ export function CandidateEvalBriefModal({
               </div>
               {videoPresent && video ? (
                 <div className="space-y-2.5">
-                  {(video.lessonTitle || video.durationText) && (
+                  {(videoLessonTitle || videoDurationText) && (
                     <p className="wrap-anywhere text-xs font-semibold text-secondary">
-                      {[video.lessonTitle, video.durationText]
+                      {[videoLessonTitle, videoDurationText]
                         .filter(Boolean)
                         .join(" · ")}
                     </p>
@@ -784,15 +783,20 @@ export function CandidateEvalBriefModal({
                         : "尚未填写完整视频链接。"}
                     </p>
                   )}
-                  {video.overallSummary && (
+                  {videoOverallSummary && (
                     <p className="wrap-anywhere text-xs leading-5 text-secondary">
-                      {video.overallSummary}
+                      {videoOverallSummary}
                     </p>
                   )}
                   <div className="space-y-2">
                     {SEGMENT_ORDER.map((kind) => {
                       const segment = videoSegmentsByKind.get(kind);
                       const clipUrl = safeHttpUrl(segment?.clipUrl);
+                      const segStart = sanitizeBriefText(segment?.startTime, 20);
+                      const segEnd = sanitizeBriefText(segment?.endTime, 20);
+                      const segContent = sanitizeBriefText(segment?.contentSummary, 240);
+                      const segStrengths = sanitizeBriefText(segment?.strengths, 220);
+                      const segFocusWatch = sanitizeBriefText(segment?.focusWatch, 220);
                       return (
                         <div
                           key={kind}
@@ -802,9 +806,9 @@ export function CandidateEvalBriefModal({
                             <p className="flex items-center gap-1.5 text-xs font-bold">
                               <Flag aria-hidden="true" className="size-3.5" />
                               <span>{kind}</span>
-                              {segment && (
+                              {segment && (segStart || segEnd) && (
                                 <span className="font-normal text-secondary">
-                                  {segment.startTime}–{segment.endTime}
+                                  {segStart || "--:--"}–{segEnd || "--:--"}
                                 </span>
                               )}
                             </p>
@@ -824,24 +828,24 @@ export function CandidateEvalBriefModal({
                           </div>
                           {segment ? (
                             <div className="mt-1 space-y-1 text-xs leading-5 text-secondary">
-                              {segment.contentSummary && (
+                              {segContent && (
                                 <p className="wrap-anywhere">
-                                  内容：{segment.contentSummary}
+                                  内容：{segContent}
                                 </p>
                               )}
-                              {segment.strengths && (
+                              {segStrengths && (
                                 <p className="wrap-anywhere">
-                                  亮点：{segment.strengths}
+                                  亮点：{segStrengths}
                                 </p>
                               )}
-                              {segment.focusWatch && (
+                              {segFocusWatch && (
                                 <p className="wrap-anywhere">
-                                  关注：{segment.focusWatch}
+                                  关注：{segFocusWatch}
                                 </p>
                               )}
-                              {!segment.contentSummary &&
-                                !segment.strengths &&
-                                !segment.focusWatch &&
+                              {!segContent &&
+                                !segStrengths &&
+                                !segFocusWatch &&
                                 !segment.missingSegment && (
                                   <p>该环节已记录书签，暂无文字摘要。</p>
                                 )}
@@ -894,15 +898,16 @@ export function CandidateEvalBriefModal({
             <div className="space-y-2">
               {checks.map((item) => {
                 const pending = pendingCheckIds.includes(item.id);
+                const interactive = Boolean(onTogglePreOfferCheck);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     role="checkbox"
                     aria-checked={item.done}
-                    disabled={pending}
+                    disabled={!interactive || pending || pendingCheckIds.length > 0}
                     onClick={() => void handleToggleCheck(item)}
-                    className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors disabled:opacity-60 ${
+                    className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors disabled:opacity-75 ${
                       item.done
                         ? "surface-growth-soft"
                         : "surface-subtle hover:border-(--brand-soft-border)"
@@ -976,7 +981,36 @@ export function CandidateEvalBriefModal({
             </div>
           </div>
         </BentoCard>
-      </div>
-    </ModalPortal>
+    </>
+  );
+
+  return (
+    <>
+      <ModalPortal open={open} onClose={onClose} maxWidth="max-w-4xl">
+        <style>{PRINT_STYLES}</style>
+        <div className="max-h-[85vh] space-y-4 overflow-y-auto pr-0.5 text-(--page-text)">
+          {headerBanner}
+          {printError && (
+            <div
+              role="alert"
+              className="surface-danger-soft flex items-start gap-2 rounded-xl border p-3 text-sm font-medium"
+            >
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              <span className="wrap-anywhere">{printError}</span>
+            </div>
+          )}
+          {reportSections}
+        </div>
+      </ModalPortal>
+      {portalMounted &&
+        open &&
+        createPortal(
+          <div className="candidate-eval-brief-print-portal hidden space-y-4 text-(--page-text)">
+            {headerBanner}
+            {reportSections}
+          </div>,
+          document.body
+        )}
+    </>
   );
 }

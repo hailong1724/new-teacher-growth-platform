@@ -264,6 +264,12 @@ export function validateSafeVideoUrl(
   }
   const value = url.trim();
   if (!value) return { ok: true, value: "" };
+  if (/[\u0000-\u001F\u007F\s]/.test(value)) {
+    return { ok: false, error: "视频链接不能包含空格或换行等无效字符" };
+  }
+  if (!/^https?:\/\//i.test(value)) {
+    return { ok: false, error: "请填写完整有效的视频网址（需以 https:// 或 http:// 开头）" };
+  }
   if (value.length > LIMITS.url) {
     return { ok: false, error: "视频链接过长，请使用 2000 字以内的完整地址" };
   }
@@ -271,15 +277,15 @@ export function validateSafeVideoUrl(
   try {
     parsed = new URL(value);
   } catch {
-    return { ok: false, error: "请填写以 http 或 https 开头的完整视频链接" };
+    return { ok: false, error: "请填写完整有效的视频网址（需以 https:// 或 http:// 开头）" };
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, error: "仅支持 http 或 https 开头的视频链接" };
+    return { ok: false, error: "仅支持以 https:// 或 http:// 开头的视频网址" };
   }
   if (!parsed.hostname) {
     return { ok: false, error: "视频链接缺少有效的网站地址" };
   }
-  return { ok: true, value };
+  return { ok: true, value: parsed.toString() };
 }
 
 export function parseTimecodeToSeconds(tc: string): number | null {

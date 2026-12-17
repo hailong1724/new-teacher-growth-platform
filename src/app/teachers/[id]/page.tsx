@@ -473,6 +473,11 @@ export default function TeacherDossierPage() {
   const [evalExtrasCanEdit, setEvalExtrasCanEdit] = useState(false);
   const [showEvalBriefModal, setShowEvalBriefModal] = useState(false);
   const [showEvalExtrasDrawer, setShowEvalExtrasDrawer] = useState(false);
+  const evalExtrasRef = useRef<TeacherEvalExtras>(EMPTY_TEACHER_EVAL_EXTRAS);
+  const checkToggleQueueRef = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    evalExtrasRef.current = evalExtras;
+  }, [evalExtras]);
   const [profileForm, setProfileForm] = useState({
     name: "",
     gender: "待补录",
@@ -709,9 +714,9 @@ export default function TeacherDossierPage() {
 
   useEffect(() => {
     const viewingSelf = Boolean(user && hasRole("new_teacher") && user.teacherProfileId === id);
+    setEvalExtras(EMPTY_TEACHER_EVAL_EXTRAS);
+    setEvalExtrasCanEdit(false);
     if (!user || viewingSelf) {
-      setEvalExtras(EMPTY_TEACHER_EVAL_EXTRAS);
-      setEvalExtrasCanEdit(false);
       return;
     }
     let cancelled = false;
@@ -721,11 +726,20 @@ export default function TeacherDossierPage() {
         return res.json();
       })
       .then((data) => {
-        if (cancelled || !data) return;
+        if (cancelled) return;
+        if (!data) {
+          setEvalExtras(EMPTY_TEACHER_EVAL_EXTRAS);
+          setEvalExtrasCanEdit(false);
+          return;
+        }
         if (data.extras) setEvalExtras(data.extras as TeacherEvalExtras);
         setEvalExtrasCanEdit(Boolean(data.canEdit));
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cancelled) return;
+        setEvalExtras(EMPTY_TEACHER_EVAL_EXTRAS);
+        setEvalExtrasCanEdit(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -774,26 +788,36 @@ export default function TeacherDossierPage() {
   const showSensitive = !ownProfile && can("view_sensitive_gpi");
   const handleTogglePreOfferCheck = async (itemId: string) => {
     if (ownProfile) return;
-    const baseChecks =
-      evalExtras.preOfferChecks.length > 0
-        ? evalExtras.preOfferChecks
-        : buildCandidateEvalBrief(
-            { ...teacher, evalExtras },
-            { showSensitiveGpi: showSensitive }
-          ).actionClosure.preOfferChecks;
-    const nextChecks = baseChecks.map((item) =>
-      item.id === itemId ? { ...item, done: !item.done } : item
-    );
-    const res = await fetch(`/api/teachers/${teacher.id}/eval-extras`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...evalExtras, preOfferChecks: nextChecks }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || "更新录用前核实状态失败");
-    }
-    if (data.extras) setEvalExtras(data.extras as TeacherEvalExtras);
+    const runTask = async () => {
+      const latest = evalExtrasRef.current;
+      const baseChecks =
+        latest.preOfferChecks.length > 0
+          ? latest.preOfferChecks
+          : buildCandidateEvalBrief(
+              { ...teacher, evalExtras: latest },
+              { showSensitiveGpi: showSensitive }
+            ).actionClosure.preOfferChecks;
+      const nextChecks = baseChecks.map((item) =>
+        item.id === itemId ? { ...item, done: !item.done } : item
+      );
+      const res = await fetch(`/api/teachers/${teacher.id}/eval-extras`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...latest, preOfferChecks: nextChecks }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "更新录用前核实状态失败");
+      }
+      if (data.extras) {
+        const saved = data.extras as TeacherEvalExtras;
+        evalExtrasRef.current = saved;
+        setEvalExtras(saved);
+      }
+    };
+    const nextPromise = checkToggleQueueRef.current.then(runTask, runTask);
+    checkToggleQueueRef.current = nextPromise.catch(() => {});
+    return nextPromise;
   };
   const threshold = teacher.cohort?.pointsThreshold ?? config.pointsThreshold ?? 50;
   const risks = getTeacherRiskBadges(teacher, user.roles, showSensitive, threshold);

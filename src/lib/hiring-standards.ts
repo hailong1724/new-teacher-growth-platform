@@ -560,7 +560,7 @@ function collectTeacherMeans(
 }
 
 const SPECIALTY_KEYWORDS: Record<string, string[]> = {
-  parent_comm: ["家长沟通", "家校", "家长", "续班", "续费", "沟通反馈", "沟通"],
+  parent_comm: ["家长沟通", "家校沟通", "家校", "家长反馈", "家长群", "续班", "续费", "学情沟通"],
   upper_grade_fit: ["大童", "高年级", "大孩子", "中高段", "3-6年级", "大龄", "大童课堂"],
   child_affinity: ["低幼", "低龄", "小朋友", "亲和", "幼小", "大班", "安全感", "安抚", "护娃"],
   growth_malleability: ["可塑", "学习力", "成长", "复盘", "吸收", "改进", "虚心", "带教", "调整快"],
@@ -604,11 +604,8 @@ function buildSpecialtyDimension(
     }
     if (mentioned) mentionTeachers += 1;
   }
-  if (mentionTeachers === 0) {
+  if (mentionTeachers === 0 || mentionTeachers < 3) {
     return { actualScore: null, evidenceCount: 0 };
-  }
-  if (mentionTeachers < 3 && reviewers.length < 10) {
-    return { actualScore: null, evidenceCount: mentionTeachers };
   }
   const totalMentions = positiveMentions + negativeMentions;
   if (totalMentions === 0) {
@@ -724,7 +721,7 @@ export function computeProjectRadarComparison(params: {
       label: dim.label,
       idealScore: clampScore(dim.idealScore, 4),
       actualScore,
-      evidenceCount: stats.evidenceCount,
+      evidenceCount: actualScore == null ? 0 : stats.evidenceCount,
       gap,
       status: actualScore == null ? "missing" : "ok",
     };
@@ -772,15 +769,19 @@ type PreHireExitTeacherInput = {
   preService?: { day1Note?: string; day2Note?: string } | null;
 };
 
+const RESOLVED_POST_PRE_STAGES = new Set<string>([...ONBOARDED_STAGES, ...CHURN_STAGES]);
+
 function classifyExitLabel(teacher: PreHireExitTeacherInput): string | null {
   const enrollments = Array.isArray(teacher.enrollments) ? teacher.enrollments : [];
   const statuses = enrollments.map((item) => String(item.status || ""));
   let base: string | null = null;
   if (teacher.stage === "已放弃入职") base = "录用后放弃入职";
   else if (teacher.stage === "职前淘汰") base = "终试或职前未通过";
-  else if (statuses.some((status) => status.includes("爽约"))) base = "开营前爽约未到";
-  else if (statuses.some((status) => status.includes("退营"))) base = "参训后自主退营";
-  else if (statuses.some((status) => status.includes("请假调期"))) base = "请假调期/延期";
+  else if (!RESOLVED_POST_PRE_STAGES.has(teacher.stage)) {
+    if (statuses.some((status) => status.includes("爽约"))) base = "开营前爽约未到";
+    else if (statuses.some((status) => status.includes("退营"))) base = "参训后自主退营";
+    else if (statuses.some((status) => status.includes("请假调期"))) base = "请假调期/延期";
+  }
   return base;
 }
 

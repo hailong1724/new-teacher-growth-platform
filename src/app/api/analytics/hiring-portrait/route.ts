@@ -152,14 +152,16 @@ export async function GET(req: NextRequest) {
 
     const hiringStandards = parseHiringStandards(standardsConfig?.teachingResourcesJson);
 
-    const teacherIds = teachers.map((t) => t.id);
+    const withdrawnTeacherIds = teachers
+      .filter((t) => t.stage === "已放弃入职")
+      .map((t) => t.id);
     const withdrawalLogs =
-      teacherIds.length > 0
+      withdrawnTeacherIds.length > 0
         ? await prisma.sensitiveAuditLog.findMany({
             where: {
               action: OFFER_WITHDRAWAL_AUDIT,
               targetType: "teacher",
-              targetId: { in: teacherIds },
+              targetId: { in: withdrawnTeacherIds },
             },
             select: { targetId: true, detail: true },
             orderBy: { createdAt: "desc" },
