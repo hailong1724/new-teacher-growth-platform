@@ -151,111 +151,36 @@ export function CandidateEvalBriefCard({
       ),
     [teacher, effectiveExtras, showSensitiveGpi]
   );
-  const presentCount = brief.materialCompleteness.filter((item) => item.present).length;
-
   return (
     <BentoCard
       as="section"
       ariaLabel="内部综合评估简报"
       padding="md"
-      tone="brand"
       className={`min-w-0 space-y-4 ${className}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1.5">
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="flex items-center gap-2 text-lg font-extrabold tracking-tight text-(--page-text)">
               <Sparkles className="size-5 shrink-0 text-(--brand-color)" aria-hidden="true" />
               <span>内部综合评估简报</span>
             </h2>
             <StatusBadge
-              label="仅内部可见，新师不可见"
-              tone="danger"
+              label="内部视角 · 新师不可见"
+              tone="neutral"
               icon={<EyeOff aria-hidden="true" className="size-3.5" />}
             />
           </div>
           <p className="text-xs leading-5 text-secondary">
-            汇总客观评价证据、岗位匹配参考与后续带教动作，不合成主观综合总分。
+            客观评价证据与岗位匹配参考。
           </p>
         </div>
         <StatusBadge label={brief.verdictStatus} tone={brief.verdictTone} />
       </div>
 
-      <p className="wrap-anywhere rounded-xl border border-(--border-subtle) bg-(--surface-elevated) px-3 py-2.5 text-sm font-medium leading-6 text-(--page-text)">
+      <p className="wrap-anywhere report-callout report-callout-brand text-sm font-medium leading-6 text-(--page-text)">
         {brief.positioningSummary}
       </p>
-
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {brief.keyAnchors.map((anchor) => (
-          <div
-            key={anchor.label}
-            className="surface-subtle min-w-0 rounded-xl border p-2.5"
-          >
-            <p className="text-[11px] font-semibold text-secondary">{anchor.label}</p>
-            <p className="mt-0.5 wrap-anywhere text-sm font-extrabold text-(--page-text)">
-              {anchor.value}
-            </p>
-            {anchor.hint && (
-              <p className="mt-0.5 wrap-anywhere text-[11px] leading-4 text-secondary">
-                {anchor.hint}
-              </p>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="space-y-1.5">
-        <p className="text-xs font-semibold text-secondary">
-          材料完整性 {presentCount}/{brief.materialCompleteness.length}
-        </p>
-        <div className="flex flex-wrap gap-1.5">
-          {brief.materialCompleteness.map((item) => {
-            const protectedItem =
-              item.key === "personality_assessment" && !showSensitiveGpi;
-            return (
-              <span
-                key={item.key}
-                title={`${item.label}：${protectedItem ? "受权限保护" : item.present ? "已录入" : "待补充"}`}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                  protectedItem
-                    ? "surface-brand-soft"
-                    : item.present
-                      ? "surface-growth-soft"
-                      : "surface-subtle text-secondary"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="inline-block size-1.5 rounded-full"
-                  style={{
-                    backgroundColor: protectedItem
-                      ? "var(--brand-color)"
-                      : item.present
-                        ? "var(--growth-color)"
-                        : "var(--border-strong)",
-                  }}
-                />
-                {item.label}
-              </span>
-            );
-          })}
-        </div>
-      </div>
-
-      {brief.crossSourceInsights.length > 0 && (
-        <div className="surface-warm-soft space-y-1.5 rounded-xl border p-3">
-          <p className="flex items-center gap-1.5 text-xs font-bold">
-            <AlertTriangle aria-hidden="true" className="size-4 shrink-0" />
-            <span>跨源反差提醒（{brief.crossSourceInsights.length}）</span>
-          </p>
-          {brief.crossSourceInsights.map((insight) => (
-            <p key={insight.title} className="wrap-anywhere text-xs leading-5">
-              <span className="font-semibold">{insight.title}：</span>
-              {insight.detail}
-            </p>
-          ))}
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-2">
         <button
@@ -273,7 +198,7 @@ export function CandidateEvalBriefCard({
             className="btn-secondary text-sm font-semibold"
           >
             <ClipboardList aria-hidden="true" className="size-4" />
-            补录 AI 面试与视频审核
+            补录扩展资料
           </button>
         )}
       </div>
@@ -477,72 +402,66 @@ export function CandidateEvalBriefModal({
   const reportSections = (
     <>
 
-        <BentoCard tone="brand" padding="md" className="space-y-3">
+        <BentoCard padding="md" className="space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <SectionHeading
-              index="1"
-              title="结论先行"
-              hint="基于阶段、终试记录、培训期数据与补充评价自动汇总，不生成加权综合总分。"
-            />
+            <SectionHeading index="1" title="结论先行" />
             <StatusBadge label={brief.verdictStatus} tone={brief.verdictTone} />
           </div>
-          <p className="wrap-anywhere rounded-xl border border-(--border-subtle) bg-(--surface-card) px-3 py-2.5 text-sm font-medium leading-6">
+          <p className="wrap-anywhere report-callout report-callout-brand text-sm font-medium leading-6">
             {brief.positioningSummary}
           </p>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {brief.keyAnchors.map((anchor) => (
-              <div
-                key={anchor.label}
-                className="surface-subtle min-w-0 rounded-xl border p-2.5"
-              >
-                <p className="text-[11px] font-semibold text-secondary">
-                  {anchor.label}
-                </p>
-                <p className="mt-0.5 wrap-anywhere text-sm font-extrabold">
-                  {anchor.value}
-                </p>
-                {anchor.hint && (
-                  <p className="mt-0.5 wrap-anywhere text-[11px] leading-4 text-secondary">
-                    {anchor.hint}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
+          {brief.keyAnchors.some((a) => a.value !== "待补充") && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {brief.keyAnchors
+                .filter((a) => a.value !== "待补充")
+                .map((anchor) => (
+                  <div
+                    key={anchor.label}
+                    className="min-w-0 rounded-xl border border-(--border-subtle) px-3 py-2"
+                  >
+                    <p className="text-[11px] font-semibold text-secondary">{anchor.label}</p>
+                    <p className="mt-0.5 wrap-anywhere text-sm font-extrabold">{anchor.value}</p>
+                    {anchor.hint && (
+                      <p className="mt-0.5 wrap-anywhere text-[11px] leading-4 text-secondary">
+                        {anchor.hint}
+                      </p>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
         </BentoCard>
 
         <BentoCard padding="md" className="space-y-3">
-          <SectionHeading
-            index="2"
-            title="脱敏基础概况"
-            hint="仅保留评估所需的基础信息，不展示手机号、详细住址、亲属信息与前直属上级等敏感内容。"
-          />
-          <dl className="grid gap-2 sm:grid-cols-2">
-            {[
-              ["姓名", brief.sanitizedMeta.name],
-              ["项目", brief.sanitizedMeta.project],
-              ["期次", brief.sanitizedMeta.cohortName],
-              ["岗位", brief.sanitizedMeta.classRole],
-              ["当前阶段", brief.sanitizedMeta.stageLabel],
-              ["教资情况", brief.sanitizedMeta.certSummary],
-            ].map(([label, value]) => (
-              <div
-                key={label}
-                className="surface-subtle min-w-0 rounded-xl border px-3 py-2"
-              >
-                <dt className="text-[11px] font-semibold text-secondary">{label}</dt>
-                <dd className="mt-0.5 wrap-anywhere text-sm font-semibold">{value}</dd>
-              </div>
-            ))}
-            <div className="surface-subtle min-w-0 rounded-xl border px-3 py-2 sm:col-span-2">
-              <dt className="text-[11px] font-semibold text-secondary">
-                学历与专业背景
-              </dt>
-              <dd className="mt-0.5 wrap-anywhere text-sm font-semibold">
-                {brief.sanitizedMeta.backgroundSummary}
-              </dd>
-            </div>
-          </dl>
+          <SectionHeading index="2" title="基础概况" />
+          <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+            <table className="report-kv">
+              <tbody>
+                <tr className="grid grid-cols-1 sm:table-row">
+                  <td className="report-k">姓名</td>
+                  <td>{brief.sanitizedMeta.name}</td>
+                  <td className="report-k">项目与岗位</td>
+                  <td>
+                    {brief.sanitizedMeta.project} · {brief.sanitizedMeta.classRole}
+                  </td>
+                </tr>
+                <tr className="grid grid-cols-1 sm:table-row">
+                  <td className="report-k">期次</td>
+                  <td>{brief.sanitizedMeta.cohortName}</td>
+                  <td className="report-k">当前阶段</td>
+                  <td>{brief.sanitizedMeta.stageLabel}</td>
+                </tr>
+                <tr className="grid grid-cols-1 sm:table-row">
+                  <td className="report-k">教资情况</td>
+                  <td colSpan={3}>{brief.sanitizedMeta.certSummary}</td>
+                </tr>
+                <tr className="grid grid-cols-1 sm:table-row">
+                  <td className="report-k">学历与专业</td>
+                  <td colSpan={3}>{brief.sanitizedMeta.backgroundSummary}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </BentoCard>
 
         <BentoCard padding="md" className="space-y-3">

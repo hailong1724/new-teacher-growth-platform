@@ -14,10 +14,16 @@ import {
   Trash2,
   ExternalLink,
   Clock,
+  Search,
+  Upload,
 } from "lucide-react";
+import { ContextualImportModal } from "@/components/ContextualImportModal";
+import { allowedImportKinds } from "@/lib/rbac";
 import { useAuth } from "@/components/AuthContext";
 import { displayStageLabel } from "@/lib/ui-copy";
 import { ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortPicker } from "@/components/ui/CohortPicker";
+import { filterCohortsByProject, type CohortPickerOption } from "@/lib/cohort-picker";
 import { CAMPUSES, PROJECTS } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
@@ -127,11 +133,20 @@ export default function MentorManagementPage() {
   const [logs, setLogs] = useState<AssignLog[]>([]);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertRow[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  const [allCohorts, setAllCohorts] = useState<CohortPickerOption[]>([]);
   const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
-  const [selectedTeacherId, setSelectedTeacherId] = useState("");
-  const [matchFilter, setMatchFilter] = useState<"all" | "sameProject" | "available">("all");
+  const [teacherSearch, setTeacherSearch] = useState("");
+  const [cohortFilter, setCohortFilter] = useState("");
+  const [stageFilter, setStageFilter] = useState<"all" | "onboarded" | "pending">("all");
+  const [unassignedPage, setUnassignedPage] = useState(1);
+  const [rowMentorMap, setRowMentorMap] = useState<Record<string, string>>({});
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchMentorId, setBatchMentorId] = useState("");
+  const [batchReason, setBatchReason] = useState("");
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchErr, setBatchErr] = useState("");
   const [alertNoteMap, setAlertNoteMap] = useState<Record<string, string>>({});
   const [campusFilter, setCampusFilter] = useState("");
   const { project: projectFilter, setProject: setProjectFilter } = useScopedFilters({
@@ -142,6 +157,8 @@ export default function MentorManagementPage() {
   });
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  const canImportMetrics = allowedImportKinds(can).includes("metrics");
+  const [showImportModal, setShowImportModal] = useState(false);
 
   // Add mentor modal
   const [showAdd, setShowAdd] = useState(false);
@@ -206,6 +223,9 @@ export default function MentorManagementPage() {
         setMentorOverdueDaysLate(mData.mentorOverdueDaysLate);
       }
       setProjects(Array.isArray(cData.projects) && cData.projects.length ? cData.projects : [...PROJECTS]);
+      if (Array.isArray(cData.cohorts)) {
+        setAllCohorts(cData.cohorts);
+      }
       if (Array.isArray(cData.campuses) && cData.campuses.length > 0) {
         setCampuses(cData.campuses);
       }
@@ -216,8 +236,73 @@ export default function MentorManagementPage() {
     load();
   }, []);
 
-  const filteredUnassigned = unassigned.filter((t) => !projectFilter || t.project === projectFilter);
-  const selectedTeacher = filteredUnassigned.find((t) => t.id === selectedTeacherId) ?? filteredUnassigned[0];
+  const projectUnassigned = unassigned.filter((t) => !projectFilter || t.project === projectFilter);
+  const unassignedCohortNameSet = new Set(
+    projectUnassigned.map((t) => t.cohort?.name?.trim() || "").filter(Boolean)
+  );
+  const mentorCohortPickerOptions: CohortPickerOption[] = (() => {
+    const map = new Map<string, CohortPickerOption>();
+    for (const c of allCohorts) {
+      if (unassignedCohortNameSet.has(c.name)) {
+        map.set(c.name, c);
+      }
+    }
+    for (const t of projectUnassigned) {
+      const name = t.cohort?.name?.trim();
+      if (name && !map.has(name)) {
+        map.set(name, {
+          id: t.cohort?.id || name,
+          name,
+          mode: t.cohort?.mode,
+          status: t.cohort?.status,
+          projects: [t.project],
+        });
+      }
+    }
+    return Array.from(map.values());
+  })();
+  const selectedCohortObj = mentorCohortPickerOptions.find((c) => c.id === cohortFilter);
+  const activeCohortNameFilter = selectedCohortObj?.name || cohortFilter;
+  const onboardedCount = projectUnassigned.filter((t) => t.stage !== "待入职").length;
+  const pendingCount = projectUnassigned.length - onboardedCount;
+  const searchTerm = teacherSearch.trim().toLowerCase();
+  const filteredUnassigned = projectUnassigned
+    .filter((t) => {
+      if (cohortFilter && (t.cohort?.name?.trim() || "") !== activeCohortNameFilter && (t.cohort?.id || "") !== cohortFilter) return false;
+      if (stageFilter === "onboarded" && t.stage === "待入职") return false;
+      if (stageFilter === "pending" && t.stage !== "待入职") return false;
+      if (!searchTerm) return true;
+      return [t.name, t.project, t.targetCampus, t.cohort?.name, t.classRole]
+        .some((v) => v?.toLowerCase().includes(searchTerm));
+    })
+    .slice()
+    .sort((a, b) => {
+      const aOn = a.stage !== "待入职" ? 0 : 1;
+      const bOn = b.stage !== "待入职" ? 0 : 1;
+      return aOn - bOn;
+    });
+
+  const PAGE_SIZE = 15;
+  const totalPages = Math.max(1, Math.ceil(filteredUnassigned.length / PAGE_SIZE));
+  const safePage = Math.min(unassignedPage, totalPages);
+  const pagedUnassigned = filteredUnassigned.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
+  useEffect(() => {
+    if (!cohortFilter || mentorCohortPickerOptions.length === 0) return;
+    const hit = mentorCohortPickerOptions.find((c) => c.id === cohortFilter || c.name === cohortFilter);
+    if (!hit || (projectFilter && filterCohortsByProject([hit], projectFilter).length === 0)) {
+      setCohortFilter("");
+    }
+  }, [projectFilter, cohortFilter, mentorCohortPickerOptions]);
+
+  useEffect(() => {
+    setUnassignedPage(1);
+  }, [projectFilter, cohortFilter, stageFilter, teacherSearch]);
+
+  useEffect(() => {
+    const valid = new Set(unassigned.map((t) => t.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [unassigned]);
 
   const sortMentorsForTeacher = (t: UnassignedTeacher) => {
     return [...mentors].sort((a, b) => {
@@ -230,6 +315,76 @@ export default function MentorManagementPage() {
       };
       return score(b) - score(a);
     });
+  };
+
+  const selectedTeachers = projectUnassigned.filter((t) => selectedIds.includes(t.id));
+  const batchEligibleMentors = selectedTeachers.length
+    ? mentors.filter(
+        (m) =>
+          !isMentorUnavailableStatus(m.status) &&
+          m.maxCapacity - m.activeCount >= 1 &&
+          selectedTeachers.every((t) => m.onlineProjects?.includes(t.project))
+      )
+    : [];
+  const chosenBatchMentor =
+    batchEligibleMentors.find((m) => m.id === batchMentorId) ?? batchEligibleMentors[0] ?? null;
+  const batchNeedsReason = Boolean(
+    chosenBatchMentor && selectedTeachers.some((t) => t.project !== chosenBatchMentor.project)
+  );
+
+  const handleBatchAssign = async () => {
+    if (!canManage || !selectedTeachers.length || !chosenBatchMentor || batchSubmitting) return;
+    const reason = batchReason.trim();
+    if (batchNeedsReason && !reason) {
+      setBatchErr("所选新师包含跨项目借调，必须填写借调说明");
+      return;
+    }
+    setErr("");
+    setMsg("");
+    setBatchErr("");
+    setBatchSubmitting(true);
+    let okCount = 0;
+    const failedNames: string[] = [];
+    const succeededIds: string[] = [];
+    try {
+      for (const teacher of selectedTeachers) {
+        const cross = chosenBatchMentor.project !== teacher.project;
+        const res = await fetch("/api/mentors/assign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            teacherId: teacher.id,
+            mentorId: chosenBatchMentor.id,
+            previousMentorId: null,
+            reason: cross ? reason : reason || "新师批量分配",
+          }),
+        });
+        if (res.ok) {
+          okCount += 1;
+          succeededIds.push(teacher.id);
+        } else {
+          const data = await res.json().catch(() => ({}));
+          failedNames.push(`${teacher.name}（${data.error || "名额或状态受限"}）`);
+        }
+      }
+      if (succeededIds.length) {
+        setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      }
+      if (okCount > 0 && failedNames.length === 0) {
+        setBatchReason("");
+        setMsg(`已成功为 ${okCount} 位新师配对导师「${chosenBatchMentor.name}」。`);
+      } else if (okCount > 0) {
+        setMsg(`已为 ${okCount} 位新师配对「${chosenBatchMentor.name}」。`);
+        setBatchErr(`其余未能配对：${failedNames.join("、")}`);
+      } else {
+        setBatchErr(`未能完成配对：${failedNames.join("、")}`);
+      }
+      load();
+    } catch {
+      setBatchErr("批量配对提交异常，请刷新后核对已配对结果。");
+    } finally {
+      setBatchSubmitting(false);
+    }
   };
 
   const handlePairSubmit = async (e: React.FormEvent) => {
@@ -437,14 +592,14 @@ export default function MentorManagementPage() {
       (!projectFilter || m.project === projectFilter)
   );
   const totalOverdue = filteredMentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
-  const candidateMentors = selectedTeacher
-    ? sortMentorsForTeacher(selectedTeacher).filter((m) => {
-        if (!m.onlineProjects?.includes(selectedTeacher.project)) return false;
-        if (matchFilter === "sameProject") return m.project === selectedTeacher.project;
-        if (matchFilter === "available") return isMentorAvailable(m);
-        return true;
-      })
-    : [];
+  const onlineCapMentors = mentors
+    .filter((m) => Boolean(m.onlineProjects?.length) && (!projectFilter || m.onlineProjects.includes(projectFilter)))
+    .slice()
+    .sort((a, b) => {
+      const aFree = !isMentorUnavailableStatus(a.status) ? a.maxCapacity - a.activeCount : -1;
+      const bFree = !isMentorUnavailableStatus(b.status) ? b.maxCapacity - b.activeCount : -1;
+      return bFree - aFree;
+    });
 
   return (
     <PageWrapper className="space-y-6">
@@ -458,14 +613,25 @@ export default function MentorManagementPage() {
             帮每位通过终试的新师找到最合拍的带教导师，并及时给正在带教的导师提供支持。
           </p>
         </div>
-        {canManage && (
-          <button
-            onClick={() => setShowAdd(true)}
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" /> 新增导师
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canImportMetrics && (
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" /> 导入带班月报
+            </button>
+          )}
+          {canManage && (
+            <button
+              onClick={() => setShowAdd(true)}
+              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" /> 新增导师
+            </button>
+          )}
+        </div>
       </div>
 
       {msg && (
@@ -488,7 +654,7 @@ export default function MentorManagementPage() {
         onChange={(k) => setTab(k)}
         ariaLabel="导师团队与带教配对功能分区"
         options={[
-          { value: "unassigned", label: "待配对新师", badge: filteredUnassigned.length || undefined },
+          { value: "unassigned", label: "待配对新师", badge: projectUnassigned.length || undefined },
           {
             value: "pool",
             label: "导师团队",
@@ -509,6 +675,9 @@ export default function MentorManagementPage() {
           onResetAll={() => {
             setProjectFilter("");
             setCampusFilter("");
+            setCohortFilter("");
+            setStageFilter("all");
+            setTeacherSearch("");
           }}
           extraRight={tab === "pool" && (
             <>
@@ -532,20 +701,82 @@ export default function MentorManagementPage() {
         />
       )}
 
-      {/* Tab 1: Two-Column Visual Mentor Pairing Workbench */}
+      {/* Tab 1: Full-width capacity strip + compact pairing table */}
       {tab === "unassigned" && (
-        <div className="space-y-5">
-          {/* Capacity bar */}
-          <BentoCard padding="sm" className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-secondary">
-              待配对新师 <strong>{filteredUnassigned.length}</strong> 位 · {projectFilter || "全部项目"}导师可在线签收名额{" "}
-              <strong>{remainingSlots}</strong> 个
-            </span>
-            {filteredUnassigned.length > remainingSlots && (
-              <StatusBadge
-                tone="warm"
-                label="待配对新师多于可承接名额，可考虑跨项目借调或适当扩充导师团队"
-              />
+        <div className="space-y-4">
+          {/* Top Compact Online Mentor Capacity Strip */}
+          <BentoCard padding="sm" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-extrabold text-(--page-text)">可在线签收导师余量</span>
+                <span className="text-secondary">
+                  待配对 <strong>{projectUnassigned.length}</strong> 位 · {projectFilter || "全部项目"}可签收空位{" "}
+                  <strong>{remainingSlots}</strong> 个
+                </span>
+              </div>
+              {projectUnassigned.length > remainingSlots && (
+                <StatusBadge
+                  tone="warm"
+                  label="待配对新师多于可承接名额，可跨项目借调或扩充导师团队"
+                />
+              )}
+            </div>
+
+            {onlineCapMentors.length === 0 ? (
+              <p className="text-xs text-secondary">
+                当前项目暂未查到可在线签收的导师，请联系管理员在账号管理中关联导师身份与项目分工。
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {onlineCapMentors.map((m) => {
+                  const paused = isMentorUnavailableStatus(m.status);
+                  const full = m.activeCount >= m.maxCapacity;
+                  const pct = Math.min(100, Math.round((m.activeCount / Math.max(1, m.maxCapacity)) * 100));
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-(--border-subtle) bg-(--surface-card) px-3 py-2.5 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-bold text-(--page-text)">{m.name}</span>
+                          <ProjectBadge project={m.project} size="xs" />
+                        </div>
+                        {paused ? (
+                          <StatusBadge tone="warm" label={m.status} className="whitespace-nowrap" />
+                        ) : full ? (
+                          <StatusBadge tone="danger" label="已满" className="whitespace-nowrap" />
+                        ) : (
+                          <StatusBadge
+                            tone="success"
+                            label={`空 ${m.maxCapacity - m.activeCount} 位`}
+                            className="whitespace-nowrap"
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="report-bar-track flex-1">
+                          <div
+                            className={`h-full rounded-full ${full ? "report-bar-danger" : "report-bar-brand"}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 text-[11px] font-semibold tabular-nums text-secondary">
+                          {m.activeCount}/{m.maxCapacity}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                        <span className="truncate" title={m.activeMentees.map((x) => x.name).join("、")}>
+                          {m.activeMentees.length
+                            ? `在带：${m.activeMentees.map((x) => x.name).join("、")}`
+                            : "暂无在带新师"}
+                        </span>
+                        {m.campus && <span className="shrink-0">{m.campus}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </BentoCard>
 
@@ -557,7 +788,7 @@ export default function MentorManagementPage() {
             </div>
           )}
 
-          {filteredUnassigned.length === 0 ? (
+          {projectUnassigned.length === 0 ? (
             <BentoCard padding="lg">
               <EmptyState
                 illustration="caught-up"
@@ -566,208 +797,334 @@ export default function MentorManagementPage() {
               />
             </BentoCard>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-5">
-              {/* Left Column: pick a teacher */}
-              <div className="space-y-3">
-                <h2 className="font-bold text-sm">1. 选择一位待配对的新师</h2>
-                <div className="space-y-2.5">
-                  {filteredUnassigned.map((t) => {
-                    const active = t.id === selectedTeacher?.id;
-                    return (
-                      <div
-                        key={t.id}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={active}
-                        onClick={() => setSelectedTeacherId(t.id)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setSelectedTeacherId(t.id);
-                          }
-                        }}
-                        style={active ? { borderColor: "var(--brand-color)" } : undefined}
-                        className={`w-full text-left p-4 rounded-xl border cursor-pointer motion-safe:transition-colors space-y-2 ${
-                          active ? "surface-brand-soft" : "card-surface hover:border-(--brand-color)"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold">{t.name}</span>
-                          <Link
-                            href={`/teachers/${t.id}`}
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-brand inline-flex items-center gap-0.5 text-xs font-semibold hover:underline"
-                            aria-label={`查看 ${t.name} 的新师档案`}
-                          >
-                            档案 <ExternalLink className="w-3 h-3" />
-                          </Link>
-                          <ProjectCohortTags project={t.project} cohort={t.cohort} size="xs"
-                            className="max-w-full [&>span]:max-w-full [&>span]:whitespace-normal [&>span]:wrap-anywhere" />
-                          <span className="text-xs text-secondary">{t.classRole}</span>
-                          {t.targetCampus && (
-                            <StatusBadge tone="success" label={`意向校区：${t.targetCampus}`} />
-                          )}
-                          <span className="text-muted text-xs">{displayStageLabel(t.stage, "staff")}</span>
-                        </div>
-                        {t.preService?.first4WeeksFocus && (
-                          <div className="text-xs surface-warm-soft rounded-lg p-2.5 leading-relaxed">
-                            <strong>前 4 周带教重点：</strong>
-                            {t.preService.first4WeeksFocus}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+            <BentoCard className="space-y-3">
+              {/* Filter & Search Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      { k: "all", label: `全部 (${projectUnassigned.length})` },
+                      { k: "onboarded", label: `已入职优先 (${onboardedCount})` },
+                      { k: "pending", label: `待入职预排 (${pendingCount})` },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.k}
+                      type="button"
+                      aria-pressed={stageFilter === item.k}
+                      onClick={() => setStageFilter(item.k)}
+                      className={`cursor-pointer rounded-full border px-3 py-1 font-semibold transition-colors ${
+                        stageFilter === item.k
+                          ? "surface-brand-soft border-(--brand-color) text-brand"
+                          : "border-(--border-subtle) text-secondary hover:border-(--brand-color)"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                  {mentorCohortPickerOptions.length > 0 && (
+                    <CohortPicker
+                      cohorts={mentorCohortPickerOptions}
+                      value={cohortFilter}
+                      onChange={setCohortFilter}
+                      allValue=""
+                      allLabel="全部职前批次"
+                      ariaLabel="按职前批次筛选待配对新师"
+                    />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {!canManage && (
+                    <StatusBadge
+                      tone="neutral"
+                      label="当前为查看视角 · 由导师主管统筹配对"
+                    />
+                  )}
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted" />
+                    <input
+                      type="search"
+                      value={teacherSearch}
+                      onChange={(e) => setTeacherSearch(e.target.value)}
+                      aria-label="搜索新师姓名、意向校区或批次"
+                      placeholder="搜索姓名 / 校区 / 批次"
+                      className="input-refined w-52 pl-8 pr-2.5 py-1.5 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Right Column: pick the best-matched mentor */}
-              {selectedTeacher && (
-                <div className="space-y-3">
-                  <h2 className="font-bold text-sm">
-                    2. 为「{selectedTeacher.name}」挑选最合拍的导师
-                  </h2>
-                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="导师快捷筛选">
-                    {(
-                      [
-                        { k: "all", label: "全部导师" },
-                        { k: "sameProject", label: "仅看同项目" },
-                        { k: "available", label: "仅看有空余名额" },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.k}
-                        type="button"
-                        aria-pressed={matchFilter === f.k}
-                        onClick={() => setMatchFilter(f.k)}
-                        className={`px-3 py-1.5 rounded-full border text-xs font-semibold cursor-pointer motion-safe:transition-colors ${
-                          matchFilter === f.k
-                            ? "surface-brand-soft border-(--brand-color)"
-                            : "border-(--border-subtle) text-secondary hover:border-(--brand-color) hover:text-brand"
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+              {/* Batch Pairing Action Bar */}
+              {canManage && selectedIds.length > 0 && (
+                <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2.5 rounded-xl border p-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-(--page-text)">
+                      已选择 {selectedIds.length} 位新师
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedIds([]);
+                        setBatchErr("");
+                      }}
+                      className="text-secondary underline cursor-pointer"
+                    >
+                      清空选择
+                    </button>
                   </div>
-                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
-                    {candidateMentors.map((m) => {
-                      const sameProj = m.project === selectedTeacher.project;
-                      const sameCamp = Boolean(
-                        selectedTeacher.targetCampus &&
-                          m.campus &&
-                          m.campus === selectedTeacher.targetCampus
-                      );
-                      const paused = isMentorUnavailableStatus(m.status);
-                      const full = m.activeCount >= m.maxCapacity;
-                      return (
-                        <div key={m.id} className="card-surface p-4 space-y-3 flex flex-col">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold">{m.name}</span>
-                            <StatusBadge tone="neutral" label={m.level} />
-                            <ProjectBadge project={m.project} size="xs" />
-                            {m.campus && (
-                              <span className="inline-flex items-center gap-0.5 text-xs text-secondary">
-                                <MapPin className="w-3 h-3" /> {m.campus}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {sameProj && sameCamp ? (
-                              <StatusBadge tone="success" label="★ 同项目·同校区推荐" />
-                            ) : sameProj ? (
-                              <StatusBadge tone="brand" label="同项目匹配" />
-                            ) : (
-                              <StatusBadge tone="warm" label="跨项目借调" />
-                            )}
-                          </div>
-                          <div className="text-xs text-secondary">
-                            擅长：{m.specialty || "通用带教"}
-                          </div>
-                          {/* Visual capacity bar */}
-                          <div>
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1">
-                              <span className="text-xs text-secondary">
-                                当前带教 {m.activeCount} / {m.maxCapacity} 位
-                              </span>
-                              {paused ? (
-                                <StatusBadge tone="warm" label={m.status} />
-                              ) : full ? (
-                                <StatusBadge tone="danger" label="名额已满" />
-                              ) : (
-                                <StatusBadge
-                                  tone="success"
-                                  label={`还可带 ${m.maxCapacity - m.activeCount} 位`}
-                                />
-                              )}
-                            </div>
-                            <div
-                              className="w-full h-2 rounded-full bg-(--surface-subtle) overflow-hidden"
-                              role="progressbar"
-                              aria-label={`${m.name} 当前带教 ${m.activeCount} / ${m.maxCapacity} 位`}
-                              aria-valuenow={m.activeCount}
-                              aria-valuemin={0}
-                              aria-valuemax={m.maxCapacity}
-                            >
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.round((m.activeCount / m.maxCapacity) * 100)
-                                  )}%`,
-                                  background: full
-                                    ? "var(--danger-text)"
-                                    : "var(--brand-color)",
-                                }}
-                              />
-                            </div>
-                          </div>
-                          <div className="text-xs text-muted">
-                            {m.activeMentees.length
-                              ? `正在带：${m.activeMentees.map((x) => x.name).join("、")}`
-                              : "目前暂无在带新师"}
-                          </div>
-                          {m.overdueMentees.length > 0 && (
-                            <div className="surface-warm-soft rounded-lg p-2.5 text-xs flex items-center gap-1.5">
-                              <Clock className="w-3.5 h-3.5 shrink-0" /> 近期有待更新带教记录
-                            </div>
-                          )}
-                          {canManage && (
-                            <button
-                              type="button"
-                              disabled={paused || full}
-                              onClick={() => {
-                                setPairReason("");
-                                setPairErr("");
-                                setErr("");
-                                setMsg("");
-                                setPairModalTarget({ teacher: selectedTeacher, mentor: m });
-                              }}
-                              className="btn-primary-glow w-full px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                              配对这位导师
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                    {!candidateMentors.length && (
-                      <div className="xl:col-span-2">
-                        <EmptyState
-                          illustration="garden"
-                          compact
-                          title="当前筛选条件下暂无导师"
-                          description="请切换筛选，或请管理员为现有员工关联导师档案、核对该项目的带教分工。"
-                          className="card-surface rounded-xl"
-                        />
-                      </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {batchEligibleMentors.length > 0 ? (
+                      <>
+                        <select
+                          aria-label="批量选择目标导师"
+                          value={chosenBatchMentor?.id || ""}
+                          onChange={(e) => setBatchMentorId(e.target.value)}
+                          className="input-refined px-2.5 py-1.5 text-xs font-semibold"
+                        >
+                          {batchEligibleMentors.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}（{m.project} · 还可带 {m.maxCapacity - m.activeCount} 位）
+                            </option>
+                          ))}
+                        </select>
+                        {batchNeedsReason && (
+                          <input
+                            type="text"
+                            value={batchReason}
+                            onChange={(e) => setBatchReason(e.target.value)}
+                            placeholder="跨项目借调说明（必填）"
+                            className="input-refined w-52 px-2.5 py-1.5 text-xs"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={batchSubmitting}
+                          onClick={handleBatchAssign}
+                          className="btn-primary-glow rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                        >
+                          {batchSubmitting ? "批量配对中…" : `批量配对 (${selectedIds.length})`}
+                        </button>
+                      </>
+                    ) : (
+                      <span className="font-semibold text-(--warm-text)">
+                        所选新师跨多个项目，暂无同时可承接的导师，请同项目勾选或逐行配对。
+                      </span>
                     )}
                   </div>
                 </div>
               )}
-            </div>
+
+              {batchErr && (
+                <div role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
+                  {batchErr}
+                </div>
+              )}
+
+              {/* Full-width Compact Pairing Table */}
+              {filteredUnassigned.length === 0 ? (
+                <EmptyState
+                  compact
+                  illustration="compass"
+                  title="没有符合筛选条件的待配对新师"
+                  description="可以清空搜索词或切换批次与阶段筛选。"
+                />
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+                  <table className="report-table min-w-[42rem]">
+                    <thead>
+                      <tr>
+                        {canManage && (
+                          <th className="w-10 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label="全选当前页新师"
+                              checked={
+                                pagedUnassigned.length > 0 &&
+                                pagedUnassigned.every((t) => selectedIds.includes(t.id))
+                              }
+                              onChange={(e) => {
+                                const pageIds = pagedUnassigned.map((t) => t.id);
+                                setSelectedIds((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, ...pageIds]))
+                                    : prev.filter((id) => !pageIds.includes(id))
+                                );
+                              }}
+                            />
+                          </th>
+                        )}
+                        <th>新师 / 岗位</th>
+                        <th>项目与职前批次</th>
+                        <th>阶段 / 意向校区</th>
+                        <th>前 4 周带教重点</th>
+                        <th className={canManage ? "w-64" : "w-56"}>
+                          {canManage ? "配对导师" : "可承接导师参考"}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedUnassigned.map((t) => {
+                        const rowChecked = selectedIds.includes(t.id);
+                        const eligible = sortMentorsForTeacher(t).filter(
+                          (m) =>
+                            m.onlineProjects?.includes(t.project) &&
+                            isMentorAvailable(m)
+                        );
+                        const selectedMentor =
+                          eligible.find((m) => m.id === rowMentorMap[t.id]) ?? eligible[0] ?? null;
+
+                        return (
+                          <tr key={t.id} className={rowChecked ? "bg-(--brand-soft)" : undefined}>
+                            {canManage && (
+                              <td className="text-center align-middle">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`选择 ${t.name}`}
+                                  checked={rowChecked}
+                                  onChange={(e) =>
+                                    setSelectedIds((prev) =>
+                                      e.target.checked
+                                        ? [...prev, t.id]
+                                        : prev.filter((id) => id !== t.id)
+                                    )
+                                  }
+                                />
+                              </td>
+                            )}
+                            <td>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-(--page-text)">{t.name}</span>
+                                <Link
+                                  href={`/teachers/${t.id}`}
+                                  className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-brand hover:underline"
+                                  aria-label={`查看 ${t.name} 的新师档案`}
+                                >
+                                  档案 <ExternalLink className="size-3" />
+                                </Link>
+                              </div>
+                              <div className="text-[11px] text-secondary">{t.classRole}</div>
+                            </td>
+                            <td>
+                              <ProjectCohortTags
+                                project={t.project}
+                                cohort={t.cohort}
+                                size="xs"
+                                className="max-w-full [&>span]:max-w-full [&>span]:whitespace-normal [&>span]:wrap-anywhere"
+                              />
+                            </td>
+                            <td>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <StatusBadge
+                                  tone={t.stage === "待入职" ? "neutral" : "brand"}
+                                  label={displayStageLabel(t.stage, "staff")}
+                                  className="whitespace-nowrap"
+                                />
+                              </div>
+                              {t.targetCampus && (
+                                <div className="mt-0.5 text-[11px] text-secondary">
+                                  {t.targetCampus}
+                                </div>
+                              )}
+                            </td>
+                            <td className="max-w-xs text-xs text-secondary">
+                              {t.preService?.first4WeeksFocus ? (
+                                <p className="line-clamp-2" title={t.preService.first4WeeksFocus}>
+                                  {t.preService.first4WeeksFocus}
+                                </p>
+                              ) : (
+                                <span className="text-muted">-</span>
+                              )}
+                            </td>
+                            <td>
+                              {canManage ? (
+                                selectedMentor ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      aria-label={`为 ${t.name} 选择导师`}
+                                      value={selectedMentor.id}
+                                      onChange={(e) =>
+                                        setRowMentorMap((prev) => ({
+                                          ...prev,
+                                          [t.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="input-refined min-w-0 flex-1 px-2 py-1 text-xs font-semibold"
+                                    >
+                                      {eligible.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          {m.name}（{m.project === t.project ? "同项目" : "跨项目"} · 空{m.maxCapacity - m.activeCount}）
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPairReason("");
+                                        setPairErr("");
+                                        setErr("");
+                                        setMsg("");
+                                        setPairModalTarget({ teacher: t, mentor: selectedMentor });
+                                      }}
+                                      className="btn-primary-glow shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                                    >
+                                      配对
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-xs text-muted">暂无空余导师</span>
+                                )
+                              ) : eligible.length > 0 ? (
+                                <div className="space-y-0.5 text-xs text-secondary">
+                                  {eligible.slice(0, 2).map((m) => (
+                                    <div key={m.id} className="truncate">
+                                      <strong className="text-(--page-text)">{m.name}</strong> · 还可带{" "}
+                                      {m.maxCapacity - m.activeCount} 位
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-muted">暂无空余名额</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-secondary">
+                  <span className="tabular-nums">
+                    第 {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredUnassigned.length)} 位 / 共{" "}
+                    {filteredUnassigned.length} 位
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setUnassignedPage((p) => Math.max(1, p - 1))}
+                      className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
+                    >
+                      上一页
+                    </button>
+                    <span className="font-semibold tabular-nums">
+                      {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setUnassignedPage((p) => Math.min(totalPages, p + 1))}
+                      className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
+                    >
+                      下一页
+                    </button>
+                  </div>
+                </div>
+              )}
+            </BentoCard>
           )}
 
           {/* Recent Pairing Audit Log */}
@@ -1511,6 +1868,15 @@ export default function MentorManagementPage() {
           </div>
         )}
       </ModalPortal>
+      <ContextualImportModal
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        title="导入带班与转化月报"
+        subtitle="按月批量更新新师在班学员量、出勤率、转化率、续班率与客诉数据。"
+        allowedKinds={["metrics"]}
+        defaultKind="metrics"
+        onImported={load}
+      />
     </PageWrapper>
   );
 }

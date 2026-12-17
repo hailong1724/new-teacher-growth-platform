@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Bell,
+  Check,
   CheckCheck,
   LayoutDashboard,
   Users,
@@ -24,7 +25,6 @@ import {
   Menu,
   X,
   Settings,
-  Shield,
   Flame,
   KeyRound,
   Sliders,
@@ -34,16 +34,20 @@ import {
   ShieldCheck,
   Layers,
   LifeBuoy,
+  FolderKanban,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
+import { ProjectScopeProvider, useProjectScope } from "./ProjectScopeContext";
 import { ListVisits } from "./dashboard/ListVisit";
 import { activeNavHref, notificationIndicator } from "@/lib/shell-navigation";
 import { ThemeSwitcher } from "./ThemeSwitcher";
-import { allowedImportKinds, PermissionKey } from "@/lib/rbac";
-import { ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
+import { PermissionKey } from "@/lib/rbac";
+import { PROJECTS, ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
+import { getProjectToneIndex } from "@/lib/project-cohort";
 import { CampusMark } from "./ui/Illustrations";
 import { EmptyState, StatusBadge } from "./ui/Primitives";
 import { ModalPortal } from "./ui/MotionPrimitives";
+import { ProjectBadge } from "./ui/ScopeBadges";
 import { DEFAULT_MODULE_FLAGS, normalizeModuleFlags, type ModuleFlags } from "@/lib/module-flags";
 
 interface NavItem {
@@ -68,16 +72,11 @@ interface SettingsSubItem {
 
 const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
   {
-    href: "/settings/rbac",
-    label: "角色与权限管理",
-    icon: Shield,
-    permission: "manage_rbac",
-  },
-  {
     href: "/settings/users",
-    label: "员工账号管理",
+    label: "员工账号与权限",
     icon: KeyRound,
     permission: "manage_users",
+    isVisible: can => can("manage_users") || can("manage_rbac"),
   },
   {
     href: "/settings/rules",
@@ -86,42 +85,43 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     permission: "manage_config",
   },
   {
-    href: "/settings/import",
-    label: "批量导入资料",
-    icon: Database,
-    permission: "import_data",
-    isVisible: can => allowedImportKinds(can).length > 0,
-  },
-  {
     href: "/settings/audit",
     label: "隐私查看记录",
     icon: FileSearch,
     permission: "view_audit_logs",
+  },
+  {
+    href: "/settings/import",
+    label: "历史数据批量导入",
+    icon: Database,
+    permission: "import_data",
   },
 ];
 
 /** 各角色默认聚焦的核心导航（主导航区），其余可见项折叠进「更多视角」。 */
 const ROLE_PRIMARY_NAV: Record<RoleKey, readonly string[]> = {
   principal: ["/", "/admissions", "/analytics"],
-  director: ["/", "/admissions", "/analytics", "/teachers", "/support"],
-  teaching_center_mgr: ["/", "/admissions", "/analytics", "/teachers", "/mentors", "/support"],
-  project_manager: ["/", "/admissions", "/final-exam", "/mentors"],
-  project_supervisor: ["/", "/admissions", "/final-exam", "/mentors"],
-  hr_lead: ["/", "/admissions", "/teachers", "/analytics", "/support"],
-  hr_specialist: ["/", "/admissions", "/teachers"],
-  training_lead: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
+  director: ["/", "/admissions", "/teachers", "/analytics", "/support"],
+  teaching_center_mgr: ["/", "/teachers", "/mentors", "/analytics", "/support"],
+  project_manager: ["/", "/teachers", "/mentors", "/final-exam"],
+  project_supervisor: ["/", "/teachers", "/mentors", "/final-exam"],
+  hr_lead: ["/", "/teachers", "/admissions", "/analytics", "/support"],
+  hr_specialist: ["/", "/teachers", "/admissions"],
+  training_lead: ["/", "/preservice", "/final-exam", "/teachers", "/onboarding-camp"],
   training_specialist: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
-  trainer: ["/", "/preservice", "/final-exam", "/onboarding-camp"],
+  trainer: ["/", "/preservice", "/final-exam", "/teachers"],
   mentor_supervisor: ["/", "/mentors", "/teachers", "/support"],
   mentor: ["/mentor", "/onboarding-camp"],
   new_teacher: ["/my-growth", "/onboarding-camp"],
-  sys_admin: ["/", "/teachers", "/analytics"],
+  sys_admin: ["/", "/teachers"],
 };
 
 const PRE_ONBOARD_STAGES = new Set([
   "待入营", "职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "职前淘汰",
 ]);
-const CAMP_ROLES = WORKBENCH_ROLES.filter(role => role !== "principal" && role !== "hr_specialist");
+const CAMP_ROLES = WORKBENCH_ROLES.filter(
+  role => role !== "principal" && role !== "hr_specialist" && role !== "hr_lead"
+);
 
 const NAV_ITEMS: NavItem[] = [
   {
@@ -155,7 +155,7 @@ const NAV_ITEMS: NavItem[] = [
       can("judge_final_exam") ||
       can("draw_final_exam") ||
       can("decide_final_exam") ||
-      hasRole("principal", "director", "teaching_center_mgr", "project_manager", "project_supervisor", "mentor_supervisor", "training_lead", "training_specialist", "trainer"),
+      hasRole("director", "teaching_center_mgr", "project_manager", "project_supervisor", "mentor_supervisor", "training_lead", "training_specialist", "trainer"),
   },
   {
     href: "/admissions",
@@ -166,7 +166,7 @@ const NAV_ITEMS: NavItem[] = [
       can("approve_admission_director") ||
       can("submit_admission_hr") ||
       can("approve_admission_principal") ||
-      hasRole("hr_specialist", "training_lead", "teaching_center_mgr", "project_manager", "project_supervisor"),
+      hasRole("hr_specialist", "training_lead", "teaching_center_mgr"),
   },
   {
     href: "/mentors",
@@ -214,6 +214,263 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+/**
+ * 左侧栏顶部的「业务项目空间切换器」：
+ * - 有权看多项目或全部项目时，作为顶层一级开关，选定后联动右侧全站所有模块；
+ * - 单项目主管/培训师仅展示锁定项目徽标，强化权限边界清晰感。
+ */
+function SidebarProjectSwitcher({ onSelected }: { onSelected?: () => void }) {
+  const {
+    selectedProject,
+    effectiveProject,
+    setSelectedProject,
+    availableProjects,
+    allProjectsLabel,
+    isLockedSingle,
+    canSwitch,
+    showWorkspaceSwitcher,
+  } = useProjectScope();
+  const [open, setOpen] = useState(false);
+  const boxRef = React.useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!showWorkspaceSwitcher) return null;
+
+  const isAll = selectedProject === "全部";
+  const displayName = isLockedSingle
+    ? effectiveProject
+    : isAll
+      ? allProjectsLabel
+      : selectedProject;
+  const displayTone =
+    isLockedSingle || !isAll ? getProjectToneIndex(displayName) : null;
+
+  if (!canSwitch) {
+    return (
+      <div
+        className="px-3 pt-3 pb-1 border-b"
+        style={{ borderColor: "var(--sidebar-border)" }}
+      >
+        <div
+          className="rounded-xl border px-3 py-2 flex items-center justify-between gap-2"
+          style={{
+            background: "var(--sidebar-user-bg)",
+            borderColor: "var(--sidebar-user-border)",
+          }}
+        >
+          <div className="min-w-0">
+            <div
+              className="text-[10px] font-semibold tracking-wide"
+              style={{ color: "var(--sidebar-sub)" }}
+            >
+              当前项目空间
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+              {displayTone !== null && (
+                <span
+                  aria-hidden="true"
+                  className={`size-2 shrink-0 rounded-full project-dot-${displayTone}`}
+                />
+              )}
+              <span
+                className="truncate text-xs font-bold"
+                style={{ color: "var(--sidebar-title)" }}
+              >
+                {displayName}
+              </span>
+            </div>
+          </div>
+          <span
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+            style={{
+              background: "var(--sidebar-icon-bg)",
+              color: "var(--sidebar-sub)",
+            }}
+          >
+            专属
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={boxRef}
+      className="relative px-3 pt-3 pb-2 border-b"
+      style={{ borderColor: "var(--sidebar-border)" }}
+    >
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="切换全局业务项目空间"
+        onClick={() => setOpen((prev) => !prev)}
+        className="w-full rounded-xl border px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer motion-safe:transition-colors hover:border-(--brand-color)"
+        style={{
+          background: "var(--sidebar-user-bg)",
+          borderColor: "var(--sidebar-user-border)",
+        }}
+      >
+        <div className="min-w-0 flex-1">
+          <div
+            className="text-[10px] font-semibold flex items-center gap-1"
+            style={{ color: "var(--sidebar-sub)" }}
+          >
+            <FolderKanban className="size-3 shrink-0 opacity-80" aria-hidden="true" />
+            <span>业务项目空间</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+            {displayTone !== null ? (
+              <span
+                aria-hidden="true"
+                className={`size-2 shrink-0 rounded-full project-dot-${displayTone}`}
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 rounded-full bg-(--brand-color)"
+              />
+            )}
+            <span
+              className="truncate text-xs font-bold"
+              style={{ color: "var(--sidebar-title)" }}
+            >
+              {displayName}
+            </span>
+          </div>
+        </div>
+        <ChevronDown
+          className={`size-4 shrink-0 opacity-75 motion-safe:transition-transform ${
+            open ? "rotate-180" : ""
+          }`}
+          style={{ color: "var(--sidebar-item-text)" }}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <div
+          role="listbox"
+          aria-label="选择业务项目空间"
+          className="absolute left-3 right-3 top-[calc(100%-2px)] z-50 rounded-xl border border-(--card-border) bg-(--surface-card) p-1.5 shadow-xl text-(--page-text)"
+        >
+          <button
+            type="button"
+            role="option"
+            aria-selected={isAll}
+            onClick={() => {
+              setSelectedProject("全部");
+              setOpen(false);
+              onSelected?.();
+            }}
+            className={`w-full rounded-lg px-2.5 py-2 text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              isAll
+                ? "surface-brand-soft font-bold"
+                : "text-(--page-text) hover:bg-(--surface-hover)"
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="truncate font-semibold">{allProjectsLabel}</div>
+              <div className="text-[10px] text-secondary truncate">
+                汇总全部可见项目新师与数据
+              </div>
+            </div>
+            {isAll && <Check className="size-3.5 shrink-0 text-brand" aria-hidden="true" />}
+          </button>
+
+          <div className="my-1 border-t border-(--border-subtle)" />
+          <div className="px-2 py-0.5 text-[10px] font-semibold text-muted">
+            进入单个项目空间
+          </div>
+
+          <div className="space-y-0.5 max-h-56 overflow-y-auto">
+            {availableProjects.map((proj) => {
+              const active = selectedProject === proj;
+              const tone = getProjectToneIndex(proj);
+              return (
+                <button
+                  key={proj}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  onClick={() => {
+                    setSelectedProject(proj);
+                    setOpen(false);
+                    onSelected?.();
+                  }}
+                  className={`w-full rounded-lg px-2.5 py-1.5 text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    active
+                      ? "surface-brand-soft font-bold"
+                      : "text-(--page-text) hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full project-dot-${tone}`}
+                    />
+                    <span className="truncate">{proj}</span>
+                  </span>
+                  {active && <Check className="size-3.5 shrink-0 text-brand" aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 顶栏当前项目微标（当全局已切入单项目或手机端收起侧栏时提示当前视野）。 */
+function HeaderProjectIndicator() {
+  const { selectedProject, effectiveProject, setSelectedProject, canSwitch, isLockedSingle } =
+    useProjectScope();
+
+  if (effectiveProject === "全部") return null;
+
+  // 锁定单项目的桌面端已在侧栏明确显示，仅移动端需要顶栏微标；
+  // 多项目切入单项目时，桌面与移动端均展示并支持一键切回全部。
+  const showOnDesktop = !isLockedSingle && selectedProject !== "全部";
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 ${showOnDesktop ? "" : "lg:hidden"}`}
+    >
+      <ProjectBadge project={effectiveProject} size="xs" />
+      {canSwitch && selectedProject !== "全部" && (
+        <button
+          type="button"
+          onClick={() => setSelectedProject("全部")}
+          title="返回全部项目"
+          aria-label="返回全部项目"
+          className="inline-flex size-5 items-center justify-center rounded-full border border-(--border-subtle) bg-(--surface-card) text-secondary hover:border-(--brand-color) hover:text-brand cursor-pointer"
+        >
+          <X className="size-3" aria-hidden="true" />
+        </button>
+      )}
+    </span>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const reduce = useReducedMotion();
   const pathname = usePathname();
@@ -223,6 +480,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isSettingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
   const [settingsOpen, setSettingsOpen] = useState(isSettingsActive);
   const [moduleFlags, setModuleFlags] = useState<ModuleFlags>({ ...DEFAULT_MODULE_FLAGS });
+  const [configProjects, setConfigProjects] = useState<string[]>([...PROJECTS]);
 
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
@@ -311,7 +569,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     fetch("/api/config", { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (!cancelled && data) setModuleFlags(normalizeModuleFlags(data.moduleFlags));
+        if (!cancelled && data) {
+          setModuleFlags(normalizeModuleFlags(data.moduleFlags));
+          if (Array.isArray(data.projects) && data.projects.length > 0) {
+            setConfigProjects(data.projects);
+          }
+        }
       })
       .catch(() => {
         // 保留默认完整模式，避免设置接口暂时不可用时影响导航。
@@ -357,12 +620,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ? user.roles
       : [user.role]
     : [];
-  const userProjects =
-    user && user.projects && user.projects.length > 0
-      ? user.projects
-      : user && user.project
-        ? [user.project]
-        : [];
   const visibleNav = user
     ? NAV_ITEMS.filter((item) => item.isVisible(user, can, hasRole, moduleFlags))
     : [];
@@ -370,7 +627,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ? SETTINGS_SUB_ITEMS.filter((item) => item.isVisible?.(can) ?? can(item.permission))
     : [];
   const activeHref = activeNavHref(pathname, visibleNav);
-  const activeSetting = activeNavHref(pathname, visibleSettingsItems);
+  const activeSetting =
+    pathname === "/settings/rbac" && visibleSettingsItems.some((item) => item.href === "/settings/users")
+      ? "/settings/users"
+      : activeNavHref(pathname, visibleSettingsItems);
 
   const primaryHrefs = new Set(userRoles.flatMap((r) => ROLE_PRIMARY_NAV[r] ?? []));
   const primaryNavMatched = visibleNav.filter((item) => primaryHrefs.has(item.href));
@@ -477,6 +737,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <X className="w-5 h-5" />
         </button>
       </div>
+
+      <SidebarProjectSwitcher onSelected={() => setMobileOpen(false)} />
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         {primaryNav.map((item) => {
@@ -668,33 +930,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className="ml-4 pl-3 mt-1 border-l space-y-1"
                     style={{ borderColor: "var(--sidebar-guide-border)" }}
                   >
-                    <Link
-                      href="/settings"
-                      aria-current={pathname === "/settings" ? "page" : undefined}
-                      onClick={() => setMobileOpen(false)}
-                      className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
-                        pathname === "/settings" ? "sidebar-nav-active" : "sidebar-nav-item"
-                      }`}
-                    >
-                      {pathname === "/settings" && (
-                        <motion.div
-                          layoutId={reduce ? undefined : "sidebar-active-pill"}
-                          transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                          className="absolute inset-0 rounded-xl sidebar-active-pill"
-                        />
-                      )}
-                      <div className="relative z-10 flex items-center gap-2.5 min-w-0">
-                        <Settings className="w-3.5 h-3.5 shrink-0 opacity-90" />
-                        <span className="truncate font-semibold text-[13px]">
-                          设置中心总览
-                        </span>
-                      </div>
-                      <ChevronRight
-                        className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
-                          pathname === "/settings" ? "opacity-80" : "opacity-0 group-hover:opacity-60"
+                    {visibleSettingsItems.length >= 2 && (
+                      <Link
+                        href="/settings"
+                        aria-current={pathname === "/settings" ? "page" : undefined}
+                        onClick={() => setMobileOpen(false)}
+                        className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
+                          pathname === "/settings" ? "sidebar-nav-active" : "sidebar-nav-item"
                         }`}
-                      />
-                    </Link>
+                      >
+                        {pathname === "/settings" && (
+                          <motion.div
+                            layoutId={reduce ? undefined : "sidebar-active-pill"}
+                            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                            className="absolute inset-0 rounded-xl sidebar-active-pill"
+                          />
+                        )}
+                        <div className="relative z-10 flex items-center gap-2.5 min-w-0">
+                          <Settings className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                          <span className="truncate font-semibold text-[13px]">
+                            设置中心总览
+                          </span>
+                        </div>
+                        <ChevronRight
+                          className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
+                            pathname === "/settings" ? "opacity-80" : "opacity-0 group-hover:opacity-60"
+                          }`}
+                        />
+                      </Link>
+                    )}
                     {visibleSettingsItems.map((sub) => {
                       const SubIcon = sub.icon;
                       const active = sub.href === activeSetting;
@@ -771,7 +1035,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex text-(--page-text)">
+    <ProjectScopeProvider allProjects={configProjects}>
+      <div className="min-h-screen flex text-(--page-text)">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex w-64 shrink-0 sidebar-obsidian flex-col border-r sticky top-0 h-screen motion-safe:transition-colors motion-safe:duration-200">
         {sidebarBody}
@@ -810,11 +1075,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <StatusBadge key={rk} label={ROLES[rk]?.label || rk} />
               ))}
             </div>
-            {userProjects.length > 0 && (
-              <span className="hidden md:inline wrap-anywhere text-xs text-secondary font-medium">
-                管辖项目：{userProjects.join("、")}
-              </span>
-            )}
+            <HeaderProjectIndicator />
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
@@ -1061,6 +1322,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </ModalPortal>
-    </div>
+      </div>
+    </ProjectScopeProvider>
   );
 }

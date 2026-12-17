@@ -7,9 +7,10 @@
   gap: 1rem;
   padding: 1.25rem 1.5rem;
   border-radius: var(--card-radius) var(--card-radius) 0 0;
+  border-top: 3px solid var(--brand-color);
   background: linear-gradient(112deg,
-    color-mix(in oklab, var(--brand-soft) 58%, var(--surface-subtle)),
-    color-mix(in oklab, var(--surface-card) 48%, var(--brand-soft)));
+    color-mix(in oklab, var(--brand-soft) 24%, var(--surface-card)),
+    var(--surface-card));
 }
 
 .orbits {

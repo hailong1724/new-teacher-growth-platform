@@ -36,6 +36,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import {
   LOSS_STAGES,
   PROJECT_LEAD_ROLES,
@@ -156,6 +157,7 @@ function TeacherScope({ teacher: t }: { teacher: { project: string; cohort?: Coh
 export default function DashboardPage() {
   const router = useRouter();
   const { user, roleInfo, can, hasRole } = useAuth();
+  const { selectedProject } = useProjectScope();
   const visit = useVisit();
   const [activeViewRole, setActiveViewRole] = useState<RoleKey | null>(null);
   const [hrTab, setHrTab] = useBoardFilter<"todo" | "funnel">("hrTab", ["todo", "funnel"], "todo");
@@ -351,16 +353,39 @@ export default function DashboardPage() {
 
   const desk = deskAccess(user, effectiveRole);
   const canAssist = effectiveRole !== "principal" && (desk.can("manage_mentors") || desk.can("approve_probation"));
+  const activeGlobalProject = selectedProject !== "全部" ? selectedProject : null;
+  const scopedByGlobal = <T extends { project?: string | null }>(list: T[]) =>
+    activeGlobalProject ? list.filter((item) => item.project === activeGlobalProject) : list;
+
+  const teachersInScope = scopedByGlobal(teachers);
+  const mentorsInScope = activeGlobalProject
+    ? mentorsList.filter((m) => m.project === activeGlobalProject || m.onlineProjects?.includes(activeGlobalProject))
+    : mentorsList;
+  const unassignedInScope = scopedByGlobal(unassignedTeachers);
+  const overdueMentorsInScope = activeGlobalProject
+    ? overdueMentors.filter((m) => m.project === activeGlobalProject || m.onlineProjects?.includes(activeGlobalProject))
+    : overdueMentors;
+  const incompleteInScope = scopedByGlobal(incompleteTeachers);
+  const pendingAlertsInScope = activeGlobalProject
+    ? pendingAlerts.filter((al) => al.teacher.project === activeGlobalProject)
+    : pendingAlerts;
+  const cohortsInScope = activeGlobalProject
+    ? cohorts.filter((c) => {
+        const list = parseStringListJson(c.projectsJson);
+        return list.includes(activeGlobalProject) || c.name.includes(activeGlobalProject) || list.length === 0;
+      })
+    : cohorts;
+
   const onDesk = (t: {project:string}) => effectiveRole !== "trainer" || !user.roleProjects ||
     user.roleProjects.trainer.includes(t.project);
-  const inPreService = teachers.filter((t) => onDesk(t) && t.stage === "职前培训中");
-  const pendingOnboard = teachers.filter((t) => t.stage === "待入职" || (t.stage === "岗前培训中" && !t.onboardDate));
-  const inProbation = teachers.filter((t) => t.stage === "项目试用期");
-  const pendingApproval = teachers.filter(
+  const inPreService = teachersInScope.filter((t) => onDesk(t) && t.stage === "职前培训中");
+  const pendingOnboard = teachersInScope.filter((t) => t.stage === "待入职" || (t.stage === "岗前培训中" && !t.onboardDate));
+  const inProbation = teachersInScope.filter((t) => t.stage === "项目试用期");
+  const pendingApproval = teachersInScope.filter(
     (t) => t.probationReview?.status === "待主管审批" || t.probationReview?.status === "待复核"
   );
   const showSensitive = desk.can("view_sensitive_gpi");
-  const riskTeachers = teachers.filter(onDesk).filter(
+  const riskTeachers = teachersInScope.filter(onDesk).filter(
     (t) =>
       !["独立阶段", OFFER_WITHDRAWN, ...LOSS_STAGES].includes(t.stage) &&
       getTeacherRiskBadges(t, [effectiveRole], showSensitive, pointsThreshold).some(
@@ -369,7 +394,7 @@ export default function DashboardPage() {
   );
 
   // Role-specific computed buckets
-  const activeCohorts = cohorts.filter((c) => c.status === "进行中");
+  const activeCohorts = cohortsInScope.filter((c) => c.status === "进行中");
   const lowPointsTrainees = inPreService.filter(
     (t) => t.cohort?.template?.passMode === "points" && t.training?.points!=null && t.training.points<t.cohort.pointsThreshold
   );
@@ -392,10 +417,10 @@ export default function DashboardPage() {
   );
 
 
-  const availableMentorSlots = mentorsList
+  const availableMentorSlots = mentorsInScope
     .filter((m) => m.onlineProjects?.length && !["暂停带教", "暂休", "停用"].includes(m.status ?? ""))
     .reduce((sum, m) => sum + Math.max(0, m.maxCapacity - m.activeCount), 0);
-  const mentorTotalReg = mentorsList.reduce((sum, m) => sum + m.regularizedCount, 0);
+  const mentorTotalReg = mentorsInScope.reduce((sum, m) => sum + m.regularizedCount, 0);
 
 
   const renderAdmissionBanner = () => {
@@ -446,29 +471,42 @@ export default function DashboardPage() {
     );
   };
 
-  const renderRoleViewSwitcher = () =>
-    dashboardRoles.length > 1 || mentorViewEntry ? (
-      <div className="flex flex-wrap items-center gap-2">
-        <SegmentedTabs<RoleKey>
-          size="sm"
-          ariaLabel="切换工作台视角"
-          value={effectiveRole}
-          options={dashboardRoles.map(value => ({ value, label: ROLES[value]?.label || value }))}
-          onChange={role => {
-            setActiveViewRole(role);
-            if (visit) visit.filters.role = role;
-          }}
-        />
-        {mentorViewEntry && (
-          <Link
-            href="/mentor"
-            className="btn-secondary text-xs font-semibold"
-          >
-            切换到导师带教台 →
-          </Link>
+  const renderRoleViewSwitcher = () => {
+    const hasRoleSwitch = dashboardRoles.length > 1 || mentorViewEntry;
+    if (!hasRoleSwitch && !activeGlobalProject) return null;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {hasRoleSwitch ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedTabs<RoleKey>
+              size="sm"
+              ariaLabel="切换工作台视角"
+              value={effectiveRole}
+              options={dashboardRoles.map(value => ({ value, label: ROLES[value]?.label || value }))}
+              onChange={role => {
+                setActiveViewRole(role);
+                if (visit) visit.filters.role = role;
+              }}
+            />
+            {mentorViewEntry && (
+              <Link
+                href="/mentor"
+                className="btn-secondary text-xs font-semibold"
+              >
+                切换到导师带教台 →
+              </Link>
+            )}
+          </div>
+        ) : <span />}
+        {activeGlobalProject && (
+          <div className="inline-flex items-center gap-1.5 text-xs text-secondary">
+            <span>当前项目空间：</span>
+            <ProjectBadge project={activeGlobalProject} size="xs" />
+          </div>
         )}
       </div>
-    ) : null;
+    );
+  };
 
   const renderRiskCard = (title = "重点关注新师", items = riskTeachers) => (
     <BentoCard className="min-w-0 space-y-3">
@@ -542,7 +580,7 @@ export default function DashboardPage() {
     );
 
   const renderDynamicAlertsCard = () =>
-    canAssist && pendingAlerts.length > 0 && (
+    canAssist && pendingAlertsInScope.length > 0 && (
       <BentoCard id="alert-queue" className="min-w-0 scroll-mt-24 space-y-3 border-(--warm-border)">
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
@@ -550,11 +588,11 @@ export default function DashboardPage() {
             带教协同与关注提醒
           </h2>
           <Link href="/mentors" className="text-xs text-(--warm-text) font-bold hover:underline">
-            {pendingAlerts.length} 条待协同 →
+            {pendingAlertsInScope.length} 条待协同 →
           </Link>
         </div>
         <div className="space-y-2 max-h-52 overflow-y-auto">
-          {pendingAlerts.map((al) => (
+          {pendingAlertsInScope.map((al) => (
             <Link
               key={al.id}
               href={`/teachers/${al.teacher.id}?tab=mentor`}
@@ -721,17 +759,17 @@ export default function DashboardPage() {
             )}
           </BentoCard>
         )}
-        {effectiveRole !== "principal" && renderIncompleteCard(incompleteTeachers, "profile")}
+        {effectiveRole !== "principal" && renderIncompleteCard(incompleteInScope, "profile")}
       </div>
     );
     const trackingBadge =
-      riskTeachers.length + (effectiveRole === "principal" ? 0 : incompleteTeachers.length);
+      riskTeachers.length + (effectiveRole === "principal" ? 0 : incompleteInScope.length);
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
         {desk.can("view_analytics") ? (
-          <ExecutiveBoard teachers={teachers} today={businessDate()} tasks={tasks}
-            projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))}
+          <ExecutiveBoard teachers={teachersInScope} today={businessDate()} tasks={tasks}
+            projects={activeGlobalProject ? [activeGlobalProject] : Array.from(new Set([...projects, ...teachersInScope.map(t => t.project)]))}
             compact={effectiveRole === "principal"}
             actionQueuesNode={actionQueuesNode}
             trackingNode={trackingNode}
@@ -746,7 +784,7 @@ export default function DashboardPage() {
   // ------------------------------------------------------------------
   if (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") {
     const scope = userProjects;
-    const scopedIncomplete = incompleteTeachers.filter(t => scope.includes(t.project));
+    const scopedIncomplete = incompleteInScope.filter(t => scope.includes(t.project));
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
@@ -785,11 +823,11 @@ export default function DashboardPage() {
   // 3. 导师主管（mentor_supervisor）：导师调度台
   // ------------------------------------------------------------------
   if (effectiveRole === "mentor_supervisor") {
-    const pendingHandoff = teachers.filter(
+    const pendingHandoff = teachersInScope.filter(
       (t) => t.mentorId && t.growthSummary && !t.growthSummary.received
     );
-    const pendingVerifyGoals = teachers.filter((t) => (t.growthSummary?.pending ?? 0) > 0);
-    const pendingRecheck = teachers.filter(
+    const pendingVerifyGoals = teachersInScope.filter((t) => (t.growthSummary?.pending ?? 0) > 0);
+    const pendingRecheck = teachersInScope.filter(
       (t) => (t.practiceQueue ?? []).some((p) => p.owner === "项目" || p.due)
     );
     return (
@@ -806,7 +844,7 @@ export default function DashboardPage() {
             href="/mentors"
             className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
-            <UserCog className="w-4 h-4" /> 进入导师配对台（{unassignedTeachers.length} 位待配对）
+            <UserCog className="w-4 h-4" /> 进入导师配对台（{unassignedInScope.length} 位待配对）
           </Link>
         </div>
 
@@ -827,7 +865,7 @@ export default function DashboardPage() {
             <BentoCard tone="brand" className="h-full tabular-nums">
               <div className="text-xs font-semibold text-muted">待配对导师的新师</div>
               <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={unassignedTeachers.length} suffix=" 人" />
+                <AnimatedNumber value={unassignedInScope.length} suffix=" 人" />
               </div>
             </BentoCard>
           </StaggerItem>
@@ -837,7 +875,7 @@ export default function DashboardPage() {
                 近 {mentorOverdueDays} 天待同步记录的导师
               </div>
               <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-                <AnimatedNumber value={overdueMentors.length} suffix=" 人" />
+                <AnimatedNumber value={overdueMentorsInScope.length} suffix=" 人" />
               </div>
             </BentoCard>
           </StaggerItem>
@@ -884,11 +922,11 @@ export default function DashboardPage() {
                   去一键分配 →
                 </Link>
               </div>
-              {unassignedTeachers.length === 0 ? (
+              {unassignedInScope.length === 0 ? (
                 <EmptyState compact illustration="caught-up" title="当前没有待配对的新师" />
               ) : (
                 <div className="space-y-2.5">
-                  {unassignedTeachers.map((t) => (
+                  {unassignedInScope.map((t) => (
                     <div
                       key={t.id}
                       className="p-3.5 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) flex items-center justify-between text-xs"
@@ -917,11 +955,11 @@ export default function DashboardPage() {
                 <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
                 近 {mentorOverdueDays} 天待同步带教记录的导师
               </h2>
-              {overdueMentors.length === 0 ? (
+              {overdueMentorsInScope.length === 0 ? (
                 <EmptyState compact illustration="caught-up" title={`所有带教导师近 ${mentorOverdueDays} 天均有磨课或督课记录`} />
               ) : (
                 <div className="space-y-2.5">
-                  {overdueMentors.map((m) => (
+                  {overdueMentorsInScope.map((m) => (
                     <div
                       key={m.id}
                       className="p-3.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) flex items-center justify-between gap-3 text-xs"
@@ -959,9 +997,9 @@ export default function DashboardPage() {
           <div className="lg:col-span-2 space-y-6">
             <BentoCard className="min-w-0 space-y-3">
               <h2 className="font-bold text-(--page-text) text-sm">导师当前带教人数</h2>
-              {!mentorsList.length && <EmptyState compact illustration="garden" title="暂无导师带教数据" />}
+              {!mentorsInScope.length && <EmptyState compact illustration="garden" title="暂无导师带教数据" />}
               <div className="space-y-3 text-xs">
-                {mentorsList.map((m) => (
+                {mentorsInScope.map((m) => (
                   <div key={m.id} className="space-y-1">
                     <div className="flex justify-between">
                       <span className="font-semibold text-(--page-text)">
@@ -988,7 +1026,7 @@ export default function DashboardPage() {
             {renderRiskCard()}
           </div>
           <div className="space-y-4">
-            {renderIncompleteCard(incompleteTeachers, "mentor")}
+            {renderIncompleteCard(incompleteInScope, "mentor")}
           </div>
         </div>
         )}
@@ -1002,8 +1040,8 @@ export default function DashboardPage() {
   if (effectiveRole === "training_lead" || effectiveRole === "training_specialist") {
     const admissionWaiting = ["待总监审批", "待人力核验", "待校长终审", "待入职"];
     const preserviceLoss = LOSS_STAGES.find((stage) => stage.startsWith("职前"));
-    const cohortRows = cohorts.map((c) => {
-      const members = teachers.filter((t) => (t.cohortId || t.cohort?.id) === c.id);
+    const cohortRows = cohortsInScope.map((c) => {
+      const members = teachersInScope.filter((t) => (t.cohortId || t.cohort?.id) === c.id);
       const inCamp = members.filter((t) => t.stage === "职前培训中");
       const reached = inCamp.filter(
         (t) => t.cohort?.template?.passMode === "points" && t.training?.points!=null && t.training.points>=c.pointsThreshold
@@ -1262,7 +1300,7 @@ export default function DashboardPage() {
 
           <div className="space-y-4">
             {renderRiskCard()}
-            {renderIncompleteCard(incompleteTeachers.filter(onDesk), "preservice")}
+            {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
           </div>
         </div>
         )}
@@ -1454,7 +1492,7 @@ export default function DashboardPage() {
         ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {renderRiskCard()}
-          {renderIncompleteCard(incompleteTeachers.filter(onDesk), "preservice")}
+          {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
         </div>
         )}
       </PageWrapper>
@@ -1474,7 +1512,7 @@ export default function DashboardPage() {
       currentActive: number;
     }>();
     const pipelineStages = ["职前培训中", "二培待分班", "待总监审批", "待人力核验", "待校长终审", "待入职", "岗前培训中"];
-    for (const t of teachers) {
+    for (const t of teachersInScope) {
       const key = t.channel?.trim() || "渠道待补";
       const row = map.get(key) ?? { channel: key, total: 0, advanced: 0, onboarded: 0, currentActive: 0 };
       const started = hasStarted(t, todayStr);
@@ -1553,7 +1591,7 @@ export default function DashboardPage() {
           <BentoCard className="h-full tabular-nums">
             <div className="text-xs font-semibold text-muted">档案待补全人数</div>
             <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
-              <AnimatedNumber value={incompleteTeachers.length} suffix=" 人" />
+              <AnimatedNumber value={incompleteInScope.length} suffix=" 人" />
             </div>
           </BentoCard>
         </StaggerItem>
@@ -1680,7 +1718,7 @@ export default function DashboardPage() {
 
         <div className="space-y-4">
           {renderRiskCard("重点关注新师（含追踪预警）")}
-          {renderIncompleteCard(incompleteTeachers, "profile")}
+          {renderIncompleteCard(incompleteInScope, "profile")}
           <BentoCard className="min-w-0 space-y-2.5">
             <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
               <CheckCircle2 className="w-4 h-4 text-(--growth-text)" /> 快捷入口

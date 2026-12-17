@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { AlertTriangle, Lightbulb, RefreshCw, TrendingUp, Users } from "lucide-react";
-import { BentoCard, EmptyState, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, SegmentedTabs } from "@/components/ui/Primitives";
 import type {
   ChurnBreakdownItem,
   HiringPortraitResult,
@@ -37,12 +37,6 @@ const FALLBACK_EXIT_SUMMARY: PreHireExitSummary = {
 
 const MIN_GROUP_SIZE = 5;
 
-const takeawayToneClass: Record<"warm" | "growth" | "brand", string> = {
-  warm: "surface-warm-soft",
-  growth: "surface-growth-soft",
-  brand: "surface-brand-soft",
-};
-
 function PatternList({
   rows,
   kind,
@@ -64,67 +58,69 @@ function PatternList({
   }
 
   return (
-    <div className="space-y-2.5">
-      {rows.map((row) => (
-        <div
-          key={row.key}
-          className={`rounded-xl border p-3 space-y-1.5 ${
-            kind === "risk" ? "surface-danger-soft" : "surface-growth-soft"
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold bg-(--surface-card) border ${
-                kind === "risk"
-                  ? "border-(--danger-border) text-(--danger-text)"
-                  : "border-(--growth-border) text-(--growth-text)"
-              }`}
-            >
-              {row.categoryLabel}
-            </span>
-            <span className="font-bold text-sm text-(--page-text) break-words">
-              {row.label}
-            </span>
-            {row.total < MIN_GROUP_SIZE && (
-              <span className="surface-warm-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold">
-                人数不足 5 人 · 当前 {row.total} 人
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary tabular-nums">
-            <span>符合条件 {row.total} 人</span>
-            {kind === "risk" ? (
-              <>
-                <span>
-                  {days} 天内离职{" "}
-                  <strong className="text-(--danger-text)">
-                    {row.shortChurnCount} 人 · {row.shortChurnRate}%
-                  </strong>
-                </span>
-                <span>
-                  转正率 <strong className="text-(--page-text)">{row.regularizedRate}%</strong>
-                </span>
-              </>
-            ) : (
-              <>
-                <span>
-                  顺利转正{" "}
-                  <strong className="text-(--growth-text)">
-                    {row.regularizedCount} 人 · {row.regularizedRate}%
-                  </strong>
-                </span>
-                <span>
-                  {days} 天内离职率{" "}
-                  <strong className="text-(--page-text)">{row.shortChurnRate}%</strong>
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-      ))}
+    <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+      <table className="report-table">
+        <thead>
+          <tr>
+            <th>特征组合</th>
+            <th className="w-16 text-right">人数</th>
+            <th className="w-36">{kind === "risk" ? `${days} 天内离职` : "顺利转正"}</th>
+            <th className="w-20 text-right">{kind === "risk" ? "转正率" : `${days} 天内`}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const primaryRate = kind === "risk" ? row.shortChurnRate : row.regularizedRate;
+            const primaryCount = kind === "risk" ? row.shortChurnCount : row.regularizedCount;
+            return (
+              <tr key={row.key}>
+                <td>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded border border-(--border-subtle) px-1.5 py-0.5 text-[10px] font-semibold text-secondary">
+                      {row.categoryLabel}
+                    </span>
+                    <span className="font-bold text-(--page-text)">{row.label}</span>
+                  </div>
+                  {row.total < MIN_GROUP_SIZE && (
+                    <span className="mt-1 inline-block text-[10px] font-semibold text-(--warm-text)">
+                      人数少于 5 人（当前 {row.total} 人），仅供参考
+                    </span>
+                  )}
+                </td>
+                <td className="text-right font-semibold tabular-nums text-secondary">
+                  {row.total} 人
+                </td>
+                <td>
+                  <div className="flex items-center justify-between text-xs tabular-nums">
+                    <span className={kind === "risk" ? "font-bold text-(--danger-text)" : "font-bold text-(--growth-text)"}>
+                      {primaryRate}%
+                    </span>
+                    <span className="text-[11px] text-secondary">{primaryCount} 人</span>
+                  </div>
+                  <div className="report-bar-track mt-1">
+                    <div
+                      className={`h-full rounded-full ${kind === "risk" ? "report-bar-danger" : "report-bar-growth"}`}
+                      style={{ width: `${Math.max(4, Math.min(100, primaryRate))}%` }}
+                    />
+                  </div>
+                </td>
+                <td className="text-right text-xs font-semibold tabular-nums text-secondary">
+                  {kind === "risk" ? `${row.regularizedRate}%` : `${row.shortChurnRate}%`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
+
+const takeawayCalloutClass: Record<"warm" | "growth" | "brand", string> = {
+  warm: "report-callout-warm",
+  growth: "report-callout-growth",
+  brand: "report-callout-brand",
+};
 
 function TakeawayBlock({
   title,
@@ -136,11 +132,11 @@ function TakeawayBlock({
   items: string[];
 }) {
   return (
-    <div className={`rounded-2xl border p-3.5 space-y-2 ${takeawayToneClass[tone]}`}>
-      <h4 className="text-xs font-bold">{title}</h4>
-      <ul className="space-y-1.5 pl-4 list-disc text-xs leading-relaxed text-(--page-text)">
+    <div className={`report-callout space-y-2 ${takeawayCalloutClass[tone]}`}>
+      <h4 className="text-xs font-extrabold text-(--page-text)">{title}</h4>
+      <ul className="space-y-1.5 pl-4 list-disc text-xs leading-relaxed text-secondary">
         {items.map((item, index) => (
-          <li key={`${title}-${index}`} className="break-words">
+          <li key={`${title}-${index}`} className="break-words text-(--page-text)">
             {item}
           </li>
         ))}
@@ -259,12 +255,6 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
           {(() => {
             const summary = data.sampleSummary;
             const days = data.shortChurnDays;
-            const maturityTone =
-              summary.maturityLevel === "ready"
-                ? "success"
-                : summary.maturityLevel === "developing"
-                  ? "brand"
-                  : "warm";
             const suppressedCount = data.suppressedPatternCount ?? 0;
             const unlinked = data.unlinkedChurnBreakdown;
             const unlinkedHasVisibleItems =
@@ -274,95 +264,80 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
 
             return (
               <>
-                <BentoCard tone="brand" className="min-w-0 space-y-3">
+                <section className="hero-aurora min-w-0 space-y-3 p-4 text-white sm:p-5" aria-label="招人画像参考范围">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-bold text-(--page-text)">
-                        <Users className="w-4 h-4 text-brand" />
+                      <span className="flex items-center gap-1.5 text-sm font-bold">
+                        <Users className="w-4 h-4" />
                         当前参考人数与数据积累
                       </span>
-                      <StatusBadge tone={maturityTone} label={summary.maturityLabel} />
+                      <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold">
+                        {summary.maturityLabel}
+                      </span>
                     </div>
-                    {data.showSensitiveGpi ? (
-                      <StatusBadge
-                        tone="neutral"
-                        label="含测评维度 · 仅内部可见，新师不可见"
-                      />
-                    ) : (
-                      <StatusBadge tone="neutral" label="当前仅展示背景与经历特征" />
-                    )}
+                    <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/90">
+                      {data.showSensitiveGpi
+                        ? "含测评维度 · 内部视角（新师不可见）"
+                        : "当前仅展示背景与经历特征"}
+                    </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums sm:grid-cols-3 lg:grid-cols-5">
-                    <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5">
-                      <div className="text-secondary">已建档人数</div>
-                      <div className="mt-1 text-lg font-extrabold text-(--page-text)">
-                        {summary.totalTeachers} 人
-                      </div>
+                  <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums sm:grid-cols-3 lg:grid-cols-5">
+                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2.5">
+                      <div className="text-white/80">已建档人数</div>
+                      <div className="mt-1 text-lg font-extrabold">{summary.totalTeachers} 人</div>
                     </div>
-                    <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5">
-                      <div className="text-secondary">已入职人数</div>
-                      <div className="mt-1 text-lg font-extrabold text-(--page-text)">
-                        {summary.onboardedCount} 人
-                      </div>
+                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2.5">
+                      <div className="text-white/80">已入职人数</div>
+                      <div className="mt-1 text-lg font-extrabold">{summary.onboardedCount} 人</div>
                     </div>
-                    <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5">
-                      <div className="text-secondary">已有转正或离职结果</div>
-                      <div className="mt-1 text-lg font-extrabold text-brand">
-                        {summary.closedLoopCount} 人
-                      </div>
+                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2.5">
+                      <div className="text-white/80">已有转正或离职结果</div>
+                      <div className="mt-1 text-lg font-extrabold">{summary.closedLoopCount} 人</div>
                     </div>
-                    <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5">
-                      <div className="text-secondary">{days} 天内离职</div>
-                      <div className="mt-1 text-lg font-extrabold text-(--danger-text)">
-                        {summary.shortChurnCount} 人
-                      </div>
+                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2.5">
+                      <div className="text-white/80">{days} 天内离职</div>
+                      <div className="mt-1 text-lg font-extrabold">{summary.shortChurnCount} 人</div>
                     </div>
-                    <div className="col-span-2 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5 sm:col-span-1">
-                      <div className="text-secondary">已顺利转正</div>
-                      <div className="mt-1 text-lg font-extrabold text-(--growth-text)">
-                        {summary.regularizedCount} 人
-                      </div>
+                    <div className="col-span-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2.5 sm:col-span-1">
+                      <div className="text-white/80">已顺利转正</div>
+                      <div className="mt-1 text-lg font-extrabold">{summary.regularizedCount} 人</div>
                     </div>
                   </div>
 
                   {data.showSensitiveGpi ? (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-white/85">
                       <span className="font-semibold">
                         测评分数覆盖：{summary.gpiScoredCount} / {summary.totalTeachers} 人（
                         {summary.gpiCoveragePct}%）
                       </span>
                       {summary.gpiScoredCount === 0 && (
-                        <StatusBadge
-                          tone="warm"
-                          label="测评分数尚未识别或录入，可重新导入报告或手动补录关键分值"
-                        />
+                        <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px]">
+                          测评分数尚未识别或录入，可重新导入报告或补录关键分值
+                        </span>
                       )}
                       {summary.gpiScoredCount > 0 &&
                         summary.gpiAssessedCount > summary.gpiScoredCount && (
-                          <StatusBadge
-                            tone="warm"
-                            label={`另有 ${
-                              summary.gpiAssessedCount - summary.gpiScoredCount
-                            } 人缺少关键分值，建议补录`}
-                          />
+                          <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px]">
+                            另有 {summary.gpiAssessedCount - summary.gpiScoredCount} 人缺少关键分值，可按需补录
+                          </span>
                         )}
                     </div>
                   ) : (
-                    <p className="text-xs text-secondary">
+                    <p className="text-xs text-white/85">
                       当前账号未展示测评维度；以下仅按专业、学历、教资和招聘渠道等背景特征汇总。
                     </p>
                   )}
 
                   {suppressedCount > 0 && (
-                    <div className="flex items-start gap-1.5 text-xs text-secondary">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-(--warm-text)" />
+                    <div className="flex items-start gap-1.5 text-xs text-white/80">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>
-                        为避免少数个案被单独贴标签，{suppressedCount} 组人数少于 {MIN_GROUP_SIZE} 人的特征已自动隐去，等人多一点后再展示。
+                        为避免少数个案被单独贴标签，{suppressedCount} 组人数少于 {MIN_GROUP_SIZE} 人的特征已自动隐去。
                       </span>
                     </div>
                   )}
-                </BentoCard>
+                </section>
 
                 <SegmentedTabs
                   ariaLabel="招人参考画像子页签"
@@ -435,8 +410,8 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                   </div>
 
                   {unlinked.total > 0 && (
-                    <div className="min-w-0 space-y-2.5 rounded-2xl border border-(--border-subtle) bg-(--surface-subtle) p-3.5 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 space-y-2.5 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-2">
                         <h4 className="font-bold text-(--page-text)">
                           历史离职记录（尚未关联到具体档案）
                         </h4>

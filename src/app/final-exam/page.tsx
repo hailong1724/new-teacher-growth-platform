@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { groupByProject } from "@/lib/project-cohort";
+import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { examExportMatches, examExportSnapshot } from "@/lib/exam-export";
 import * as XLSX from "xlsx";
 import {
@@ -19,7 +20,10 @@ import {
   RotateCcw,
   Trash2,
   XCircle,
+  Upload,
 } from "lucide-react";
+import { ContextualImportModal } from "@/components/ContextualImportModal";
+import { allowedImportKinds } from "@/lib/rbac";
 import { DRAW_GROUPS, PROJECTS, RubricLevel, evaluateFinalExamRule, hasCompleteRubric, isRubricLevel } from "@/lib/domain";
 import { DecisionGroup, useDecisionGroups } from "@/components/FinalDecisionOwner";
 import { canAssignTrainer } from "@/lib/preservice-trainer";
@@ -33,6 +37,10 @@ interface CohortItem {
   name: string;
   mode: string;
   status: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  businessLine?: string | null;
+  projects?: string[] | null;
   drawLocked: boolean;
   drawLockedAt: string | null;
   pointsThreshold?: number;
@@ -153,6 +161,10 @@ export default function FinalExamPage() {
 
   const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
   const canDraw = can("draw_final_exam");
+  const examImportKinds = allowedImportKinds(can).filter(
+    (k) => k === "draw" || k === "judge"
+  );
+  const [showImportModal, setShowImportModal] = useState(false);
   const canManageDecision = !!user && canAssignTrainer(user);
   const gateState = useDecisionGroups(
     advancedGovernance && (canManageDecision || can("decide_final_exam")) ? user?.id : undefined,
@@ -197,11 +209,31 @@ export default function FinalExamPage() {
     return () => { cancelled = true; };
   }, [revision, user?.id]);
 
+  const scopedCohorts = React.useMemo(
+    () => filterCohortsByProject(cohorts, projectFilter),
+    [cohorts, projectFilter]
+  );
   const currentCohort = cohorts.find((c) => c.id === cohortId);
-  const defaultId = cohorts.find((c) => c.status === "进行中")?.id || cohorts[0]?.id || "";
+  const defaultId =
+    scopedCohorts.find((c) => c.status === "进行中")?.id ||
+    scopedCohorts[0]?.id ||
+    cohorts.find((c) => c.status === "进行中")?.id ||
+    cohorts[0]?.id ||
+    "";
   useEffect(() => {
-    if (user?.id && !currentCohort && defaultId) setCohortId(defaultId);
-  }, [user?.id, currentCohort, defaultId, setCohortId]);
+    if (!user?.id || !defaultId) return;
+    if (!currentCohort) {
+      setCohortId(defaultId);
+      return;
+    }
+    if (
+      projectFilter !== "全部" &&
+      scopedCohorts.length > 0 &&
+      !scopedCohorts.some((c) => c.id === currentCohort.id)
+    ) {
+      setCohortId(defaultId);
+    }
+  }, [user?.id, currentCohort, defaultId, setCohortId, projectFilter, scopedCohorts]);
 
   useEffect(() => {
     if (!currentCohort) return;
@@ -593,6 +625,15 @@ export default function FinalExamPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {examImportKinds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" /> 导入抽签 / 评委表
+            </button>
+          )}
           {canExport && (
             <button
               type="button"
@@ -1342,6 +1383,14 @@ export default function FinalExamPage() {
           </div>
         </form>
       </ModalPortal>
+      <ContextualImportModal
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        title="导入终试抽签与评委打分"
+        subtitle="支持抽签助手原表、评委竖版/平铺打分表；导入后自动刷新当前考核列表。"
+        allowedKinds={examImportKinds}
+        onImported={refresh}
+      />
     </PageWrapper>
   );
 }

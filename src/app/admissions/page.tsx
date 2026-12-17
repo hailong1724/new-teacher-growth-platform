@@ -33,6 +33,7 @@ import {
   CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters, type ScopeCohortOption,
 } from "@/components/ui/ScopeBadges";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
+import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { displayStageLabel } from "@/lib/ui-copy";
 import { LOSS_STAGES, PROJECTS } from "@/lib/domain";
 import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
@@ -314,6 +315,15 @@ export default function AdmissionsPage() {
     allProjectValue: "全部",
     allCohortValue: "全部",
   });
+
+  // 切顶层项目空间后，若当前批次属于其他项目专班则切回全部批次
+  useEffect(() => {
+    if (cohortId === "全部" || cohortId === "未分批次" || cohortOptions.length === 0) return;
+    const hit = cohortOptions.find((c) => c.id === cohortId);
+    if (hit && filterCohortsByProject([hit], project).length === 0) {
+      setCohortId("全部");
+    }
+  }, [project, cohortId, cohortOptions, setCohortId]);
 
   // 切换范围或刷新后，不能沿用上一次的批量勾选。
   useEffect(() => {

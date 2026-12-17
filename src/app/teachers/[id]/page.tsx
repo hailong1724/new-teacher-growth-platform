@@ -11,7 +11,8 @@ import {graduateStatuses, majorTypes, schoolTypes, knownCategory} from "@/lib/hi
 
 import { GrowthPlan } from "@/components/GrowthPlan";
 import { TeacherGrowthBoard } from "@/components/TeacherGrowthBoard";
-import { CandidateEvalBriefCard, CandidateEvalBriefModal } from "@/components/CandidateEvalBriefModal";
+import { CandidateEvalBriefModal } from "@/components/CandidateEvalBriefModal";
+import { TeacherDossierReport } from "@/components/TeacherDossierReport";
 import { TeacherEvalExtrasDrawer } from "@/components/TeacherEvalExtrasDrawer";
 import { buildCandidateEvalBrief } from "@/lib/candidate-eval-brief";
 import { EMPTY_TEACHER_EVAL_EXTRAS, type TeacherEvalExtras } from "@/lib/teacher-eval-extras";
@@ -45,11 +46,6 @@ import {
   UserPlus,
 } from "lucide-react";
 import {
-  Radar,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
   ResponsiveContainer,
   Tooltip,
   LineChart,
@@ -834,17 +830,6 @@ export default function TeacherDossierPage() {
   const canManagerReview = can("approve_probation") && isManagerActor && probStatus === "待复核";
   const canApproveOrReview = canSupervisorApprove || canManagerReview;
 
-  const radarData =
-    showSensitive && teacher.assessment
-      ? [
-          { subject: "基础分", score: teacher.assessment.gpiBaseScore, fullMark: 10 },
-          { subject: "抗压性", score: teacher.assessment.gpiStressScore, fullMark: 10 },
-          { subject: "意志力", score: teacher.assessment.gpiWillpowerScore, fullMark: 10 },
-          { subject: "同理心", score: teacher.assessment.gpiEmpathyScore, fullMark: 10 },
-          { subject: "敏锐学习", score: teacher.assessment.gpiLearningScore, fullMark: 10 },
-        ]
-      : [];
-
   const handleMentorSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canMentorSubmit || mentorSubmitting) return;
@@ -1612,9 +1597,6 @@ export default function TeacherDossierPage() {
           <section id="dossier-brief" aria-labelledby="dossier-progress" className="px-3 pt-3 sm:px-6 sm:pt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
               <h2 id="dossier-progress" className="text-sm font-bold sm:text-base">阶段进度</h2>
-              <span className="inline-flex items-center gap-1 text-xs text-secondary">
-                <Lock aria-hidden="true" className="size-3" />仅内部可见，新师不可见
-              </span>
             </div>
             <dl className="grid overflow-hidden rounded-xl border border-(--border-subtle) sm:grid-cols-2">
               <div className="min-w-0 bg-(--brand-soft) px-3 py-2.5 sm:px-4 sm:py-3">
@@ -1665,7 +1647,7 @@ export default function TeacherDossierPage() {
         </div>
       </header>
 
-      {(risks.length > 0 || teacher.preService?.first4WeeksFocus) && (
+      {tab !== "profile" && (risks.length > 0 || teacher.preService?.first4WeeksFocus) && (
         <SmoothDisclosure className="border-b border-(--border-subtle) px-1" summaryClassName="min-h-11"
           summary={<>成长关注与带教重点{risks.length ? " · " + risks.length + " 条提示" : ""}</>}>
           <div className="space-y-3 pb-3">
@@ -1704,206 +1686,93 @@ export default function TeacherDossierPage() {
         >
           {tab === "profile" && (
             <div className="space-y-6">
-              <TeacherGrowthBoard teacher={teacher} audience={ownProfile ? "teacher" : "staff"} />
-              {!ownProfile && (
-                <CandidateEvalBriefCard
+              {!ownProfile ? (
+                <TeacherDossierReport
                   teacher={teacher}
                   extras={evalExtras}
-                  showSensitiveGpi={showSensitive}
-                  onOpenModal={() => setShowEvalBriefModal(true)}
-                  onOpenDrawer={evalExtrasCanEdit ? () => setShowEvalExtrasDrawer(true) : undefined}
-                />
-              )}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="card-surface p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-bold text-(--page-text)">基本背景与原件附件</h2>
-                  {can("manage_teachers") && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAssessModal(true)}
-                      className="text-xs px-2.5 py-1 rounded-lg border border-(--border-subtle) hover:border-(--brand-color) text-secondary font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Edit3 className="w-3 h-3" /> 补录/更新 GPI 与原件
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-2 rounded-xl border border-(--border-subtle) p-3 text-sm text-secondary">
-                  <p className="break-words"><span className="font-semibold text-(--page-text)">档案编号：</span>{teacher.candidateCode}</p>
-                  <p className="break-words"><span className="font-semibold text-(--page-text)">学历与专业：</span>
-                    {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major} · {teacher.graduationYear ? teacher.graduationYear + "届" : "毕业年待补录"}
-                  </p>
-                  <p id="dossier-trainer" tabIndex={-1} className="scroll-mt-24 break-words"><span className="font-semibold text-(--page-text)">合同与师训：</span>
-                    {teacher.contractType}
-                    {currentTrainer.data && (
-                      <span className="block wrap-anywhere">本期培训师：{!primary ? "待安排"
-                        : primary.round === (teacher.trainingRound || 1) && primary.cohortId === teacher.cohort?.id
-                          ? primaryLabel(primary) : "培训期次有变化，请刷新核对"}</span>
-                    )}
-                    {currentTrainer.failed && <span role="alert" className="surface-danger-soft block rounded-lg p-2">
-                      本期培训师暂未查到。<button type="button" className="btn-secondary" onClick={currentTrainer.reload}>重试</button>
-                    </span>}
-                    {!ownProfile && teacher.trainerName && (
-                      <span className="block text-xs wrap-anywhere">培训师原记录：{teacher.trainerName}（历史资料，不代表本期安排）</span>
-                    )}
-                  </p>
-                  {(teacher.cohort?.name || teacher.onboardDate || teacher.isExcellent) && (
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      {teacher.cohort?.name && (
-                        <CohortBadge kind="preservice" name={teacher.cohort.name} mode={teacher.cohort.mode}
-                          status={teacher.cohort.status} showPrefix size="md" className="max-w-full !whitespace-normal break-all" />
-                      )}
-                      {teacher.onboardDate && <CohortBadge kind="month" name={teacher.onboardDate.slice(0, 7)} size="md" />}
-                      {teacher.isExcellent && <StatusBadge tone="neutral" label="优秀新师" />}
-                    </div>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-3 text-sm">
-                  {[
-                    { k: "户籍 / 现居住区域", v: `${teacher.hometown} / ${teacher.residenceArea || "待补"}` },
-                    { k: "意向校区 / 分组", v: `${teacher.targetCampus || "不限"} · ${teacher.drawGroup || "默认组"}` },
-                    { k: "手机号 / 邮箱", v: `${teacher.phone || "-"} / ${teacher.email || "-"}` },
-                    { k: "教师资格证", v: teacher.certStatus },
-                    { k: "招聘渠道 / 期望薪资", v: `${teacher.channel} · ${teacher.expectedSalary}` },
-                    { k: "进修意向", v: teacher.hasCivilServicePlan == null ? "待补录" : teacher.hasCivilServicePlan ? "有考公/考研计划" : "无" },
-                  ].map((item) => (
-                    <div key={item.k} className="p-3 rounded-xl surface-subtle border border-(--border-subtle)">
-                      <div className="text-xs text-muted">{item.k}</div>
-                      <div className="font-semibold text-(--page-text) mt-0.5 truncate" title={item.v}>{item.v}</div>
-                    </div>
-                  ))}
-                </div>
-                {(teacher.priorBackground || teacher.commStyleSummary) && (
-                  <div className="p-3.5 rounded-xl border surface-warm-soft space-y-1.5 text-xs">
-                    <div className="font-bold text-(--warm-text)">跨阶段带教交接摘要（供导师/主管参考）</div>
-                    <StatusBadge tone="neutral" label="仅内部可见 · 新师不可见" />
-                    {teacher.priorBackground && (
-                      <div className="text-secondary">
-                        <span className="text-secondary font-semibold">过往经历与专业特长：</span>
-                        {teacher.priorBackground}
-                      </div>
-                    )}
-                    {teacher.commStyleSummary && (
-                      <div className="text-(--brand-text)">
-                        <span className="text-brand font-semibold">带教沟通参考：</span>
-                        {teacher.commStyleSummary}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {showSensitive && teacher.assessment && (
-                  <div className="surface-brand-soft p-4 rounded-xl border space-y-2 text-xs">
-                    <StatusBadge tone="neutral" label="仅招聘与管理可见 · 新师不可见" />
-                    <div className="font-bold text-(--page-text)">
-                      初试（{teacher.assessment.firstInterviewer || "待补录"}）· 复试（{teacher.assessment.secondInterviewer || "待补录"}）
-                    </div>
-                    <div className="text-secondary">{teacher.assessment.firstInterviewNotes}</div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {teacher.assessment.gpiPdfName && (
-                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) text-secondary font-medium">
-                          <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
-                          <span>{teacher.assessment.gpiPdfName}</span>
-                          {teacher.assessment.gpiPdfKey ? (
-                            <span className="inline-flex items-center gap-1.5 border-l border-(--border-subtle) pl-2">
-                              <a
-                                href={`/api/files?teacherId=${teacher.id}&kind=gpi`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-brand hover:underline font-semibold"
-                              >
-                                预览
-                              </a>
-                              <a
-                                href={`/api/files?teacherId=${teacher.id}&kind=gpi&download=1`}
-                                className="text-secondary hover:text-(--page-text) font-semibold"
-                              >
-                                下载
-                              </a>
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-muted">(仅文件名)</span>
-                          )}
-                        </div>
-                      )}
-                      {teacher.assessment.interviewPdfName && (
-                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-(--surface-card) border border-(--border-subtle) text-secondary font-medium">
-                          <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
-                          <span>{teacher.assessment.interviewPdfName}</span>
-                          {teacher.assessment.interviewPdfKey ? (
-                            <span className="inline-flex items-center gap-1.5 border-l border-(--border-subtle) pl-2">
-                              <a
-                                href={`/api/files?teacherId=${teacher.id}&kind=interview`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-(--growth-text) hover:underline font-semibold"
-                              >
-                                预览
-                              </a>
-                              <a
-                                href={`/api/files?teacherId=${teacher.id}&kind=interview&download=1`}
-                                className="text-secondary hover:text-(--page-text) font-semibold"
-                              >
-                                下载
-                              </a>
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-muted">(仅文件名)</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {showSensitive && (
-                <div className="card-surface p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <h2 className="font-bold text-(--page-text)">北森 GPI 关键维度</h2>
-                    <StatusBadge tone="neutral" label="仅招聘与管理可见 · 新师不可见" />
-                    {teacher.assessment && (
-                      <span className="text-xs px-2.5 py-0.5 rounded-full surface-growth-soft border font-bold">
-                        推荐等级：{teacher.assessment.gpiRecommendation || "待补录"} · 适应节奏与承压参考：{teacher.assessment.gpiRiskLevel || "待补录"}
+                  showSensitive={showSensitive}
+                  canManageTeachers={can("manage_teachers")}
+                  canEditExtras={evalExtrasCanEdit}
+                  primaryTrainerLine={
+                    currentTrainer.data ? (
+                      <span className="mt-0.5 block wrap-anywhere text-xs text-secondary">
+                        本期培训师：{!primary ? "待安排"
+                          : primary.round === (teacher.trainingRound || 1) && primary.cohortId === teacher.cohort?.id
+                            ? primaryLabel(primary) : "培训期次有变化，请刷新核对"}
                       </span>
-                    )}
-                  </div>
-                  {radarData.length > 0 && radarData.every(axis => axis.score != null) ? (
-                    <div className="h-64">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <RadarChart data={radarData} outerRadius="68%">
-                          <PolarGrid stroke="var(--border-subtle)" />
-                          <PolarAngleAxis dataKey="subject" tick={{ fontSize: 12, fill: "var(--text-secondary)", fontWeight: 600 }} />
-                          <PolarRadiusAxis angle={30} domain={[0, 10]} tick={{ fontSize: 10 }} />
-                          <Radar
-                            name="GPI 得分"
-                            dataKey="score"
-                            stroke="var(--chart-primary)"
-                            strokeWidth={2}
-                            fill="var(--chart-primary)"
-                            fillOpacity={0.3}
-                          />
-                          <Tooltip />
-                        </RadarChart>
-                      </ResponsiveContainer>
+                    ) : undefined
+                  }
+                  trainerErrorNode={
+                    currentTrainer.failed ? (
+                      <span role="alert" className="surface-danger-soft mt-1 block rounded-lg p-2 text-xs">
+                        本期培训师暂未查到。<button type="button" className="btn-secondary ml-2" onClick={currentTrainer.reload}>重试</button>
+                      </span>
+                    ) : undefined
+                  }
+                  onOpenAssessModal={() => setShowAssessModal(true)}
+                  onOpenExtrasDrawer={() => setShowEvalExtrasDrawer(true)}
+                  onTogglePreOfferCheck={evalExtrasCanEdit ? handleTogglePreOfferCheck : undefined}
+                />
+              ) : (
+                <>
+                  <TeacherGrowthBoard teacher={teacher} audience="teacher" />
+                  <section className="report-sheet" aria-label="个人基础信息">
+                    <div className="report-section">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-base font-extrabold tracking-tight text-(--page-text)">个人基础档案</h2>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {teacher.cohort?.name && (
+                            <CohortBadge kind="preservice" name={teacher.cohort.name} mode={teacher.cohort.mode}
+                              status={teacher.cohort.status} showPrefix size="sm" />
+                          )}
+                          {teacher.onboardDate && <CohortBadge kind="month" name={teacher.onboardDate.slice(0, 7)} size="sm" />}
+                          {teacher.isExcellent && <StatusBadge tone="success" label="优秀新师" />}
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+                        <table className="report-kv">
+                          <tbody>
+                            <tr className="grid grid-cols-1 sm:table-row">
+                              <td className="report-k">档案编号</td>
+                              <td>{teacher.candidateCode}</td>
+                              <td className="report-k">教师资格证</td>
+                              <td>{teacher.certStatus}</td>
+                            </tr>
+                            <tr className="grid grid-cols-1 sm:table-row">
+                              <td className="report-k">学历与专业</td>
+                              <td colSpan={3}>
+                                {teacher.university}（{teacher.schoolTag}）· {teacher.education} · {teacher.major}
+                                {teacher.graduationYear && teacher.graduationYear > 1900 ? ` · ${teacher.graduationYear}届` : ""}
+                              </td>
+                            </tr>
+                            <tr className="grid grid-cols-1 sm:table-row">
+                              <td className="report-k">合同与培训师</td>
+                              <td id="dossier-trainer" tabIndex={-1}>
+                                {teacher.contractType}
+                                {currentTrainer.data && (
+                                  <span className="mt-0.5 block wrap-anywhere text-xs text-secondary">
+                                    本期培训师：{!primary ? "待安排"
+                                      : primary.round === (teacher.trainingRound || 1) && primary.cohortId === teacher.cohort?.id
+                                        ? primaryLabel(primary) : "培训期次有变化，请刷新核对"}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="report-k">意向校区 / 分组</td>
+                              <td>{teacher.targetCampus || "不限"} · {teacher.drawGroup || "默认组"}</td>
+                            </tr>
+                            <tr className="grid grid-cols-1 sm:table-row">
+                              <td className="report-k">户籍 / 现居住</td>
+                              <td>{teacher.hometown} / {teacher.residenceArea || "-"}</td>
+                              <td className="report-k">手机 / 邮箱</td>
+                              <td className="tabular-nums">{teacher.phone || "-"} / {teacher.email || "-"}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
-                  ) : radarData.some(axis => axis.score != null) ? (
-                    <div className="space-y-2">
-                      <p className="text-xs text-secondary">部分分数待补录，暂不绘制雷达图。</p>
-                      <dl className="grid grid-cols-2 gap-2">
-                        {radarData.map(axis => (
-                          <div key={axis.subject} className="surface-subtle rounded-xl p-3">
-                            <dt className="text-xs text-secondary">{axis.subject}</dt>
-                            <dd className="font-semibold">{axis.score ?? "待补录"}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  ) : (
-                    <div className="py-16 text-center text-sm text-muted">暂未录入 GPI 分数</div>
-                  )}
-                </div>
+                  </section>
+                </>
               )}
-              </div>
 
               {/* 离职归档编辑卡（人力主管 / 解锁权限角色可见） */}
               {teacher.churnRecord &&

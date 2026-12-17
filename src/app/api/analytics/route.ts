@@ -25,6 +25,7 @@ import {
   OFFICIAL_METRIC_ROLES,
   ONBOARDED_STAGES,
   PROJECTS,
+  parseStringListJson,
 } from "@/lib/domain";
 import {
   admissionCounts,
@@ -306,12 +307,13 @@ export async function GET(req: NextRequest) {
           const status=complaintStatus(t.teachingMetrics.find(m=>m.period===period));
           if (!status.complete) missing.push(period+" "+status.label);
         }
-        if (["待入职", "岗前培训中", "项目试用期"].includes(t.stage) && !t.mentorName) {
+        if (["岗前培训中", "项目试用期"].includes(t.stage) && !t.mentorName) {
           missing.push("带教导师分配");
         }
         return {
           id: t.id,
           name: t.name,
+          candidateCode: t.candidateCode || "",
           stage: t.stage,
           project: t.project,
           missing,
@@ -591,7 +593,16 @@ export async function GET(req: NextRequest) {
         sampleSizeWarning: closedLoopCount < 100,
       },
       filters: {
-        cohorts: cohorts.map((c) => ({ id: c.id, name: c.name, status: c.status })),
+        cohorts: cohorts.map((c) => ({
+          id: c.id,
+          name: c.name,
+          status: c.status,
+          mode: c.mode,
+          startDate: c.startDate,
+          endDate: c.endDate,
+          businessLine: c.businessLine,
+          projects: parseStringListJson(c.projectsJson),
+        })),
         availableProjects,
         isProjectScoped,
         scopedProjects,

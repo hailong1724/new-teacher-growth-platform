@@ -12,8 +12,8 @@
   --text-secondary: #4b5a53;
   --text-muted: #66756d;
   --surface-card: #ffffff;
-  --surface-subtle: #f4f1e8;
-  --surface-elevated: #fffdf9;
+  --surface-subtle: #f6f4ef;
+  --surface-elevated: #fffefa;
   --surface-hover: #eee9dc;
   --border-subtle: #e7e1d5;
   --border-strong: #d5ccbc;
@@ -41,7 +41,7 @@
   --chart-muted: #94a3b8;
   --chart-grid: #e7e1d5;
 
-  --card-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 253, 249, 0.94) 100%);
+  --card-bg: linear-gradient(180deg, #ffffff 0%, #fffefd 100%);
   --card-border: #e5dfd1;
   --card-radius: 1rem;
   --card-shadow: 0 1px 2px rgba(28, 36, 32, 0.04), 0 10px 26px -10px rgba(15, 118, 110, 0.08);
@@ -396,6 +396,94 @@
   .cohort-chip-pre { background-color: var(--brand-soft); border-color: var(--brand-soft-border); color: var(--brand-text); }
   .cohort-chip-camp { background-color: var(--warm-soft); border-color: var(--warm-border); color: var(--warm-text); }
   .cohort-chip-month { background-color: var(--surface-subtle); border-color: var(--border-strong); color: var(--text-secondary); }
+
+  /* 档案即报告：白底细线高密度排版与彩色进度条（双主题兼容） */
+  .report-sheet {
+    background: var(--surface-card);
+    border: 1px solid var(--card-border);
+    border-radius: var(--hero-radius);
+    box-shadow: var(--card-shadow);
+    overflow: hidden;
+  }
+  .report-section {
+    padding: 1.25rem 1.5rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+  @media (max-width: 40rem) {
+    .report-section { padding: 1rem 0.95rem; }
+  }
+  .report-idx {
+    display: inline-grid;
+    place-items: center;
+    width: 1.45rem;
+    height: 1.45rem;
+    border-radius: 999px;
+    background: var(--brand-strong);
+    color: var(--surface-card);
+    font-size: 0.75rem;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+  .report-kv, .report-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+    background: var(--surface-card);
+  }
+  .report-kv td, .report-table th, .report-table td {
+    padding: 0.55rem 0.7rem;
+    border-bottom: 1px solid var(--border-subtle);
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .report-kv td.report-k {
+    color: var(--text-secondary);
+    font-weight: 600;
+    background: color-mix(in oklab, var(--surface-subtle) 58%, var(--surface-card));
+    width: 7.75rem;
+    white-space: nowrap;
+  }
+  .report-table th {
+    text-align: left;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: color-mix(in oklab, var(--brand-soft) 36%, var(--surface-subtle));
+  }
+  .report-table tbody tr:last-child td,
+  .report-kv tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .report-bar-track {
+    height: 0.45rem;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+  }
+  .report-bar-growth { background: linear-gradient(90deg, var(--growth-color), var(--brand-color)); }
+  .report-bar-brand { background: linear-gradient(90deg, var(--chart-primary-light), var(--brand-color)); }
+  .report-bar-warm { background: linear-gradient(90deg, var(--warm-color), var(--chart-secondary)); }
+  .report-bar-danger { background: linear-gradient(90deg, var(--danger-color), var(--danger-text)); }
+  .report-callout {
+    border-radius: 0.75rem;
+    border: 1px solid var(--border-subtle);
+    border-left-width: 4px;
+    background: var(--surface-card);
+    padding: 0.75rem 1rem;
+  }
+  .report-callout-brand {
+    border-left-color: var(--brand-color);
+    background: color-mix(in oklab, var(--brand-soft) 28%, var(--surface-card));
+  }
+  .report-callout-growth {
+    border-left-color: var(--growth-color);
+    background: color-mix(in oklab, var(--growth-soft) 34%, var(--surface-card));
+  }
+  .report-callout-warm {
+    border-left-color: var(--warm-color);
+    background: color-mix(in oklab, var(--warm-soft) 32%, var(--surface-card));
+  }
 
   @media (prefers-reduced-motion: no-preference) {
     .card-interactive, .btn-primary-glow, .btn-secondary {

@@ -1,6 +1,7 @@
 import { displayStageLabel } from "@/lib/ui-copy";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
-import { CohortBadge, ProjectBadge, ScopeFilterBar } from "@/components/ui/ScopeBadges";
+import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import { DevelopmentBoard } from "./DevelopmentBoard";
 import Link from "next/link";
 import { useBoardFilter } from "./useBoardFilter";
@@ -24,7 +25,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
   const [mode,setMode] = useBoardFilter("projectView",modes,"跟进清单");
   const [filter, setFilter] = useBoardFilter("queue",
     [...PRIMARY_QUEUE_GROUPS.map(g => g.key), ...(Object.keys(queueLabels) as QueueKey[])], "all");
-  const [project, setProject] = useBoardFilter("scope", ["", ...options.projects], "");
+  const { selectedProject, setSelectedProject } = useProjectScope();
+  const project =
+    selectedProject !== "全部" && options.projects.includes(selectedProject)
+      ? selectedProject
+      : "";
   const [detail, setDetail] = useBoardFilter("queueDetail", ["on", "off"] as const, "off");
   const showDetailKeys = detail === "on";
   const visit = useVisit();
@@ -66,7 +71,11 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
           <p className="mt-1.5 text-sm leading-6 text-secondary">看看项目里每位新师走到哪一步了，需要你协助或复核的排在最前面。</p>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-secondary">
             {options.today}
-            {options.projects.length === 1 && <ProjectBadge project={options.projects[0]} size="xs" />}
+            {project ? (
+              <ProjectBadge project={project} size="xs" />
+            ) : options.projects.length === 1 ? (
+              <ProjectBadge project={options.projects[0]} size="xs" />
+            ) : null}
             {!options.projects.length && "暂无负责项目"}
           </div>
         </div>
@@ -76,29 +85,12 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {analytics && <SegmentedTabs ariaLabel="项目视图" value={mode} onChange={setMode}
-          options={modes.map(value => ({ value, label: value }))} />}
-        {options.projects.length <= 1 && campusSelector}
-      </div>
-      {options.projects.length > 1 && (
-        <ScopeFilterBar
-          projects={options.projects}
-          projectValue={project}
-          onProjectChange={setProject}
-          allProjectValue=""
-          allProjectLabel="全部负责项目"
-          extraRight={campusSelector}
-          extraFiltered={Boolean(campus)}
-          extraActiveBadges={
-            campus ? (
-              <span className="inline-flex items-center rounded-full border border-(--border-strong) bg-(--surface-card) px-2 py-0.5 text-[11px] font-semibold text-secondary">
-                校区：{campus}
-              </span>
-            ) : null
-          }
-          onResetAll={() => { setProject(""); setCampus(""); }}
-        />
+      {(analytics || campusSelector) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {analytics && <SegmentedTabs ariaLabel="项目视图" value={mode} onChange={setMode}
+            options={modes.map(value => ({ value, label: value }))} />}
+          {campusSelector}
+        </div>
       )}
       {analytics && mode === "培养成效" ? <DevelopmentBoard project={project} pool={pool} today={options.today}/> : <>
       <div className="grid grid-cols-3 gap-2 sm:gap-4">
@@ -193,7 +185,7 @@ export function ProjectBoard({ teachers, examCount, analytics, ...options }: Pro
           {!list.length && (q || project || campus || filter !== "all" ?
             <EmptyState illustration="garden" title="当前条件下没有新师" action={
               <button className="btn-secondary text-xs font-semibold" onClick={() => {
-                setFilter("all"); setSearch(""); setProject(""); setCampus("");
+                setFilter("all"); setSearch(""); setSelectedProject("全部"); setCampus("");
               }}>清除筛选</button>
             } /> :
             <EmptyState illustration="caught-up" title="当前项目暂无需要跟进或接收的新师" />

@@ -2,12 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, FilterX, Layers, Sparkles } from "lucide-react";
-import { BentoCard, SegmentedTabs, SelectField } from "./Primitives";
+import { BentoCard, SegmentedTabs } from "./Primitives";
+import { CohortPicker } from "./CohortPicker";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import {
   formatCohortMeta,
   getProjectToneIndex,
   type CohortLike,
 } from "@/lib/project-cohort";
+import type { CohortPickerOption } from "@/lib/cohort-picker";
 
 const SIZE_CLASSES = {
   xs: "px-2 py-0.5 text-[11px] gap-1",
@@ -177,12 +180,7 @@ export function GroupHeader({
 
 export type GroupByMode = "none" | "project" | "cohort";
 
-export interface ScopeCohortOption {
-  id: string;
-  name: string;
-  mode?: string | null;
-  status?: string | null;
-}
+export interface ScopeCohortOption extends CohortPickerOption {}
 
 export function ScopeFilterBar({
   projects,
@@ -191,6 +189,7 @@ export function ScopeFilterBar({
   allProjectValue = "全部",
   allProjectLabel = "全部项目",
   projectCounts,
+  showProjectPills = false,
   cohorts,
   cohortValue,
   onCohortChange,
@@ -213,6 +212,7 @@ export function ScopeFilterBar({
   allProjectValue?: string;
   allProjectLabel?: string;
   projectCounts?: Record<string, number>;
+  showProjectPills?: boolean;
   cohorts?: readonly ScopeCohortOption[];
   cohortValue?: string;
   onCohortChange?: (val: string) => void;
@@ -229,102 +229,130 @@ export function ScopeFilterBar({
   cohortSelector?: React.ReactNode;
   className?: string;
 }) {
+  const { effectiveProject } = useProjectScope();
   const activeCohort = cohorts?.find((c) => c.id === cohortValue);
-  const hasProjectFilter = projectValue !== allProjectValue;
+  const hasProjectFilter = showProjectPills && projectValue !== allProjectValue;
+  const isSingleProjectSpace =
+    projectValue !== allProjectValue ||
+    (effectiveProject !== "全部" && Boolean(effectiveProject));
   const hasCohortFilter =
     Boolean(onCohortChange) &&
     cohortValue !== undefined &&
-    cohortValue !== allCohortValue;
+    cohortValue !== allCohortValue &&
+    cohortValue !== "";
   const isFiltered = hasProjectFilter || hasCohortFilter || Boolean(extraFiltered);
 
+  const hasCohortControl = Boolean(cohortSelector || (cohorts && onCohortChange));
   const groupOptions: ReadonlyArray<{ value: GroupByMode; label: string }> =
-    allowCohortGroup
-      ? [
-          { value: "none", label: "不分组" },
-          { value: "project", label: "按项目分组" },
-          { value: "cohort", label: "按批次分组" },
-        ]
-      : [
-          { value: "none", label: "不分组" },
-          { value: "project", label: "按项目分组" },
-        ];
+    isSingleProjectSpace
+      ? allowCohortGroup
+        ? [
+            { value: "none", label: "不分组" },
+            { value: "cohort", label: "按批次分组" },
+          ]
+        : [{ value: "none", label: "不分组" }]
+      : allowCohortGroup
+        ? [
+            { value: "none", label: "不分组" },
+            { value: "project", label: "按项目分组" },
+            { value: "cohort", label: "按批次分组" },
+          ]
+        : [
+            { value: "none", label: "不分组" },
+            { value: "project", label: "按项目分组" },
+          ];
+  const hasGroupControl = Boolean(groupBy && onGroupByChange && groupOptions.length > 1);
+
+  if (!showProjectPills && !hasCohortControl && !hasGroupControl && !extraRight && !isFiltered) {
+    return null;
+  }
 
   return (
     <BentoCard padding="sm" className={`space-y-2.5 ${className}`}>
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        {/* Project quick pills */}
-        <div
-          role="group"
-          aria-label="按项目快速筛选"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          <button
-            type="button"
-            aria-pressed={projectValue === allProjectValue}
-            onClick={() => onProjectChange(allProjectValue)}
-            className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
-              projectValue === allProjectValue
-                ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
-                : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
-            }`}
+        {showProjectPills ? (
+          <div
+            role="group"
+            aria-label="按项目快速筛选"
+            className="flex flex-wrap items-center gap-1.5"
           >
-            {allProjectLabel}
-          </button>
-          {projects.map((p) => {
-            const active = projectValue === p;
-            const tone = getProjectToneIndex(p);
-            const cnt = projectCounts?.[p];
-            return (
-              <button
-                key={p}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onProjectChange(active ? allProjectValue : p)}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
-                  active
-                    ? `project-chip-${tone} ring-2 ring-(--brand-color)/35 shadow-xs`
-                    : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`size-2 shrink-0 rounded-full project-dot-${tone}`}
-                />
-                <span>{p}</span>
-                {cnt !== undefined && (
-                  <span className="opacity-75 tabular-nums">{cnt}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Right controls: cohort selector + grouping toggle + extra slot */}
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {cohortSelector ?? (cohorts && onCohortChange && (
-            <SelectField
-              aria-label="按职前批次筛选"
-              wrapperClassName="max-w-full"
-              className="!w-auto min-w-[180px] max-w-full !py-1.5 text-xs font-semibold"
-              value={cohortValue ?? allCohortValue}
-              onChange={(e) => onCohortChange(e.target.value)}
+            <button
+              type="button"
+              aria-pressed={projectValue === allProjectValue}
+              onClick={() => onProjectChange(allProjectValue)}
+              className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                projectValue === allProjectValue
+                  ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
+                  : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+              }`}
             >
-              <option value={allCohortValue}>{allCohortLabel}</option>
-              {includeUnassignedCohort && (
-                <option value="未分批次">未分批次</option>
-              )}
-              {cohorts.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {formatCohortMeta(c).optionLabel}
-                </option>
+              {allProjectLabel}
+            </button>
+            {projects.map((p) => {
+              const active = projectValue === p;
+              const tone = getProjectToneIndex(p);
+              const cnt = projectCounts?.[p];
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onProjectChange(active ? allProjectValue : p)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    active
+                      ? `project-chip-${tone} ring-2 ring-(--brand-color)/35 shadow-xs`
+                      : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`size-2 shrink-0 rounded-full project-dot-${tone}`}
+                  />
+                  <span>{p}</span>
+                  {cnt !== undefined && (
+                    <span className="opacity-75 tabular-nums">{cnt}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {cohortSelector ??
+              (cohorts && onCohortChange && (
+                <CohortPicker
+                  cohorts={cohorts}
+                  value={cohortValue ?? allCohortValue}
+                  onChange={onCohortChange}
+                  allValue={allCohortValue}
+                  allLabel={allCohortLabel}
+                  allowAll={allCohortValue !== ""}
+                  includeUnassigned={includeUnassignedCohort}
+                />
               ))}
-            </SelectField>
-          ))}
-          {groupBy && onGroupByChange && (
+          </div>
+        )}
+
+        {/* Right controls: cohort selector (when pills visible) + grouping toggle + extra slot */}
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+          {showProjectPills &&
+            (cohortSelector ??
+              (cohorts && onCohortChange && (
+                <CohortPicker
+                  cohorts={cohorts}
+                  value={cohortValue ?? allCohortValue}
+                  onChange={onCohortChange}
+                  allValue={allCohortValue}
+                  allLabel={allCohortLabel}
+                  allowAll={allCohortValue !== ""}
+                  includeUnassigned={includeUnassignedCohort}
+                />
+              )))}
+          {hasGroupControl && groupBy && onGroupByChange && (
             <SegmentedTabs<GroupByMode>
               size="sm"
               ariaLabel="列表分组方式"
-              value={groupBy}
+              value={isSingleProjectSpace && groupBy === "project" ? "none" : groupBy}
               onChange={onGroupByChange}
               options={groupOptions}
             />
@@ -337,7 +365,7 @@ export function ScopeFilterBar({
       {isFiltered && (
         <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5 text-secondary">
-            <span>当前仅显示：</span>
+            <span>当前筛选：</span>
             {hasProjectFilter && <ProjectBadge project={projectValue} size="xs" />}
             {hasCohortFilter && (
               <CohortBadge
@@ -358,7 +386,7 @@ export function ScopeFilterBar({
               className="text-brand inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-bold hover:bg-(--brand-soft)"
             >
               <FilterX className="size-3.5" aria-hidden="true" />
-              恢复查看全部
+              清除本页筛选
             </button>
           )}
         </div>
@@ -399,7 +427,10 @@ export function useScopedFilters({
   visitFilters?: Record<string, string>;
   freshScope?: boolean;
 }) {
-  const [project, setProjectState] = useState<string>(allProjectValue);
+  const globalScope = useProjectScope();
+  const useGlobal = !disableProjectMemory && globalScope.hasProvider;
+
+  const [localProject, setLocalProjectState] = useState<string>(allProjectValue);
   const [cohortId, setCohortIdState] = useState<string>(
     defaultCohortValue ?? allCohortValue
   );
@@ -422,6 +453,15 @@ export function useScopedFilters({
     [availableCohortIds]
   );
 
+  // 实际项目筛选值：优先同步 AppShell 全局项目空间
+  const project = useGlobal
+    ? globalScope.selectedProject === "全部"
+      ? allProjectValue
+      : projectAllowedSet.size === 0 || projectAllowedSet.has(globalScope.selectedProject)
+        ? globalScope.selectedProject
+        : allProjectValue
+    : localProject;
+
   // 1. Mount-time restore from URL query (?project= / ?cohortId=) or sessionStorage
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -435,7 +475,13 @@ export function useScopedFilters({
         visitFilters?.project ?? (urlProject || (!freshScope && window.sessionStorage.getItem(projectKey)) || "");
       if (savedProject && savedProject !== allProjectValue) {
         if (projectAllowedSet.size === 0 || projectAllowedSet.has(savedProject)) {
-          setProjectState(savedProject);
+          if (useGlobal) {
+            if (urlProject || visitFilters?.project) {
+              globalScope.setSelectedProject(savedProject);
+            }
+          } else {
+            setLocalProjectState(savedProject);
+          }
         }
       }
     }
@@ -471,6 +517,8 @@ export function useScopedFilters({
     cohortAllowedSet,
     visitFilters,
     freshScope,
+    useGlobal,
+    globalScope,
   ]);
 
   useEffect(() => {
@@ -479,14 +527,15 @@ export function useScopedFilters({
 
   // 2. Re-validate once async allowed lists load
   useEffect(() => {
+    if (useGlobal) return;
     if (allowedProjects.length === 0) return;
-    if (project !== allProjectValue && !projectAllowedSet.has(project)) {
-      setProjectState(allProjectValue);
+    if (localProject !== allProjectValue && !projectAllowedSet.has(localProject)) {
+      setLocalProjectState(allProjectValue);
       if (typeof window !== "undefined" && !disableProjectMemory) {
         window.sessionStorage.removeItem(projectKey);
       }
     }
-  }, [allowedProjects, project, allProjectValue, projectAllowedSet, projectKey, disableProjectMemory]);
+  }, [useGlobal, allowedProjects, localProject, allProjectValue, projectAllowedSet, projectKey, disableProjectMemory]);
 
   useEffect(() => {
     if (!syncCohort || !availableCohortIds || availableCohortIds.length === 0) return;
@@ -513,7 +562,11 @@ export function useScopedFilters({
 
   const setProject = useCallback(
     (next: string) => {
-      setProjectState(next);
+      if (useGlobal) {
+        globalScope.setSelectedProject(next === allProjectValue || !next ? "全部" : next);
+        return;
+      }
+      setLocalProjectState(next);
       if (typeof window !== "undefined" && !disableProjectMemory) {
         if (next === allProjectValue || !next) {
           window.sessionStorage.removeItem(projectKey);
@@ -522,7 +575,7 @@ export function useScopedFilters({
         }
       }
     },
-    [allProjectValue, projectKey, disableProjectMemory]
+    [useGlobal, globalScope, allProjectValue, projectKey, disableProjectMemory]
   );
 
   const setCohortId = useCallback(
@@ -540,12 +593,14 @@ export function useScopedFilters({
   );
 
   const resetScope = useCallback(() => {
-    setProject(allProjectValue);
+    if (!useGlobal) {
+      setProject(allProjectValue);
+    }
     if (syncCohort) {
       setCohortId(defaultCohortValue ?? allCohortValue);
     }
     setGroupBy("none");
-  }, [setProject, setCohortId, allProjectValue, syncCohort, defaultCohortValue, allCohortValue]);
+  }, [useGlobal, setProject, setCohortId, allProjectValue, syncCohort, defaultCohortValue, allCohortValue]);
 
   return {
     project,

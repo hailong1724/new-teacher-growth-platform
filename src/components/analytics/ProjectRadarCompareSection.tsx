@@ -254,11 +254,11 @@ function RadarLegend() {
 
 function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
   const missingDims = radar.dimensions.filter((dim) => dim.actualScore == null);
-  const hasActual = radar.dimensions.some((dim) => dim.actualScore != null);
+  const measuredDims = radar.dimensions.filter((dim) => dim.actualScore != null);
 
   return (
     <BentoCard className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-(--border-subtle) pb-2.5">
         <div className="min-w-0">
           <h3 className="text-sm font-extrabold text-(--page-text)">{radar.project}</h3>
           <p className="mt-0.5 text-[11px] text-muted">{radar.segment}</p>
@@ -272,24 +272,69 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
       />
       <RadarLegend />
 
+      {!radar.insufficientSample && measuredDims.length > 0 && (
+        <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+          <table className="report-table">
+            <thead>
+              <tr>
+                <th>已测维度</th>
+                <th className="w-28">实测 / 理想</th>
+                <th className="w-20 text-right">差值</th>
+              </tr>
+            </thead>
+            <tbody>
+              {measuredDims.map((dim) => {
+                const actual = dim.actualScore ?? 0;
+                const diff = actual - dim.idealScore;
+                const pct = Math.max(0, Math.min(100, (actual / 5) * 100));
+                return (
+                  <tr key={dim.key}>
+                    <td className="font-semibold text-(--page-text)">{dim.label}</td>
+                    <td className="align-middle">
+                      <div className="flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="font-bold text-(--page-text)">{actual.toFixed(1)}</span>
+                        <span className="text-muted">/{dim.idealScore.toFixed(1)}</span>
+                      </div>
+                      <div className="report-bar-track mt-0.5">
+                        <div
+                          className={`h-full rounded-full ${diff < -0.5 ? "report-bar-warm" : "report-bar-growth"}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </td>
+                    <td
+                      className={`text-right text-xs font-bold tabular-nums ${
+                        diff < -0.5
+                          ? "text-(--warm-text)"
+                          : diff >= 0
+                            ? "text-(--growth-text)"
+                            : "text-secondary"
+                      }`}
+                    >
+                      {diff >= 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {radar.insufficientSample ? (
-        <div className="surface-subtle flex items-start gap-1.5 rounded-xl border p-2.5 text-xs">
+        <div className="report-callout report-callout-brand flex items-start gap-2 text-xs">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" />
-          <span className="break-words">
-            该项目实测不足 5 人，暂不绘制现状对比
-            <span className="block text-secondary">
-              {radar.insufficientMessage ||
-                "已评估人数不足 5 人，先按理想标准执行。"}
-            </span>
+          <span className="break-words text-secondary">
+            该项目实测不足 5 人，暂按理想标准执行。
           </span>
         </div>
       ) : (
         <>
-          {radar.topGaps.length > 0 ? (
+          {radar.topGaps.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-secondary">
                 <TrendingDown className="h-3.5 w-3.5 text-(--warm-text)" />
-                当前重点差距
+                重点差距
               </span>
               {radar.topGaps.map((gap) => (
                 <span
@@ -297,37 +342,17 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
                   className="surface-warm-soft inline-flex flex-wrap items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
                 >
                   <span>{gap.label}</span>
-                  <span className="tabular-nums">
-                    低 {Math.abs(gap.gap).toFixed(1)} 分
-                  </span>
+                  <span className="tabular-nums">低 {Math.abs(gap.gap).toFixed(1)} 分</span>
                 </span>
               ))}
             </div>
-          ) : (
+          )}
+          {missingDims.length > 0 && (
             <p className="text-[11px] text-muted">
-              {hasActual
-                ? "当前实测维度未出现低于理想标准的差距。"
-                : "当前还没有可对比的实测维度，先按理想标准执行。"}
+              暂缺考察记录（不折算低分）：{missingDims.map((dim) => dim.label).join("、")}
             </p>
           )}
         </>
-      )}
-
-      {!radar.insufficientSample && missingDims.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-secondary">
-            <AlertCircle className="h-3.5 w-3.5 text-muted" />
-            暂缺考察记录
-          </span>
-          {missingDims.map((dim) => (
-            <span
-              key={dim.key}
-              className="surface-subtle inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] text-secondary"
-            >
-              {dim.label} · 暂缺考察记录
-            </span>
-          ))}
-        </div>
       )}
     </BentoCard>
   );
@@ -395,31 +420,36 @@ function EvidenceBoundaryBlock() {
           筛选与面试参考边界表
         </h3>
         <p className="mt-1 text-xs leading-relaxed text-secondary">
-          一眼看清哪些信息用于设卡、哪些只进入带教参考，避免单一证据替人做决定。
+          明确哪些信息用于设卡、哪些只进入带教参考，避免单一证据替人做决定。
         </p>
       </div>
-      <div className="space-y-2.5">
-        {EVIDENCE_BOUNDARIES.map((row) => (
-          <div
-            key={row.dimension}
-            className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) p-3 space-y-2"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold text-(--page-text)">{row.dimension}</span>
-              <StatusBadge tone={boundaryTone[row.tone]} label={row.conclusion} />
-            </div>
-            <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-              <div>
-                <span className="font-semibold text-secondary">原因：</span>
-                <span className="text-(--page-text) break-words">{row.reason}</span>
-              </div>
-              <div>
-                <span className="font-semibold text-secondary">怎么用：</span>
-                <span className="text-(--page-text) break-words">{row.usage}</span>
-              </div>
-            </div>
-          </div>
-        ))}
+      <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+        <table className="report-table">
+          <thead>
+            <tr>
+              <th className="w-32">考察信息</th>
+              <th className="w-28">定位</th>
+              <th>原因与使用方式</th>
+            </tr>
+          </thead>
+          <tbody>
+            {EVIDENCE_BOUNDARIES.map((row) => (
+              <tr key={row.dimension}>
+                <td className="font-bold text-(--page-text)">{row.dimension}</td>
+                <td>
+                  <StatusBadge tone={boundaryTone[row.tone]} label={row.conclusion} />
+                </td>
+                <td className="space-y-1 text-xs leading-5 text-secondary">
+                  <p>{row.reason}</p>
+                  <p className="text-(--page-text)">
+                    <strong>怎么用：</strong>
+                    {row.usage}
+                  </p>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </BentoCard>
   );
@@ -474,7 +504,7 @@ function StandardQuestionCard({
   index: number;
 }) {
   return (
-    <div className="rounded-2xl border border-(--border-subtle) bg-(--surface-subtle) p-3.5 space-y-2.5">
+    <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3.5 space-y-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="surface-brand-soft inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-bold">
           第 {index + 1} 题 · {question.dimension}
@@ -487,19 +517,19 @@ function StandardQuestionCard({
         {question.ask}
       </p>
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <div className="surface-growth-soft rounded-xl border p-2.5 text-xs leading-relaxed">
-          <div className="mb-1 flex items-center gap-1 font-bold">
+        <div className="report-callout report-callout-growth text-xs leading-relaxed">
+          <div className="mb-1 flex items-center gap-1 font-bold text-(--growth-text)">
             <CheckCircle2 className="h-3.5 w-3.5" />
             建议通过
           </div>
-          <p className="break-words">{question.passCriteria}</p>
+          <p className="break-words text-(--page-text)">{question.passCriteria}</p>
         </div>
-        <div className="surface-warm-soft rounded-xl border p-2.5 text-xs leading-relaxed">
-          <div className="mb-1 flex items-center gap-1 font-bold">
+        <div className="report-callout report-callout-warm text-xs leading-relaxed">
+          <div className="mb-1 flex items-center gap-1 font-bold text-(--warm-text)">
             <AlertCircle className="h-3.5 w-3.5" />
             需追问核实
           </div>
-          <p className="break-words">{question.watchCriteria}</p>
+          <p className="break-words text-(--page-text)">{question.watchCriteria}</p>
         </div>
       </div>
     </div>
@@ -699,23 +729,28 @@ export function HiringStandardsSection({
 
           <BentoCard className="min-w-0 space-y-2.5">
             <h4 className="text-sm font-bold text-(--page-text)">理想能力模型（1–5 分）</h4>
-            <div className="space-y-2">
-              {selected.radarDimensions.map((dim) => (
-                <div
-                  key={dim.key}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-(--border-subtle) bg-(--surface-subtle) p-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-(--page-text)">{dim.label}</div>
-                    <div className="mt-0.5 text-[11px] text-muted break-words">
-                      {dim.sourceHint}
-                    </div>
-                  </div>
-                  <span className="surface-brand-soft inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums">
-                    {dim.idealScore.toFixed(1)}
-                  </span>
-                </div>
-              ))}
+            <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+              <table className="report-table">
+                <thead>
+                  <tr>
+                    <th>能力维度</th>
+                    <th className="w-16 text-right">理想分</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.radarDimensions.map((dim) => (
+                    <tr key={dim.key}>
+                      <td>
+                        <div className="font-semibold text-(--page-text)">{dim.label}</div>
+                        <div className="text-[11px] text-muted">{dim.sourceHint}</div>
+                      </td>
+                      <td className="text-right font-extrabold tabular-nums text-brand">
+                        {dim.idealScore.toFixed(1)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </BentoCard>
         </div>

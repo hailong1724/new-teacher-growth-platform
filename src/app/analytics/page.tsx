@@ -1,8 +1,10 @@
 "use client";
-import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
+import { CohortPicker } from "@/components/ui/CohortPicker";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import { LOSS_STAGES } from "@/lib/domain";
-import { formatCohortMeta } from "@/lib/project-cohort";
+import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
@@ -110,6 +112,7 @@ interface AnalyticsData {
     incompleteTeachers: Array<{
       id: string;
       name: string;
+      candidateCode?: string;
       stage: string;
       project: string;
       missing: string[];
@@ -156,7 +159,16 @@ interface AnalyticsData {
     avgDaysToRegularize?: number | null;
   }>;
   filters?: {
-    cohorts: Array<{ id: string; name: string; status: string }>;
+    cohorts: Array<{
+      id: string;
+      name: string;
+      status: string;
+      mode?: string | null;
+      startDate?: string | null;
+      endDate?: string | null;
+      businessLine?: string | null;
+      projects?: string[] | null;
+    }>;
     availableProjects: string[];
     isProjectScoped: boolean;
     scopedProjects: string[];
@@ -322,7 +334,23 @@ export default function AnalyticsPage() {
     "all_onboarded"
   );
   const [cohortFilter, setCohortFilter] = useState("全部");
-  const [projectFilter, setProjectFilter] = useState("全部");
+  const {
+    selectedProject,
+    effectiveProject,
+    setSelectedProject,
+    canSwitch: canSwitchGlobalProject,
+  } = useProjectScope();
+  const projectFilter = selectedProject;
+  const [missingFilter, setMissingFilter] = useState("全部");
+
+  useEffect(() => {
+    if (cohortFilter === "全部" || !data?.filters?.cohorts?.length) return;
+    const hit = data.filters.cohorts.find((c) => c.id === cohortFilter);
+    if (hit && filterCohortsByProject([hit], projectFilter).length === 0) {
+      setCohortFilter("全部");
+    }
+  }, [projectFilter, cohortFilter, data?.filters?.cohorts]);
+  const [showAllIncomplete, setShowAllIncomplete] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [gpiTab, setGpiTab] = useState<"overview" | "risk" | "competency" | "values">("overview");
@@ -818,6 +846,25 @@ export default function AnalyticsPage() {
           history: "order-5",
         };
 
+  const incompleteTeachers = data.dataMaturity.incompleteTeachers;
+  const missingCounts: Array<[string, number]> = Array.from(
+    incompleteTeachers.reduce((counts, item) => {
+      for (const label of item.missing) {
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      return counts;
+    }, new Map<string, number>())
+  ).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh"));
+  const activeMissingFilter =
+    missingFilter === "全部" || missingCounts.some(([label]) => label === missingFilter)
+      ? missingFilter
+      : "全部";
+  const filteredIncomplete =
+    activeMissingFilter === "全部"
+      ? incompleteTeachers
+      : incompleteTeachers.filter((item) => item.missing.includes(activeMissingFilter));
+  const visibleIncomplete = showAllIncomplete ? filteredIncomplete : filteredIncomplete.slice(0, 10);
+
   return (
     <PageWrapper className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -850,87 +897,75 @@ export default function AnalyticsPage() {
       <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
 
       {view !== "research" && (
-        <BentoCard className="min-w-0 flex flex-wrap items-end gap-3 text-xs">
-          <div role="group" aria-label="按业务项目筛选" className="flex w-full flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-pressed={projectFilter === "全部"}
-              onClick={() => setProjectFilter("全部")}
-              className="btn-secondary rounded-full px-3 py-1 font-semibold aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-            >
-              {data.filters?.isProjectScoped ? "负责的全部项目" : "全部业务项目"}
-            </button>
-            {data.filters?.availableProjects.map((p) => (
-              <button
-                key={p}
-                type="button"
-                aria-pressed={projectFilter === p}
-                onClick={() => setProjectFilter(projectFilter === p ? "全部" : p)}
-                className="cursor-pointer rounded-full hover:shadow-sm aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-              >
-                <ProjectBadge project={p} size="sm" />
-              </button>
-            ))}
-          </div>
+        <BentoCard className="min-w-0 flex flex-wrap items-end justify-between gap-3 text-xs">
           {view !== "hiring" ? (
-            <>
-              <SelectField label="职前培训批次" wrapperClassName="max-w-full"
-                value={cohortFilter}
-                onChange={(e) => setCohortFilter(e.target.value)}
-                className="!w-auto max-w-full text-xs font-semibold"
-              >
-                <option value="全部">全部职前批次</option>
-                {(data.filters?.cohorts || []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {formatCohortMeta(c).optionLabel}
-                  </option>
-                ))}
-              </SelectField>
+            <div className="flex flex-wrap items-end gap-3">
               <div>
-                <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-sm font-medium">起始日期</label>
+                <span className="text-secondary mb-1.5 block text-xs font-medium">
+                  职前培训批次
+                </span>
+                <CohortPicker
+                  cohorts={data.filters?.cohorts || []}
+                  value={cohortFilter}
+                  onChange={setCohortFilter}
+                  allValue="全部"
+                  allLabel="全部职前批次"
+                  ariaLabel="按职前培训批次筛选"
+                />
+              </div>
+              <div>
+                <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-xs font-medium">起始日期</label>
                 <input id="analytics-start"
                   type="date"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="input-refined px-3 py-2.5"
+                  className="input-refined px-3 py-1.5 text-xs"
                 />
               </div>
               <div>
-                <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-sm font-medium">截止日期</label>
+                <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-xs font-medium">截止日期</label>
                 <input id="analytics-end"
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="input-refined px-3 py-2.5"
+                  className="input-refined px-3 py-1.5 text-xs"
                 />
               </div>
-              {(cohortFilter !== "全部" || projectFilter !== "全部" || startDate || endDate) && (
+              {(cohortFilter !== "全部" || startDate || endDate) && (
                 <button
                   type="button"
                   onClick={() => {
                     setCohortFilter("全部");
-                    setProjectFilter("全部");
                     setStartDate("");
                     setEndDate("");
                   }}
-                  className="btn-secondary font-semibold"
+                  className="btn-secondary font-semibold py-1.5 text-xs"
                 >
-                  重置筛选
+                  清除日期与批次筛选
                 </button>
               )}
-              <InfoTip label="日期与职前批次筛选说明" className="mb-2"
-                content="职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。导师带教人数只随项目变化。" />
-            </>
+              <InfoTip label="日期与职前批次筛选说明" className="mb-1.5"
+                content="当前已跟随左侧栏顶部的业务项目空间；职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。" />
+            </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
-              <span>招人参考画像按上方业务项目汇总该项目的全部历史入职与留存记录。</span>
-              {projectFilter !== "全部" && (
+              <span>
+                招人参考画像按当前左侧栏顶部的业务项目空间汇总全部历史入职与留存记录。
+              </span>
+            </div>
+          )}
+
+          {effectiveProject !== "全部" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-secondary">当前视角：</span>
+              <ProjectBadge project={effectiveProject} size="xs" />
+              {canSwitchGlobalProject && selectedProject !== "全部" && (
                 <button
                   type="button"
-                  onClick={() => setProjectFilter("全部")}
-                  className="btn-secondary font-semibold"
+                  onClick={() => setSelectedProject("全部")}
+                  className="text-brand font-bold hover:underline cursor-pointer"
                 >
-                  重置项目筛选
+                  切回全部项目对比
                 </button>
               )}
             </div>
@@ -1003,19 +1038,121 @@ export default function AnalyticsPage() {
             style={{ width: `${data.dataMaturity.progressPct}%` }}
           />
         </div>
-        {data.dataMaturity.incompleteTeachers.length > 0 && (
-          <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-(--warm-text) font-semibold">资料待补充：</span>
-            {data.dataMaturity.incompleteTeachers.map((item) => (
-              <Link
-                key={item.id}
-                href={`/teachers/${item.id}`}
-                className="px-2.5 py-1 rounded-lg bg-(--warm-soft) border border-(--warm-border) text-(--warm-text) hover:bg-(--warm-soft) transition-colors"
-              >
-                {item.name} <ProjectBadge project={item.project} size="xs" />（缺：{item.missing.join("、")}）
-              </Link>
-            ))}
-          </div>
+        {incompleteTeachers.length > 0 && (
+          <SmoothDisclosure
+            className="pt-1"
+            summaryClassName="text-xs leading-relaxed"
+            summary={
+              <span className="line-clamp-2 min-w-0 flex-1 text-left">
+                <span className="text-(--warm-text)">待补充关键资料：{incompleteTeachers.length} 人</span>
+                {missingCounts.length > 0 && (
+                  <span className="font-normal text-secondary">
+                    （{missingCounts.slice(0, 4).map(([label, count]) => `缺${label} ${count} 人`).join(" · ")}
+                    {missingCounts.length > 4 ? ` 等 ${missingCounts.length} 项` : ""}）
+                  </span>
+                )}
+              </span>
+            }
+          >
+            <div className="space-y-2 pt-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按待补资料筛选">
+                {["全部", ...missingCounts.map(([label]) => label)].map((label) => {
+                  const active = activeMissingFilter === label;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setMissingFilter(label);
+                        setShowAllIncomplete(false);
+                      }}
+                      className={`rounded-full border px-2.5 py-1 font-semibold transition-colors ${
+                        active
+                          ? "border-(--brand-color) bg-(--brand-soft) text-brand"
+                          : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                      }`}
+                    >
+                      {label}
+                      <span className="ml-1 font-normal tabular-nums text-muted">
+                        {label === "全部"
+                          ? incompleteTeachers.length
+                          : missingCounts.find(([itemLabel]) => itemLabel === label)?.[1] ?? 0}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+                <table className="report-table">
+                  <thead>
+                    <tr>
+                      <th>姓名 / 编号</th>
+                      <th>项目</th>
+                      <th>当前阶段</th>
+                      <th>待补项</th>
+                      <th className="w-24 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleIncomplete.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-4 text-center text-muted">
+                          这项资料都已补齐。
+                        </td>
+                      </tr>
+                    ) : visibleIncomplete.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <div className="font-semibold text-(--page-text)">{item.name}</div>
+                          {item.candidateCode && (
+                            <div className="text-xs text-muted">{item.candidateCode}</div>
+                          )}
+                        </td>
+                        <td>
+                          <ProjectBadge project={item.project} size="xs" />
+                        </td>
+                        <td className="whitespace-nowrap">{displayStageLabel(item.stage, "staff")}</td>
+                        <td>
+                          <div className="flex flex-wrap gap-1">
+                            {item.missing.map((label) => (
+                              <span
+                                key={`${item.id}-${label}`}
+                                className="rounded-md border border-(--warm-border) bg-(--warm-soft) px-1.5 py-0.5 text-xs text-(--warm-text)"
+                              >
+                                {label}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="text-right">
+                          <Link
+                            href={`/teachers/${item.id}`}
+                            className="font-semibold text-brand hover:underline whitespace-nowrap"
+                          >
+                            去补录 →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredIncomplete.length > 10 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllIncomplete((value) => !value)}
+                    className="rounded-full px-3 py-1 text-xs font-semibold text-secondary transition-colors hover:text-brand"
+                  >
+                    {showAllIncomplete ? "仅看前 10 条" : `查看全部 ${filteredIncomplete.length} 人`}
+                  </button>
+                </div>
+              )}
+            </div>
+          </SmoothDisclosure>
         )}
       </BentoCard>
 

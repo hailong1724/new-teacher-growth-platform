@@ -2,17 +2,24 @@
 
 import { activationDeadline, activationInvitation } from "@/lib/activation-invitation";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { Edit3, KeyRound, Plus, Trash2, Users } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Edit3, KeyRound, Plus, Shield, Trash2, Users } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { UnlockReview } from "@/components/UnlockReview";
 import { StaffIdentityDialog } from "@/components/StaffIdentityDialog";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
+import { RolePermissionsPanel } from "@/components/RolePermissionsPanel";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
 import { displayRoleLabel } from "@/lib/ui-copy";
 import { RoleProjectsEditor } from "@/components/RoleProjectsEditor";
 import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+  computeEffectivePermissions,
+  type PermissionKey,
+} from "@/lib/rbac";
 
 interface StaffUser {
   id: string;
@@ -48,6 +55,15 @@ interface MentorOption {
 export default function SettingsUsersPage() {
   const { user, can } = useAuth();
   const canManageUsers = can("manage_users");
+  const canManageRbac = can("manage_rbac");
+
+  const [activeTab, setActiveTab] = useState<"users" | "rbac">(() =>
+    canManageUsers ? "users" : "rbac"
+  );
+  const [roleFilter, setRoleFilter] = useState<string>("全部");
+  const [rbacMatrix, setRbacMatrix] = useState<Record<RoleKey, PermissionKey[]>>(
+    DEFAULT_ROLE_PERMISSIONS
+  );
 
   const [staffUsers, setStaffUsers] = useState<StaffUser[]>([]);
   const [teacherOptions, setTeacherOptions] = useState<TeacherOption[]>([]);
@@ -148,7 +164,47 @@ export default function SettingsUsersPage() {
       });
   }, [canManageUsers]);
 
-  if (user && !canManageUsers) {
+  useEffect(() => {
+    if (!canManageUsers && !canManageRbac) return;
+    fetch("/api/rbac", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.rolePermissions) setRbacMatrix(d.rolePermissions);
+      })
+      .catch(() => {});
+  }, [canManageUsers, canManageRbac]);
+
+  useEffect(() => {
+    if (canManageUsers && !canManageRbac && activeTab === "rbac") setActiveTab("users");
+    if (!canManageUsers && canManageRbac && activeTab === "users") setActiveTab("rbac");
+  }, [canManageUsers, canManageRbac, activeTab]);
+
+  const roleMemberCounts = useMemo(() => {
+    const counts: Partial<Record<RoleKey, number>> = {};
+    for (const u of staffUsers) {
+      const roles = u.roles?.length ? u.roles : [u.role];
+      for (const r of roles) {
+        counts[r] = (counts[r] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [staffUsers]);
+
+  const summarizeRoleCapabilities = useCallback(
+    (roles: RoleKey[]) => {
+      if (!roles.length) return "未选择角色";
+      const perms = computeEffectivePermissions(roles, rbacMatrix);
+      if (perms.length === 0) return "仅本人成长看板与适应期反馈（不看内部评审）";
+      const labels = perms
+        .map((k) => PERMISSIONS.find((p) => p.key === k)?.label)
+        .filter((v): v is string => Boolean(v));
+      const head = labels.slice(0, 4).join("、");
+      return labels.length > 4 ? `${head} 等共 ${labels.length} 项能力` : `${head}（共 ${labels.length} 项）`;
+    },
+    [rbacMatrix]
+  );
+
+  if (user && !canManageUsers && !canManageRbac) {
     return (
       <SettingsNoAccess />
     );
@@ -325,6 +381,8 @@ export default function SettingsUsersPage() {
   const term = keyword.trim().toLowerCase();
   const filteredUsers = staffUsers.filter(u => {
     const roles = u.roles?.length ? u.roles : [u.role];
+    if (roleFilter !== "全部" && !roles.includes(roleFilter as RoleKey)) return false;
+    if (!term) return true;
     return [u.name, u.username, u.department, ...roles, ...roles.map(displayRoleLabel)]
       .some(value => value?.toLowerCase().includes(term));
   });
@@ -340,24 +398,59 @@ export default function SettingsUsersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            员工与新师账号
+            员工账号与权限
           </h1>
           <p className="text-sm text-secondary mt-1">
-            管理同事账号、岗位权限与负责项目，也可以为新教师生成一次性激活邀请。
+            管理员工与新师账号、负责项目，并直接配置各岗位能查看的资料和操作范围。
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setUserErr("");
-            setShowAddUser(true);
-          }}
-          className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> 新增员工账号
-        </button>
+        {canManageUsers && activeTab === "users" && (
+          <button
+            type="button"
+            onClick={() => {
+              setUserErr("");
+              setShowAddUser(true);
+            }}
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> 新增员工账号
+          </button>
+        )}
       </div>
 
+      {canManageUsers && canManageRbac && (
+        <SegmentedTabs
+          ariaLabel="账号与权限切换"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { value: "users", label: "员工账号", icon: <Users className="size-4" />, badge: staffUsers.length },
+            { value: "rbac", label: "岗位权限配置", icon: <Shield className="size-4" /> },
+          ]}
+        />
+      )}
+
+      {activeTab === "rbac" && canManageRbac ? (
+        <RolePermissionsPanel
+          roleMemberCounts={roleMemberCounts}
+          onSelectRoleMembers={
+            canManageUsers
+              ? (role) => {
+                  setRoleFilter(role);
+                  setActiveTab("users");
+                }
+              : undefined
+          }
+          onSaved={() => {
+            fetch("/api/rbac", { cache: "no-store" })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (d?.rolePermissions) setRbacMatrix(d.rolePermissions);
+              })
+              .catch(() => {});
+          }}
+        />
+      ) : (
       <BentoCard className="min-w-0 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
@@ -366,9 +459,22 @@ export default function SettingsUsersPage() {
           </h2>
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge tone="neutral" label={`${filteredUsers.length} 个账号`} />
+            <select
+              aria-label="按岗位角色筛选"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              className="input-refined px-3 py-2 text-xs font-semibold"
+            >
+              <option value="全部">全部岗位角色</option>
+              {Object.values(ROLES).map((r) => (
+                <option key={r.key} value={r.key}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
             <input type="search" value={keyword} onChange={e => setKeyword(e.target.value)}
               aria-label="搜索姓名、账号、部门或岗位角色" placeholder="搜索姓名、账号、部门或岗位角色"
-              className="input-refined w-full px-3 py-2 text-sm sm:w-72" />
+              className="input-refined w-full px-3 py-2 text-sm sm:w-64" />
           </div>
         </div>
 
@@ -486,6 +592,7 @@ export default function SettingsUsersPage() {
           </div>
         )}
       </BentoCard>
+      )}
 
       {identityTarget && <StaffIdentityDialog account={identityTarget} onClose={() => setIdentityTarget(null)} />}
 
@@ -601,6 +708,10 @@ export default function SettingsUsersPage() {
                 );
               })}
             </div>
+            <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
+              <strong className="text-(--page-text)">生效权限预览：</strong>
+              {summarizeRoleCapabilities(newUserForm.roles)}
+            </p>
           </div>
 
           <div className="space-y-2 text-xs">
@@ -627,6 +738,10 @@ export default function SettingsUsersPage() {
                 );
               })}
             </div>
+            <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
+              <strong className="text-(--page-text)">生效权限预览：</strong>
+              {summarizeRoleCapabilities(newUserForm.roles)}
+            </p>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-3 text-xs">
@@ -767,6 +882,10 @@ export default function SettingsUsersPage() {
                   );
                 })}
               </div>
+              <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
+                <strong className="text-(--page-text)">生效权限预览：</strong>
+                {summarizeRoleCapabilities(editForm.roles)}
+              </p>
             </div>
 
             <div className="space-y-2 text-xs">
@@ -793,6 +912,10 @@ export default function SettingsUsersPage() {
                   );
                 })}
               </div>
+              <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
+                <strong className="text-(--page-text)">生效权限预览：</strong>
+                {summarizeRoleCapabilities(editForm.roles)}
+              </p>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3 text-xs">

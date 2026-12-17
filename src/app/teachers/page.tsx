@@ -14,7 +14,10 @@ import {
   CheckCircle2,
   Sparkles,
   FileSearch,
+  Upload,
 } from "lucide-react";
+import { ContextualImportModal } from "@/components/ContextualImportModal";
+import { allowedImportKinds } from "@/lib/rbac";
 import {
   CAMPUSES,
   GLOBAL_SCOPE_ROLES,
@@ -25,6 +28,7 @@ import {
   getTeacherRiskBadges,
 } from "@/lib/domain";
 import { GroupHeader, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
 import { useAuth } from "@/components/AuthContext";
@@ -75,6 +79,10 @@ interface CohortOption {
   name: string;
   mode?: string | null;
   status: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  projects?: string[] | null;
+  businessLine?: string | null;
 }
 
 const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "danger"> = {
@@ -158,6 +166,10 @@ export default function TeachersRosterPage() {
 
   const canCreate = can("manage_teachers");
   const showSensitive = can("view_sensitive_gpi");
+  const rosterImportKinds = allowedImportKinds(can).filter(
+    (k) => k === "candidates" || k === "metrics" || k === "churn"
+  );
+  const [showImportModal, setShowImportModal] = useState(false);
   const roleInitRef = useRef(false);
 
   const latestRequest = useRef(0);
@@ -357,6 +369,15 @@ export default function TeachersRosterPage() {
     allCohortValue: "全部",
   });
 
+  // 切顶层项目空间后，若当前批次属于其他项目专班则温和切回全部批次
+  useEffect(() => {
+    if (cohortId === "全部" || cohortId === "未分批次" || cohorts.length === 0) return;
+    const hit = cohorts.find((c) => c.id === cohortId);
+    if (hit && filterCohortsByProject([hit], project).length === 0) {
+      setCohortId("全部");
+    }
+  }, [project, cohortId, cohorts, setCohortId]);
+
   // 服务端已按权限、阶段和搜索词筛选。先统计各项目人数，再应用项目选择。
   const projectCounts = Object.fromEntries(projectFilterOptions.map((p) => [p, 0]));
   const filteredTeachers = teachers.flatMap((t) => {
@@ -379,21 +400,32 @@ export default function TeachersRosterPage() {
             新师档案库
           </h1>
           <p className="text-xs text-secondary mt-1">
-            按项目、职前批次或阶段找新师，点击姓名查看成长档案。
+            按职前批次、阶段或关键词找新师，点击姓名查看成长档案（左侧栏顶部可切换业务项目）。
           </p>
         </div>
-        {canCreate && (
-          <button
-            onClick={() => {
-              setUploadErr("");
-              setParseTip("");
-              setShowAdd(true);
-            }}
-            className="btn-primary-glow px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" /> 新建候选人档案
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {rosterImportKinds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4" /> 批量导入
+            </button>
+          )}
+          {canCreate && (
+            <button
+              onClick={() => {
+                setUploadErr("");
+                setParseTip("");
+                setShowAdd(true);
+              }}
+              className="btn-primary-glow px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" /> 新建候选人档案
+            </button>
+          )}
+        </div>
       </div>
 
       {createdBanner && (
@@ -1008,6 +1040,14 @@ export default function TeachersRosterPage() {
           </div>
         </form>
       </ModalPortal>
+      <ContextualImportModal
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        title="批量导入档案与月报"
+        subtitle="支持候选人建档、带班转化月报与历史离职记录导入；导入后会自动刷新列表。"
+        allowedKinds={rosterImportKinds}
+        onImported={load}
+      />
     </PageWrapper>
   );
 }

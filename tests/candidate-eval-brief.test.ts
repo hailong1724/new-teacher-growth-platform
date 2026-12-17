@@ -271,3 +271,44 @@ test("全量序列化结果不含禁用词，且已结束阶段使用温和展�
   );
   assert.equal(videoMat?.present, false);
 });
+
+test("司晗类场景：毕业年为 0 且终试两项不合格时不误判「0 年毕业」或「未见明显待核查项」，并将负面评语归入待关注", () => {
+  const failedBrief = buildCandidateEvalBrief(
+    {
+      id: "teacher-sihan",
+      name: "司晗",
+      project: "人文素养",
+      classRole: "主班",
+      stage: "职前淘汰",
+      finalDecisionStatus: "不通过",
+      education: "本科",
+      university: "石家庄学院",
+      schoolTag: "普通本科",
+      major: "美术学",
+      majorCategory: "艺术其他",
+      graduationYear: 0,
+      certStatus: "已持证",
+      finalExams: [
+        {
+          round: 1,
+          judgeName: "鲁艺",
+          teachingContent: "合格",
+          teachingForm: "不合格",
+          teachingState: "不合格",
+          grade: "B",
+          result: "不通过",
+          strengths: "该老师终试过程中过分紧张，出现知识讲解不清楚情况，超时未讲完课程。",
+          improvements: "",
+        },
+      ],
+    },
+    { showSensitiveGpi: false }
+  );
+
+  assert.doesNotMatch(failedBrief.sanitizedMeta.backgroundSummary, /0 年毕业/);
+  assert.doesNotMatch(failedBrief.positioningSummary, /当前未见明显待核查项/);
+  assert.match(failedBrief.positioningSummary, /教学形式.*未达标/);
+  assert.ok(failedBrief.watchItems.some((item) => item.includes("未达标")));
+  assert.ok(failedBrief.watchItems.some((item) => item.includes("过分紧张")));
+  assert.ok(!failedBrief.strengths.some((item) => item.includes("过分紧张")));
+});

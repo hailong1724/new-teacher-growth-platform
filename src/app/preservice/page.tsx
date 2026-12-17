@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PeriodPicker, PeriodSearch, PeriodTabs } from "./CohortFilter";
 import { batchChanges, findPeriods, reflectionScope, rulesLocked, type PeriodStatus } from "./cohort-filter";
+import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { CohortStatusDialog } from "./CohortStatusDialog";
 import { TrainerAssignments, type Roster } from "./TrainerAssignments";
 import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
@@ -242,6 +243,14 @@ export default function PreServicePage() {
     ? setPersonalScope({ ...ownScope, cohortId: value }) : shared.setCohortId(value);
   const resetScope = () => ownScope
     ? setPersonalScope({project:"全部", cohortId:"全部"}) : shared.resetScope();
+
+  useEffect(() => {
+    if (cohortId === "全部" || cohorts.length === 0) return;
+    const hit = cohorts.find((c) => c.id === cohortId);
+    if (hit && filterCohortsByProject([hit], project).length === 0) {
+      setCohortId("全部");
+    }
+  }, [project, cohortId, cohorts, setCohortId]);
   const [rows, setRows] = useState<ScoreRow[]>([]);
   const [allPending, setPendingPool] = useState<PendingCandidate[]>([]);
   const [closedPending,setClosedPending] = useState<ClosedItem[]>([]);
@@ -1107,7 +1116,14 @@ export default function PreServicePage() {
       <ScopeFilterBar
         projects={projects} projectCounts={projectCounts} projectValue={project} onProjectChange={(value) => { setSelectedPendingIds([]); setProject(value); }}
         cohorts={cohorts} cohortValue={cohortId} onCohortChange={setCohortId}
-        cohortSelector={<PeriodPicker periods={cohorts} selected={cohortId} onSelect={setCohortId} />}
+        cohortSelector={
+          <PeriodPicker
+            periods={cohorts}
+            selected={cohortId}
+            onSelect={setCohortId}
+            projectFilter={ownScope ? ownScope.project : undefined}
+          />
+        }
         groupBy={activeTab === "scoring" ? groupBy : undefined} onGroupByChange={setGroupBy}
         onResetAll={() => { setSelectedPendingIds([]); resetScope(); }}
       />

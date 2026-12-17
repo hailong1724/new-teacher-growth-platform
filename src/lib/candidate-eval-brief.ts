@@ -472,7 +472,7 @@ export function buildCandidateEvalBrief(
   const majorCategory = cleanFreeText(teacher.majorCategory, 30);
   const rawGraduationYear = finite(teacher.graduationYear);
   const graduationYear =
-    rawGraduationYear !== null && rawGraduationYear >= 1990
+    rawGraduationYear !== null && rawGraduationYear > 1900
       ? Math.trunc(rawGraduationYear)
       : null;
   const isUngraduated = teacher.isUngraduated === true;
@@ -554,6 +554,19 @@ export function buildCandidateEvalBrief(
     )
     .join(" ");
   const interactionMentioned = INTERACTION_WATCH_PATTERN.test(examText);
+  const failedExamDims: string[] = [];
+  for (const exam of finalExams) {
+    if (exam.teachingContent === "不合格" && !failedExamDims.includes("教学内容")) {
+      failedExamDims.push("教学内容");
+    }
+    if (exam.teachingForm === "不合格" && !failedExamDims.includes("教学形式")) {
+      failedExamDims.push("教学形式");
+    }
+    if (exam.teachingState === "不合格" && !failedExamDims.includes("教学状态")) {
+      failedExamDims.push("教学状态");
+    }
+  }
+  const hasFailedExamResult = finalExams.some((exam) => exam.result === "不通过");
 
   const highEdu =
     /硕士|博士/.test(education) ||
@@ -771,6 +784,11 @@ export function buildCandidateEvalBrief(
   }
   if (subjectScore !== null && subjectScore < 70) summaryWatch.push("学科基础");
   if (!finalExams.length) summaryWatch.push("终试评委打分");
+  if (failedExamDims.length > 0) {
+    summaryWatch.push(`终试${failedExamDims.join("、")}未达标`);
+  } else if (hasFailedExamResult) {
+    summaryWatch.push("终试核心问题复盘");
+  }
 
   const positioningSummary = `${summaryBackground}，${
     evidenceParts.length > 0
@@ -779,8 +797,23 @@ export function buildCandidateEvalBrief(
   }；${
     summaryWatch.length > 0
       ? `建议重点核实${summaryWatch.slice(0, 4).join("、")}。`
-      : "当前未见明显待核查项。"
+      : "核心维度已齐备，可结合具体评语推进。"
   }`;
+
+  const looksLikeCritiqueOnly = (exam: {
+    result?: string;
+    strengths?: string;
+    improvements?: string;
+  }): boolean => {
+    const strengthsText = cleanFreeText(exam.strengths);
+    const improvementsText = cleanFreeText(exam.improvements);
+    if (exam.result !== "不通过" || improvementsText || !strengthsText) return false;
+    const hasCritique = /过分紧张|超时|未讲完|不清楚|不合格|把控不好|不太有吸引力|较缺乏|偏弱|不足|有待打磨/.test(
+      strengthsText
+    );
+    const hasPraise = /流畅|自然|优秀|亲切|扎实|清晰有感染力/.test(strengthsText);
+    return hasCritique && !hasPraise;
+  };
 
   // 5. 优势汇总。
   const strengths: string[] = [];
@@ -798,7 +831,9 @@ export function buildCandidateEvalBrief(
     }
   }
   for (const exam of finalExams) {
-    pushSplitUnique(strengths, exam.strengths, 10);
+    if (!looksLikeCritiqueOnly(exam)) {
+      pushSplitUnique(strengths, exam.strengths, 10);
+    }
     if (cleanFreeText(exam.result) === "通过") {
       pushUnique(strengths, "终试评委结论为通过", 10);
     }
@@ -860,8 +895,20 @@ export function buildCandidateEvalBrief(
       12
     );
   }
+  if (failedExamDims.length > 0) {
+    pushUnique(
+      watchItems,
+      `终试${failedExamDims.join("、")}未达标，需围绕对应环节复盘打磨`,
+      12
+    );
+  } else if (hasFailedExamResult) {
+    pushUnique(watchItems, "本轮终试结论暂未通过，需复盘评委核心反馈", 12);
+  }
   for (const exam of finalExams) {
     pushSplitUnique(watchItems, exam.improvements, 12);
+    if (looksLikeCritiqueOnly(exam)) {
+      pushSplitUnique(watchItems, exam.strengths, 12);
+    }
   }
   for (const tag of parseStringListJson(pre?.focusTagsJson)) {
     pushUnique(watchItems, tag, 12);

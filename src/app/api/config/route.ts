@@ -110,7 +110,10 @@ export async function GET() {
       drawGroups,
       teachingResources,
       moduleFlags,
-      cohorts,
+      cohorts: cohorts.map((c) => ({
+        ...c,
+        projects: parseStringListJson(c.projectsJson),
+      })),
       templates,
       auditLogs,
       webhookLogs,
