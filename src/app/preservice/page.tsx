@@ -4,6 +4,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { PeriodPicker, PeriodSearch, PeriodTabs } from "./CohortFilter";
 import { batchChanges, findPeriods, reflectionScope, rulesLocked, type PeriodStatus } from "./cohort-filter";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
+import {
+  applyBatchScoreFill,
+  buildPreserviceExportRows,
+  pickDefaultPreserviceCohortId,
+  summarizePreserviceReadiness,
+  type CohortLikeWithThreshold,
+} from "@/lib/preservice-ops";
 import { CohortStatusDialog } from "./CohortStatusDialog";
 import { TrainerAssignments, type Roster } from "./TrainerAssignments";
 import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
@@ -20,6 +27,7 @@ import {
   Calendar,
   CheckCircle2,
   ChevronRight,
+  Download,
   Edit3,
   Eraser,
   Hourglass,
@@ -27,14 +35,19 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
   Users,
 } from "lucide-react";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
+import { ContextualImportModal } from "@/components/ContextualImportModal";
+import { allowedImportKinds } from "@/lib/rbac";
+import * as XLSX from "xlsx";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
@@ -163,6 +176,78 @@ interface LeaveItem {
 }
 
 type MainTab = "scoring" | "enrollment" | "inbox" | "manage";
+type ScoringFilter =
+  | "all"
+  | "active"
+  | "unverified"
+  | "below"
+  | "missing_subject"
+  | "eligible"
+  | "dropped";
+type EnrollmentStatusFilter = "all" | "active" | "dropped";
+
+const SCORING_PAGE_SIZE = 20;
+const ENROLLMENT_PAGE_SIZE = 15;
+const INBOX_PAGE_SIZE = 10;
+
+const SCORING_FILTER_OPTIONS: ReadonlyArray<{ value: ScoringFilter; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "active", label: "在训中" },
+  { value: "unverified", label: "待核验分" },
+  { value: "below", label: "低于门槛" },
+  { value: "missing_subject", label: "缺功底测" },
+  { value: "eligible", label: "已具资格" },
+  { value: "dropped", label: "已结束未通过" },
+];
+
+const ENROLLMENT_STATUS_OPTIONS: ReadonlyArray<{
+  value: EnrollmentStatusFilter;
+  label: string;
+}> = [
+  { value: "all", label: "全部" },
+  { value: "active", label: "在训中" },
+  { value: "dropped", label: "未通过" },
+];
+
+function Pager({
+  page,
+  pages,
+  total,
+  unit,
+  onPrev,
+  onNext,
+}: {
+  page: number;
+  pages: number;
+  total: number;
+  unit: string;
+  onPrev: () => void;
+  onNext: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <button
+        type="button"
+        className="btn-secondary disabled:cursor-not-allowed disabled:opacity-40"
+        disabled={page <= 1}
+        onClick={onPrev}
+      >
+        上一页
+      </button>
+      <span className="text-secondary tabular-nums">
+        第 {page} / {pages} 页 · 共 {total} {unit}
+      </span>
+      <button
+        type="button"
+        className="btn-secondary disabled:cursor-not-allowed disabled:opacity-40"
+        disabled={page >= pages}
+        onClick={onNext}
+      >
+        下一页
+      </button>
+    </div>
+  );
+}
 
 /** 心得审阅暖心话术：一键填入回复草稿，帮助培训师快速给出有温度的回应 */
 const REFLECTION_REPLY_STARTERS = [
@@ -207,11 +292,32 @@ function formatDayHint(day: string): string {
 
 export default function PreServicePage() {
   const { user, can, hasRole } = useAuth();
+  const canScore = can("score_preservice");
   const [deleteTarget, setDeleteTarget] = useState<{ kind: "cohort" | "template"; id: string; name: string } | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
+  const [dirtyIds, setDirtyIds] = useState<Set<string>>(() => new Set());
+  const [scoringSearch, setScoringSearch] = useState("");
+  const [scoringFilter, setScoringFilter] = useState<ScoringFilter>("all");
+  const [scoringView, setScoringView] = useState<"grid" | "summary">(() =>
+    canScore ? "grid" : "summary"
+  );
+  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const [batchFillTarget, setBatchFillTarget] = useState("all_items");
+  const [scoringPage, setScoringPage] = useState(1);
+  const [importOpen, setImportOpen] = useState(false);
+  const [pendingSearch, setPendingSearch] = useState("");
+  const [enrollmentSearch, setEnrollmentSearch] = useState("");
+  const [enrollmentStatus, setEnrollmentStatus] = useState<EnrollmentStatusFilter>("all");
+  const [enrollmentPage, setEnrollmentPage] = useState(1);
+  const [recentPendingOnly, setRecentPendingOnly] = useState(false);
+  const [recentSearch, setRecentSearch] = useState("");
+  const [recentPage, setRecentPage] = useState(1);
+  const [leavePendingOnly, setLeavePendingOnly] = useState(false);
+  const [leaveSearch, setLeaveSearch] = useState("");
+  const [leavePage, setLeavePage] = useState(1);
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -244,13 +350,57 @@ export default function PreServicePage() {
   const resetScope = () => ownScope
     ? setPersonalScope({project:"全部", cohortId:"全部"}) : shared.resetScope();
 
+  const defaultCohortInitRef = useRef(false);
+  const autoPickedCohortRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (cohortId === "全部" || cohorts.length === 0) return;
     const hit = cohorts.find((c) => c.id === cohortId);
     if (hit && filterCohortsByProject([hit], project).length === 0) {
+      if (hit.status === "进行中" && autoPickedCohortRef.current === hit.id) {
+        autoPickedCohortRef.current = null;
+        return;
+      }
       setCohortId("全部");
     }
   }, [project, cohortId, cohorts, setCohortId]);
+
+  // 首次加载后默认聚焦当前项目的进行中期次，避免一打开就是大量已结营历史数据。
+  useEffect(() => {
+    if (defaultCohortInitRef.current || cohorts.length === 0) return;
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("view") === "my-reflections" || ownScope) {
+      defaultCohortInitRef.current = true;
+      return;
+    }
+    if (params.get("cohortId")) {
+      defaultCohortInitRef.current = true;
+      return;
+    }
+    const storageKey = `kt_scope_cohort_${user?.id || "anon"}`;
+    if (window.sessionStorage.getItem(storageKey)) {
+      defaultCohortInitRef.current = true;
+      return;
+    }
+    if (cohortId !== "全部") {
+      defaultCohortInitRef.current = true;
+      return;
+    }
+    defaultCohortInitRef.current = true;
+    const picked = pickDefaultPreserviceCohortId(cohorts, project);
+    if (picked !== "全部" && picked !== cohortId) {
+      autoPickedCohortRef.current = picked;
+      setCohortId(picked);
+    }
+  }, [cohorts, project, cohortId, ownScope, user?.id, setCohortId]);
+
+  useEffect(() => {
+    setScoringPage(1);
+    setEnrollmentPage(1);
+    setRecentPage(1);
+    setLeavePage(1);
+  }, [cohortId, project, inboxView]);
   const [rows, setRows] = useState<ScoreRow[]>([]);
   const [allPending, setPendingPool] = useState<PendingCandidate[]>([]);
   const [closedPending,setClosedPending] = useState<ClosedItem[]>([]);
@@ -281,6 +431,7 @@ export default function PreServicePage() {
     type: "transfer_cohort" | "drop_out" | "override_exam_entry" | "mark_noshow" | "eliminate_below_threshold";
     teacherId: string;
     name: string;
+    teacherIds?: string[];
   } | null>(null);
   const [actionReason, setActionReason] = useState("");
   const [transferTargetCohortId, setTransferTargetCohortId] = useState("");
@@ -325,7 +476,7 @@ export default function PreServicePage() {
   const canManageCohort = can("manage_cohorts");
   const canManageTemplates = can("manage_preservice_templates");
   const canException = can("approve_preservice_exception");
-  const canScore = can("score_preservice");
+  const canImportCandidates = allowedImportKinds(can).includes("candidates");
 
   const canSeeRoster = trainer || (canManageCohort && hasRole(
     "training_lead", "training_specialist", "director", "teaching_center_mgr",
@@ -431,6 +582,7 @@ export default function PreServicePage() {
         ["职前培训中", "职前淘汰"].includes(t.stage)
       );
 
+      setDirtyIds(new Set());
       setRows(
         campTeachers.map((t) => {
           const curRound = t.trainingRound || 1;
@@ -484,6 +636,12 @@ export default function PreServicePage() {
     selectedCohort.current = cohortId;
     setEnrollCohortId("");
     setSelectedPendingIds([]);
+    setDirtyIds(new Set());
+    setSelectedRowIds([]);
+    setScoringPage(1);
+    setEnrollmentPage(1);
+    setRecentPage(1);
+    setLeavePage(1);
     load(cohortId, false);
   }, [cohortId, load]);
 
@@ -523,6 +681,53 @@ export default function PreServicePage() {
   const isNoThresholdMode = activeCohort?.template?.passMode === "none";
 
 
+  const markDirty = useCallback((teacherId: string) => {
+    setDirtyIds((prev) => {
+      if (prev.has(teacherId)) return prev;
+      const next = new Set(prev);
+      next.add(teacherId);
+      return next;
+    });
+  }, []);
+
+  const markDirtyMany = useCallback((teacherIds: readonly string[]) => {
+    if (teacherIds.length === 0) return;
+    setDirtyIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const id of teacherIds) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const updateRowScoreById = (
+    teacherId: string,
+    code: string,
+    val: number,
+    maxScore: number,
+    items: PreServiceTemplateItem[] = activeTemplateItems
+  ) => {
+    const clean = Math.max(0, Math.min(maxScore, Number.isNaN(val) ? 0 : val));
+    markDirty(teacherId);
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.teacherId !== teacherId) return r;
+        const nextScores = { ...r.scores, [code]: clean };
+        return {
+          ...r,
+          templateOnly: r.templateOnly.filter((c) => c !== code),
+          scores: nextScores,
+          totalPoints: calcDynamicPreServicePoints(items, nextScores),
+        };
+      })
+    );
+  };
+
   const updateRowScore = (
     idx: number,
     code: string,
@@ -530,14 +735,24 @@ export default function PreServicePage() {
     maxScore: number,
     items: PreServiceTemplateItem[] = activeTemplateItems
   ) => {
-    const clean = Math.max(0, Math.min(maxScore, Number.isNaN(val) ? 0 : val));
+    const target = rows[idx];
+    if (!target) return;
+    updateRowScoreById(target.teacherId, code, val, maxScore, items);
+  };
+
+  const fillFullPointsById = (
+    teacherId: string,
+    items: PreServiceTemplateItem[] = activeTemplateItems
+  ) => {
+    markDirty(teacherId);
     setRows((prev) =>
-      prev.map((r, i) => {
-        if (i !== idx) return r;
-        const nextScores = { ...r.scores, [code]: clean };
+      prev.map((r) => {
+        if (r.teacherId !== teacherId) return r;
+        const nextScores: Record<string, number> = { ...r.scores };
+        for (const item of items) nextScores[item.code] = item.maxScore;
         return {
           ...r,
-          templateOnly:r.templateOnly.filter(c => c !== code),
+          templateOnly: [],
           scores: nextScores,
           totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
@@ -546,26 +761,35 @@ export default function PreServicePage() {
   };
 
   const fillFullPoints = (idx: number, items: PreServiceTemplateItem[] = activeTemplateItems) => {
-    setRows((prev) =>
-      prev.map((r, i) => {
-        if (i !== idx) return r;
-        const nextScores: Record<string, number> = { ...r.scores };
-        for (const item of items) nextScores[item.code] = item.maxScore;
-        return {
-          ...r,
-          templateOnly:[],
-          scores: nextScores,
-          totalPoints: calcDynamicPreServicePoints(items, nextScores),
-        };
-      })
-    );
+    const target = rows[idx];
+    if (!target) return;
+    fillFullPointsById(target.teacherId, items);
   };
 
   const updateRowField = (idx: number, key: keyof ScoreRow, val: unknown) => {
+    const target = rows[idx];
+    if (target) markDirty(target.teacherId);
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, [key]: val } : r)));
   };
 
+  const updateSubjectScoreById = (teacherId: string, raw: string) => {
+    let next: number | "";
+    if (raw.trim() === "") {
+      next = "";
+    } else {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return;
+      next = Math.max(0, Math.min(100, parsed));
+    }
+    markDirty(teacherId);
+    setRows((prev) =>
+      prev.map((r) => (r.teacherId === teacherId ? { ...r, subjectTestScore: next } : r))
+    );
+  };
+
   const toggleRowTag = (idx: number, tag: string) => {
+    const target = rows[idx];
+    if (target) markDirty(target.teacherId);
     setRows((prev) =>
       prev.map((r, i) => {
         if (i !== idx) return r;
@@ -578,7 +802,34 @@ export default function PreServicePage() {
     );
   };
 
+  const handleGridKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    col: string
+  ) => {
+    const isDown = e.key === "Enter" || e.key === "ArrowDown";
+    const isUp = e.key === "ArrowUp";
+    if (!isDown && !isUp) return;
+    e.preventDefault();
+    const inputs = Array.from(
+      document.querySelectorAll<HTMLInputElement>(`[data-grid-col="${col}"]`)
+    ).filter((el) => !el.disabled && el.offsetParent !== null);
+    const current = inputs.indexOf(e.currentTarget);
+    if (current < 0) return;
+    const next = inputs[current + (isDown ? 1 : -1)];
+    if (next) {
+      next.focus();
+      next.select();
+    }
+  };
+
   const handleSaveAll = async () => {
+    const dirtyRows = rows.filter(
+      (r) => dirtyIds.has(r.teacherId) && r.stage === "职前培训中"
+    );
+    if (dirtyRows.length === 0) {
+      setMsg("当前没有需要保存的修改");
+      return;
+    }
     setSaving(true);
     setMsg("");
     setErr("");
@@ -586,18 +837,27 @@ export default function PreServicePage() {
       const res = await fetch("/api/preservice", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: filteredRows }),
+        body: JSON.stringify({ rows: dirtyRows }),
       });
       const data = await res.json();
       if (!res.ok) {
         setErr(data.error || "保存失败");
       } else {
         setMsg(`已同步保存 ${data.saved} 名在营学员的动态考核积分与带教关注点${data.stale ? "，状态变化跳过 " + data.stale + " 人" : ""}`);
+        setDirtyIds(new Set());
         load(cohortId);
       }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDiscardChanges = () => {
+    setDirtyIds(new Set());
+    setSelectedRowIds([]);
+    setErr("");
+    setMsg("已放弃未保存修改");
+    load(cohortId);
   };
 
   const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
@@ -606,12 +866,179 @@ export default function PreServicePage() {
     (cohortId === "全部" || r.cohortId === cohortId) && (project === "全部" || r.project === project)
   );
   const cohortFor = (r: ScoreRow) => cohorts.find((c) => c.id === r.cohortId);
-  const sections: CohortGroup<ScoreRow>[] = groupBy === "project"
-    ? groupByProject(filteredRows, (r) => r.project, projects)
-    : groupBy === "cohort"
-      ? groupByCohort(filteredRows, cohortFor)
-      : [{ key: "all", label: "", items: filteredRows }];
+  const cohortMap = new Map<string, CohortLikeWithThreshold>();
+  for (const c of cohorts) {
+    cohortMap.set(c.id, {
+      name: c.name,
+      pointsThreshold: c.pointsThreshold,
+      template: c.template,
+    });
+  }
+  const rowIsDirect = (r: ScoreRow) => cohortFor(r)?.template?.passMode === "none";
+  const rowThreshold = (r: ScoreRow) => cohortFor(r)?.pointsThreshold ?? 0;
+  const rowEligible = (r: ScoreRow) => {
+    return (
+      r.stage === "职前培训中" &&
+      (rowIsDirect(r) || r.totalPoints >= rowThreshold(r) || r.specialExamOverride)
+    );
+  };
+  const rowBelowThreshold = (r: ScoreRow) => {
+    return (
+      r.stage === "职前培训中" &&
+      !rowIsDirect(r) &&
+      r.totalPoints < rowThreshold(r) &&
+      !r.specialExamOverride
+    );
+  };
+  const readiness = summarizePreserviceReadiness(filteredRows, cohortMap);
+
+  const scoringQuery = scoringSearch.trim().toLowerCase();
+  const scoringRows = filteredRows.filter((r) => {
+    if (
+      scoringQuery &&
+      !r.name.toLowerCase().includes(scoringQuery) &&
+      !r.candidateCode.toLowerCase().includes(scoringQuery)
+    ) {
+      return false;
+    }
+    switch (scoringFilter) {
+      case "all":
+        return true;
+      case "active":
+        return r.stage === "职前培训中";
+      case "unverified":
+        return r.stage === "职前培训中" && r.templateOnly.length > 0;
+      case "below":
+        return rowBelowThreshold(r);
+      case "missing_subject":
+        return r.stage === "职前培训中" && (r.subjectTestScore === "" || r.subjectTestScore == null);
+      case "eligible":
+        return rowEligible(r);
+      case "dropped":
+        return r.stage === "职前淘汰";
+      default:
+        return true;
+    }
+  });
+  const scoringTotalPages = Math.max(1, Math.ceil(scoringRows.length / SCORING_PAGE_SIZE));
+  const scoringSafePage = Math.min(scoringPage, scoringTotalPages);
+  const pagedScoringRows = scoringRows.slice(
+    (scoringSafePage - 1) * SCORING_PAGE_SIZE,
+    scoringSafePage * SCORING_PAGE_SIZE
+  );
+  const groupScoringRows = (list: ScoreRow[]): CohortGroup<ScoreRow>[] =>
+    groupBy === "project"
+      ? groupByProject(list, (r) => r.project, projects)
+      : groupBy === "cohort"
+        ? groupByCohort(list, cohortFor)
+        : [{ key: "all", label: "", items: list }];
+  const sections = groupScoringRows(scoringRows);
+  const pageSections = groupScoringRows(pagedScoringRows);
   const queue = sections.flatMap((section) => section.items);
+  const selectedScoringInCampIds = selectedRowIds.filter((id) =>
+    scoringRows.some((r) => r.teacherId === id && r.stage === "职前培训中")
+  );
+  const pageInCampIds = pagedScoringRows
+    .filter((r) => r.stage === "职前培训中")
+    .map((r) => r.teacherId);
+  const belowSelectedIds = scoringRows
+    .filter(
+      (r) =>
+        r.stage === "职前培训中" &&
+        selectedScoringInCampIds.includes(r.teacherId) &&
+        rowBelowThreshold(r)
+    )
+    .map((r) => r.teacherId);
+  const scoringInCampCount = scoringRows.filter((r) => r.stage === "职前培训中").length;
+  const templateSignatures = new Set(
+    filteredRows.map((r) => {
+      const c = cohortFor(r);
+      const id = c?.templateId || c?.template?.id;
+      if (id) return id;
+      const items = c?.template?.items;
+      return items && items.length > 0 ? items.map((item) => item.code).join(",") : "default";
+    })
+  );
+  const showMultiTemplateHint = cohortId === "全部" && templateSignatures.size > 1;
+
+  const toggleRowSelected = (teacherId: string, checked: boolean) => {
+    setSelectedRowIds((prev) =>
+      checked ? (prev.includes(teacherId) ? prev : [...prev, teacherId]) : prev.filter((x) => x !== teacherId)
+    );
+  };
+
+  const togglePageSelection = (checked: boolean) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (checked) pageInCampIds.forEach((id) => next.add(id));
+      else pageInCampIds.forEach((id) => next.delete(id));
+      return [...next];
+    });
+  };
+
+  const handleBatchFill = () => {
+    let codes: string[];
+    if (batchFillTarget === "all_items") {
+      codes = activeTemplateItems.map((item) => item.code);
+    } else if (batchFillTarget === "all_attendance") {
+      codes = activeTemplateItems
+        .filter((item) => item.category === "出勤" || item.label.includes("出勤"))
+        .map((item) => item.code);
+    } else {
+      codes = [batchFillTarget];
+    }
+    if (codes.length === 0) {
+      setErr("当前模板没有可批量填满的评分项");
+      return;
+    }
+    const targetIds =
+      selectedScoringInCampIds.length > 0
+        ? selectedScoringInCampIds
+        : scoringRows.filter((r) => r.stage === "职前培训中").map((r) => r.teacherId);
+    if (targetIds.length === 0) {
+      setErr("当前筛选下没有在训学员可批量填分");
+      return;
+    }
+    const { nextRows, touchedIds } = applyBatchScoreFill(
+      rows,
+      targetIds,
+      codes,
+      activeTemplateItems
+    );
+    if (touchedIds.length === 0) {
+      setErr("没有匹配到可填写分数的在训学员");
+      return;
+    }
+    setErr("");
+    setRows(nextRows);
+    markDirtyMany(touchedIds);
+    setMsg(`已填入 ${touchedIds.length} 人分数，点击「保存已改评分」确认保存`);
+  };
+
+  const openBelowThresholdModal = () => {
+    if (belowSelectedIds.length === 0) return;
+    setActionReason("");
+    setActionModal({
+      type: "eliminate_below_threshold",
+      teacherId: belowSelectedIds[0] || "",
+      name: `${belowSelectedIds.length} 名未达门槛学员`,
+      teacherIds: belowSelectedIds,
+    });
+  };
+
+  const handleExportScores = () => {
+    const exportRows = buildPreserviceExportRows(filteredRows, cohortMap, activeTemplateItems);
+    if (exportRows.length === 0) {
+      setErr("当前没有可导出的学员");
+      return;
+    }
+    const sheet = XLSX.utils.json_to_sheet(exportRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, "职前成绩");
+    const stamp = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `${activeCohort?.name || "职前训练营"}_成绩表_${stamp}.xlsx`);
+    setMsg(`已导出 ${exportRows.length} 名学员的成绩表`);
+  };
 
   // Navigate in display order, but edit the original row even after a reload.
   const [drawerId, setDrawerId] = useState<string | null>(null);
@@ -644,6 +1071,12 @@ export default function PreServicePage() {
         return;
       }
       setMsg(`已保存「${row.name}」的动态考核积分与带教关注点`);
+      setDirtyIds((prev) => {
+        if (!prev.has(row.teacherId)) return prev;
+        const next = new Set(prev);
+        next.delete(row.teacherId);
+        return next;
+      });
       setDrawerId(opts?.advance ? queue[position + 1]?.teacherId ?? null : null);
       load(cohortId);
     } finally {
@@ -732,19 +1165,30 @@ export default function PreServicePage() {
   const handleSubmitRowAction = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!actionModal) return;
+    const modal = actionModal;
+    const isBatchEliminate = modal.type === "eliminate_below_threshold";
+    const eliminatedIds = modal.teacherIds ?? [];
     setErr("");
     setMsg("");
+    const payload = isBatchEliminate
+      ? {
+          action: modal.type,
+          teacherIds: eliminatedIds,
+          sourceCohortId: cohortId !== "全部" ? cohortId : undefined,
+          reason: actionReason,
+        }
+      : {
+          action: modal.type,
+          sourceCohortId: rows.find((r) => r.teacherId === modal.teacherId)?.cohortId,
+          trainingRound: rows.find((r) => r.teacherId === modal.teacherId)?.trainingRound,
+          teacherId: modal.teacherId,
+          reason: actionReason,
+          cohortId: transferTargetCohortId,
+        };
     const res = await fetch("/api/preservice", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: actionModal.type,
-        sourceCohortId: rows.find(r => r.teacherId === actionModal.teacherId)?.cohortId,
-        trainingRound: rows.find(r => r.teacherId === actionModal.teacherId)?.trainingRound,
-        teacherId: actionModal.teacherId,
-        reason: actionReason,
-        cohortId: transferTargetCohortId,
-      }),
+      body: JSON.stringify(payload),
     });
     const d = await res.json();
     if (!res.ok) {
@@ -753,7 +1197,12 @@ export default function PreServicePage() {
     }
     setActionModal(null);
     setActionReason("");
-    setMsg(`已完成「${actionModal.name}」的训练营状态调整`);
+    if (isBatchEliminate) {
+      setSelectedRowIds((prev) => prev.filter((id) => !eliminatedIds.includes(id)));
+      setMsg(`已为 ${d.count ?? eliminatedIds.length} 名学员完成未达标结案`);
+    } else {
+      setMsg(`已完成「${modal.name}」的训练营状态调整`);
+    }
     load(cohortId);
   };
 
@@ -1055,6 +1504,64 @@ export default function PreServicePage() {
 
   const pendingWait = pendingPool.filter((p) => p.stage === "待入营");
   const pendingRetrain = pendingPool.filter((p) => p.stage === "二培待分班");
+  const pendingQuery = pendingSearch.trim().toLowerCase();
+  const matchesPendingSearch = (p: PendingCandidate) =>
+    !pendingQuery ||
+    p.name.toLowerCase().includes(pendingQuery) ||
+    p.project.toLowerCase().includes(pendingQuery);
+  const filteredPendingPool = pendingPool.filter(matchesPendingSearch);
+  const pendingWaitFiltered = pendingWait.filter(matchesPendingSearch);
+  const pendingRetrainFiltered = pendingRetrain.filter(matchesPendingSearch);
+
+  const enrollmentQuery = enrollmentSearch.trim().toLowerCase();
+  const enrollmentFiltered = filteredRows.filter((r) => {
+    if (enrollmentQuery && !r.name.toLowerCase().includes(enrollmentQuery)) return false;
+    if (enrollmentStatus === "active") return r.stage === "职前培训中";
+    if (enrollmentStatus === "dropped") return r.stage === "职前淘汰";
+    return true;
+  });
+  const enrollmentTotalPages = Math.max(
+    1,
+    Math.ceil(enrollmentFiltered.length / ENROLLMENT_PAGE_SIZE)
+  );
+  const enrollmentSafePage = Math.min(enrollmentPage, enrollmentTotalPages);
+  const pagedEnrollmentRows = enrollmentFiltered.slice(
+    (enrollmentSafePage - 1) * ENROLLMENT_PAGE_SIZE,
+    enrollmentSafePage * ENROLLMENT_PAGE_SIZE
+  );
+
+  const recentQuery = recentSearch.trim().toLowerCase();
+  const recentFilteredSubmissions = submissions.filter(
+    (s) =>
+      (!recentPendingOnly || reflectionNeedsReview(s)) &&
+      (!recentQuery || s.teacher.name.toLowerCase().includes(recentQuery))
+  );
+  const recentTotalPages = Math.max(
+    1,
+    Math.ceil(recentFilteredSubmissions.length / INBOX_PAGE_SIZE)
+  );
+  const recentSafePage = Math.min(recentPage, recentTotalPages);
+  const pagedRecentSubmissions = recentFilteredSubmissions.slice(
+    (recentSafePage - 1) * INBOX_PAGE_SIZE,
+    recentSafePage * INBOX_PAGE_SIZE
+  );
+  const displayedSubmissions = showMine ? shownSubmissions : pagedRecentSubmissions;
+
+  const leaveQuery = leaveSearch.trim().toLowerCase();
+  const filteredLeaveRequests = leaveRequests.filter(
+    (lv) =>
+      (!leavePendingOnly || lv.status === "待审批") &&
+      (!leaveQuery || lv.teacher.name.toLowerCase().includes(leaveQuery))
+  );
+  const leaveTotalPages = Math.max(
+    1,
+    Math.ceil(filteredLeaveRequests.length / INBOX_PAGE_SIZE)
+  );
+  const leaveSafePage = Math.min(leavePage, leaveTotalPages);
+  const pagedLeaveRequests = filteredLeaveRequests.slice(
+    (leaveSafePage - 1) * INBOX_PAGE_SIZE,
+    leaveSafePage * INBOX_PAGE_SIZE
+  );
 
   const passedCount = filteredRows.filter((r) => {
     const rowCohort = cohorts.find((c) => c.id === r.cohortId);
@@ -1075,7 +1582,9 @@ export default function PreServicePage() {
           </h1>
           <p className="basis-full text-sm text-secondary">{activeTab === "manage"
             ? "查找进行中或往期的培训班，核对本期学员和培养方案。"
-            : "按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。"}</p>
+            : activeTab === "scoring"
+              ? "按项目和职前批次查找学员，可在全班快录表里直接填分，或点姓名查看档案。"
+              : "按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。"}</p>
           {activeTab !== "manage" && activeCohort && (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
@@ -1099,14 +1608,39 @@ export default function PreServicePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canImportCandidates && activeTab !== "manage" && (
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              导入新师名单
+            </button>
+          )}
+          {activeTab === "scoring" && filteredRows.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportScores}
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-4 h-4" aria-hidden="true" />
+              导出本期成绩表 (.xlsx)
+            </button>
+          )}
           {canScore && activeTab === "scoring" && (
             <button
+              type="button"
               onClick={handleSaveAll}
-              disabled={saving || filteredRows.length === 0}
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              disabled={saving || dirtyIds.size === 0}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${
+                dirtyIds.size > 0 && !saving
+                  ? "btn-primary-glow cursor-pointer"
+                  : "btn-secondary opacity-50 cursor-not-allowed"
+              }`}
             >
-              <Save className="w-4 h-4" />
-              {saving ? "保存中..." : "保存当前列表评分"}
+              <Save className="w-4 h-4" aria-hidden="true" />
+              {saving ? "保存中..." : `保存已改评分（${dirtyIds.size} 人）`}
             </button>
           )}
         </div>
@@ -1167,6 +1701,26 @@ export default function PreServicePage() {
           <div className="mt-1 text-xl font-extrabold tabular-nums">{cohorts.length}</div>
         </BentoCard>
       </div>
+
+      {activeTab === "scoring" && readiness.totalInCamp > 0 && (
+        <div className="card-surface flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary tabular-nums">
+            <span>在训 {readiness.totalInCamp} 人</span>
+            <span aria-hidden="true">·</span>
+            <span>已具终试资格 {readiness.eligibleCount} 人</span>
+            <span aria-hidden="true">·</span>
+            <span>低于门槛 {readiness.belowThresholdCount} 人</span>
+            <span aria-hidden="true">·</span>
+            <span>功底测待录 {readiness.missingSubjectCount} 人</span>
+          </p>
+          <Link
+            href={`/final-exam${cohortId !== "全部" ? "?cohortId=" + encodeURIComponent(cohortId) : ""}`}
+            className="btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold"
+          >
+            前往终试抽签 →
+          </Link>
+        </div>
+      )}
 
       </>}
 
@@ -1230,8 +1784,147 @@ export default function PreServicePage() {
         </div>
       )}
 
-      {/* TAB 1: 动态评分看板 */}
+      {/* TAB 1: 成绩录入实操驾驶舱 */}
       {activeTab === "scoring" && (
+        <div className="space-y-3">
+          <BentoCard padding="sm" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={scoringSearch}
+                  onChange={(e) => {
+                    setScoringSearch(e.target.value);
+                    setScoringPage(1);
+                  }}
+                  placeholder="搜索姓名 / 编号"
+                  aria-label="搜索学员姓名或编号"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <SegmentedTabs<"grid" | "summary">
+                size="sm"
+                ariaLabel="成绩录入视图切换"
+                value={scoringView}
+                onChange={setScoringView}
+                options={[
+                  { value: "grid", label: "全班快录表" },
+                  { value: "summary", label: "摘要总览" },
+                ]}
+              />
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="按状态快速筛选"
+            >
+              {SCORING_FILTER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={scoringFilter === opt.value}
+                  onClick={() => {
+                    setScoringFilter(opt.value);
+                    setScoringPage(1);
+                  }}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    scoringFilter === opt.value
+                      ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
+                      : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </BentoCard>
+
+          {scoringView === "grid" && canScore && (
+            <BentoCard padding="sm" className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <TactileCheckbox
+                  checked={
+                    pageInCampIds.length > 0 &&
+                    pageInCampIds.every((id) => selectedScoringInCampIds.includes(id))
+                  }
+                  onChange={togglePageSelection}
+                  disabled={pageInCampIds.length === 0}
+                  label={`全选本页在训（${pageInCampIds.length}）`}
+                  className="items-center"
+                />
+                <span className="text-xs text-secondary tabular-nums">
+                  已选 {selectedScoringInCampIds.length} 人
+                </span>
+                <SelectField
+                  value={batchFillTarget}
+                  onChange={(e) => setBatchFillTarget(e.target.value)}
+                  aria-label="批量快填项"
+                  wrapperClassName="min-w-0 max-w-full"
+                  className="!w-auto max-w-full text-xs font-semibold"
+                >
+                  <option value="all_items">全项满分</option>
+                  <option value="all_attendance">全部出勤满分</option>
+                  {activeTemplateItems.map((item) => (
+                    <option key={item.code} value={item.code}>
+                      {`${formatDayHint(item.day)} · ${item.label} (满分${item.maxScore})`}
+                    </option>
+                  ))}
+                </SelectField>
+                <button
+                  type="button"
+                  disabled={saving || scoringInCampCount === 0}
+                  onClick={handleBatchFill}
+                  className="surface-brand-soft border border-(--brand-soft-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
+                  批量填满分
+                </button>
+                {dirtyIds.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleSaveAll}
+                      className="btn-primary-glow px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3 h-3 inline mr-1" aria-hidden="true" />
+                      保存已改评分（{dirtyIds.size} 人）
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleDiscardChanges}
+                      className="btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      放弃未保存修改
+                    </button>
+                  </>
+                )}
+                {canException && belowSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openBelowThresholdModal}
+                    className="surface-danger-soft border border-(--danger-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                  >
+                    <UserX className="w-3 h-3 inline mr-1" aria-hidden="true" />
+                    未达标结案（{belowSelectedIds.length} 人）
+                  </button>
+                )}
+              </div>
+            </BentoCard>
+          )}
+
+          {showMultiTemplateHint && (
+            <div className="surface-brand-soft rounded-xl border border-(--brand-soft-border) px-4 py-2.5 text-xs">
+              提示：全班快录表建议在上方选择单个期次后显示该期次专属列，当前按默认标准项展示
+            </div>
+          )}
+
+          {scoringView === "summary" ? (
         <div className="card-surface">
           {cohortId === "全部" && (
             <div className="surface-brand-soft px-4 py-2.5 border-b border-(--brand-soft-border) text-xs">
@@ -1250,7 +1943,7 @@ export default function PreServicePage() {
               </tr>
             </thead>
             <tbody className="max-lg:block max-lg:[&>tr]:block max-lg:[&>tr>td]:block divide-y divide-(--border-subtle)">
-              {filteredRows.length === 0 ? (
+              {scoringRows.length === 0 ? (
                 <tr>
                   <td colSpan={6}>
                     <EmptyState
@@ -1261,7 +1954,7 @@ export default function PreServicePage() {
                   </td>
                 </tr>
               ) : (
-                sections.map((section) => (
+                pageSections.map((section) => (
                   <React.Fragment key={section.key}>
                     {groupBy !== "none" && (
                       <tr>
@@ -1406,6 +2099,272 @@ export default function PreServicePage() {
               )}
             </tbody>
           </table>
+          {scoringRows.length > 0 && (
+            <div className="border-t border-(--border-subtle) px-4 py-3">
+              <Pager
+                page={scoringSafePage}
+                pages={scoringTotalPages}
+                total={scoringRows.length}
+                unit="人"
+                onPrev={() => setScoringPage(Math.max(1, scoringSafePage - 1))}
+                onNext={() => setScoringPage(Math.min(scoringTotalPages, scoringSafePage + 1))}
+              />
+            </div>
+          )}
+        </div>
+          ) : (
+            <div className="card-surface">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-max text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
+                      <th className="py-3 px-2 w-10">选</th>
+                      <th className="py-3 px-3 min-w-[190px]">学员</th>
+                      {activeTemplateItems.map((item) => (
+                        <th key={item.code} className="py-3 px-2 text-center whitespace-nowrap">
+                          <span className="block">{item.label}</span>
+                          <span className="block text-[10px] font-normal text-muted">
+                            满分 {item.maxScore}
+                          </span>
+                        </th>
+                      ))}
+                      <th className="py-3 px-2 text-center whitespace-nowrap">功底测</th>
+                      <th className="py-3 px-2 whitespace-nowrap">积分与资格</th>
+                      <th className="py-3 px-2 whitespace-nowrap">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-(--border-subtle)">
+                    {scoringRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={activeTemplateItems.length + 5}>
+                          <EmptyState
+                            illustration="garden"
+                            title="当前筛选下暂无学员"
+                            description="可调整搜索或筛选条件，或前往「学员分班」安排入营。"
+                          />
+                        </td>
+                      </tr>
+                    ) : (
+                      pageSections.map((section) => (
+                        <React.Fragment key={section.key}>
+                          {groupBy !== "none" && (
+                            <tr>
+                              <td colSpan={activeTemplateItems.length + 5}>
+                                <GroupHeader
+                                  kind={groupBy}
+                                  title={section.label}
+                                  count={section.items.length}
+                                  mode={section.mode}
+                                  status={section.status}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                          {section.items.map((r) => {
+                            const rowCohort = cohortFor(r);
+                            const direct = rowCohort?.template?.passMode === "none";
+                            const threshold = rowCohort?.pointsThreshold ?? 0;
+                            const passed = direct || Boolean(rowCohort && r.totalPoints >= threshold);
+                            const dropped = r.stage === "职前淘汰";
+                            const inCamp = r.stage === "职前培训中";
+                            const selected =
+                              inCamp && selectedScoringInCampIds.includes(r.teacherId);
+                            return (
+                              <tr
+                                key={r.teacherId}
+                                className={`align-top hover:bg-(--surface-hover)/60 ${
+                                  dropped ? "opacity-80" : ""
+                                }`}
+                              >
+                                <td className="py-2.5 px-2">
+                                  <TactileCheckbox
+                                    checked={selected}
+                                    disabled={!inCamp}
+                                    onChange={(checked) => toggleRowSelected(r.teacherId, checked)}
+                                    name={`选择${r.name}`}
+                                    className="items-center"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Link
+                                      href={`/teachers/${r.teacherId}?tab=preservice`}
+                                      className="font-bold hover:text-brand hover:underline"
+                                    >
+                                      {r.name}
+                                    </Link>
+                                    {dirtyIds.has(r.teacherId) && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-(--warm-text)">
+                                        <span
+                                          aria-hidden="true"
+                                          className="size-1.5 rounded-full bg-(--warm-color)"
+                                        />
+                                        未保存
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted">
+                                    <ProjectBadge
+                                      project={r.project}
+                                      size="xs"
+                                      className="max-w-full !whitespace-normal break-all"
+                                    />
+                                    <CohortBadge
+                                      kind="preservice"
+                                      name={rowCohort?.name}
+                                      mode={rowCohort?.mode}
+                                      size="xs"
+                                      className="max-w-full !whitespace-normal break-all"
+                                    />
+                                    <span>第{r.trainingRound}轮</span>
+                                  </div>
+                                  {primaryFor(r)}
+                                  {dropped && (
+                                    <StatusBadge tone="danger" label="未通过" className="mt-1" />
+                                  )}
+                                </td>
+                                {activeTemplateItems.map((item) => (
+                                  <td key={item.code} className="py-2.5 px-1.5 text-center">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={item.maxScore}
+                                      step={1}
+                                      disabled={!canScore || !inCamp}
+                                      value={r.scores[item.code] ?? 0}
+                                      data-grid-col={item.code}
+                                      aria-label={`${r.name} ${item.label}`}
+                                      title={
+                                        r.templateOnly.includes(item.code)
+                                          ? "模板预置分，请对照核对"
+                                          : undefined
+                                      }
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        const parsed = raw === "" ? 0 : Number(raw);
+                                        updateRowScoreById(
+                                          r.teacherId,
+                                          item.code,
+                                          Number.isFinite(parsed) ? parsed : 0,
+                                          item.maxScore,
+                                          activeTemplateItems
+                                        );
+                                      }}
+                                      onKeyDown={(e) => handleGridKeyDown(e, item.code)}
+                                      className={`input-refined w-14 px-1 py-1 text-center text-xs tabular-nums ${
+                                        r.templateOnly.includes(item.code)
+                                          ? "border-(--warm-border)"
+                                          : ""
+                                      }`}
+                                    />
+                                  </td>
+                                ))}
+                                <td className="py-2.5 px-1.5 text-center">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    disabled={!canScore || !inCamp}
+                                    value={r.subjectTestScore === "" ? "" : r.subjectTestScore}
+                                    data-grid-col="subjectTestScore"
+                                    aria-label={`${r.name} 功底测成绩`}
+                                    placeholder="待录"
+                                    onChange={(e) =>
+                                      updateSubjectScoreById(r.teacherId, e.target.value)
+                                    }
+                                    onKeyDown={(e) =>
+                                      handleGridKeyDown(e, "subjectTestScore")
+                                    }
+                                    className="input-refined w-16 px-1 py-1 text-center text-xs tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-2.5 px-2 whitespace-nowrap">
+                                  <div className="font-bold tabular-nums">
+                                    {direct
+                                      ? `${r.totalPoints} 分`
+                                      : `${r.totalPoints} / ${threshold} 分`}
+                                  </div>
+                                  <StatusBadge
+                                    className="mt-1"
+                                    tone={
+                                      dropped
+                                        ? "danger"
+                                        : !rowCohort
+                                          ? "neutral"
+                                          : direct || passed
+                                            ? "success"
+                                            : r.specialExamOverride
+                                              ? "brand"
+                                              : "danger"
+                                    }
+                                    label={
+                                      dropped
+                                        ? "已结束未通过"
+                                        : !rowCohort
+                                          ? "待核对"
+                                          : direct
+                                            ? "免门槛"
+                                            : passed
+                                              ? "已达标"
+                                              : r.specialExamOverride
+                                                ? "已特批"
+                                                : "未达标"
+                                    }
+                                  />
+                                  {inCamp && r.templateOnly.length > 0 && (
+                                    <div className="mt-1 text-[10px] text-muted">
+                                      含预置分待核
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2">
+                                  <div className="flex flex-col items-start gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDrawerId(r.teacherId)}
+                                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                                        canScore ? "btn-primary-glow" : "btn-secondary"
+                                      }`}
+                                    >
+                                      详细评价
+                                      <ChevronRight
+                                        className="w-3.5 h-3.5 inline ml-0.5"
+                                        aria-hidden="true"
+                                      />
+                                    </button>
+                                    {inCamp && (
+                                      <IssueActivationButton
+                                        teacherProfileId={r.teacherId}
+                                        name={r.name}
+                                      />
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </React.Fragment>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {scoringRows.length > 0 && (
+                <div className="border-t border-(--border-subtle) px-4 py-3">
+                  <Pager
+                    page={scoringSafePage}
+                    pages={scoringTotalPages}
+                    total={scoringRows.length}
+                    unit="人"
+                    onPrev={() => setScoringPage(Math.max(1, scoringSafePage - 1))}
+                    onNext={() =>
+                      setScoringPage(Math.min(scoringTotalPages, scoringSafePage + 1))
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1702,12 +2661,50 @@ export default function PreServicePage() {
               )}
             </div>
 
-            {pendingRetrain.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={pendingSearch}
+                  onChange={(e) => setPendingSearch(e.target.value)}
+                  placeholder="搜索姓名 / 项目"
+                  aria-label="搜索待入营学员姓名或项目"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              {canManageCohort && (
+                <>
+                  <button
+                    type="button"
+                    disabled={filteredPendingPool.length === 0}
+                    onClick={() => setSelectedPendingIds(filteredPendingPool.map((p) => p.id))}
+                    className="btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    全选当前候选
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedPendingIds.length === 0}
+                    onClick={() => setSelectedPendingIds([])}
+                    className="btn-secondary px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    清空选择
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="max-h-[460px] space-y-4 overflow-y-auto pr-1">
+            {pendingRetrainFiltered.length > 0 && (
               <div className="space-y-2">
                 <div className="surface-warm-soft text-xs font-bold flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> 二培待分班池（{pendingRetrain.length} 人，将保留前轮记录进入下一轮）
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> 二培待分班池（{pendingRetrainFiltered.length} 人，将保留前轮记录进入下一轮）
                 </div>
-                {pendingRetrain.map((p) => (
+                {pendingRetrainFiltered.map((p) => (
                   <TactileCheckbox
                     key={p.id}
                     checked={selectedPendingIds.includes(p.id)}
@@ -1733,16 +2730,20 @@ export default function PreServicePage() {
             )}
 
             <div className="space-y-2">
-              <div className="text-xs font-bold text-secondary">初试待入营池（{pendingWait.length} 人）</div>
-              {pendingWait.length === 0 ? (
+              <div className="text-xs font-bold text-secondary">初试待入营池（{pendingWaitFiltered.length} 人）</div>
+              {pendingWaitFiltered.length === 0 ? (
                 <EmptyState
                   compact
                   illustration="caught-up"
-                  title="暂无待入营候选人"
-                  description="招聘流程转入待入营阶段后会出现在这里。"
+                  title={pendingQuery ? "没有匹配的待入营候选人" : "暂无待入营候选人"}
+                  description={
+                    pendingQuery
+                      ? "可更换姓名或项目关键词后重试。"
+                      : "招聘流程转入待入营阶段后会出现在这里。"
+                  }
                 />
               ) : (
-                pendingWait.map((p) => (
+                pendingWaitFiltered.map((p) => (
                   <TactileCheckbox
                     key={p.id}
                     checked={selectedPendingIds.includes(p.id)}
@@ -1766,6 +2767,7 @@ export default function PreServicePage() {
                 ))
               )}
             </div>
+            </div>
           </BentoCard>
 
           {/* Right: 当前在营异动与撤回/恢复 */}
@@ -1773,15 +2775,65 @@ export default function PreServicePage() {
             <h2 className="font-bold text-sm">
               在营学员调度、误拉撤回与恢复在训（{filteredRows.length} 人）
             </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={enrollmentSearch}
+                  onChange={(e) => {
+                    setEnrollmentSearch(e.target.value);
+                    setEnrollmentPage(1);
+                  }}
+                  placeholder="搜索学员姓名"
+                  aria-label="搜索在营学员姓名"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <div
+                className="flex flex-wrap items-center gap-1.5"
+                role="group"
+                aria-label="按状态筛选在营学员"
+              >
+                {ENROLLMENT_STATUS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={enrollmentStatus === opt.value}
+                    onClick={() => {
+                      setEnrollmentStatus(opt.value);
+                      setEnrollmentPage(1);
+                    }}
+                    className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                      enrollmentStatus === opt.value
+                        ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
+                        : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {filteredRows.length === 0 ? (
               <EmptyState
                 illustration="garden"
                 title="当前期次暂无学员"
                 description="从左侧待入营池选择学员批量入营后，将在这里调度。"
               />
+            ) : enrollmentFiltered.length === 0 ? (
+              <EmptyState
+                illustration="garden"
+                title="没有符合筛选的学员"
+                description="可调整姓名搜索或状态筛选后重试。"
+              />
             ) : (
+              <>
               <div className="space-y-2.5">
-                {filteredRows.map((r) => (
+                {pagedEnrollmentRows.map((r) => (
                   <div
                     key={r.teacherId}
                     className="p-3 rounded-xl border border-(--border-subtle) surface-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
@@ -1871,6 +2923,21 @@ export default function PreServicePage() {
                   </div>
                 ))}
               </div>
+              <Pager
+                page={enrollmentSafePage}
+                pages={enrollmentTotalPages}
+                total={enrollmentFiltered.length}
+                unit="人"
+                onPrev={() =>
+                  setEnrollmentPage(Math.max(1, enrollmentSafePage - 1))
+                }
+                onNext={() =>
+                  setEnrollmentPage(
+                    Math.min(enrollmentTotalPages, enrollmentSafePage + 1)
+                  )
+                }
+              />
+              </>
             )}
           </BentoCard>
         </div>
@@ -1899,10 +2966,46 @@ export default function PreServicePage() {
                 <BookOpen className="w-4 h-4 text-brand" aria-hidden="true" />
                 {showMine ? (mine.data
                   ? "我负责 " + mine.data.assignedCount + " 人 · 待点评 " + mine.data.total + " 份"
-                  : "我负责的心得") : "学员培训心得提交列表（" + submissions.length + " 份）"}
+                  : "我负责的心得") : "学员培训心得提交列表（" + recentFilteredSubmissions.length + " 份）"}
               </h2>
               {showMine && <button type="button" className="btn-secondary text-xs" onClick={mine.reload}>刷新心得</button>}
             </div>
+            {!showMine && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={recentSearch}
+                    onChange={(e) => {
+                      setRecentSearch(e.target.value);
+                      setRecentPage(1);
+                    }}
+                    placeholder="搜索学员姓名"
+                    aria-label="搜索心得学员姓名"
+                    className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                  />
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={recentPendingOnly}
+                  onClick={() => {
+                    setRecentPendingOnly((prev) => !prev);
+                    setRecentPage(1);
+                  }}
+                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                    recentPendingOnly
+                      ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
+                      : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  仅看待处理
+                </button>
+              </div>
+            )}
             {showMine && (
               <div className="space-y-1 text-xs text-secondary wrap-anywhere">
                 <p>当前范围：{project === "全部" ? "全部授权项目" : project} · {cohortId === "全部"
@@ -1918,17 +3021,21 @@ export default function PreServicePage() {
               <div role="alert" className="surface-danger-soft rounded-xl p-3 text-xs">待点评心得加载失败，请点击刷新心得重试。</div>
             ) : showMine && !mine.data ? (
               <p role="status" className="text-secondary text-xs">正在核对待点评心得…</p>
-            ) : shownSubmissions.length === 0 ? (
+            ) : displayedSubmissions.length === 0 ? (
               <EmptyState
                 illustration="caught-up"
-                title={!showMine ? "暂无培训心得记录" : mine.data?.assignedCount ? "当前范围内暂无待点评心得" : "当前范围内还没有分配给你的新师"}
-                description={!showMine ? "学员在职前训练营提交心得后，将在这里等待审阅。"
+                title={!showMine
+                  ? (submissions.length > 0 ? "没有符合筛选的心得" : "暂无培训心得记录")
+                  : mine.data?.assignedCount ? "当前范围内暂无待点评心得" : "当前范围内还没有分配给你的新师"}
+                description={!showMine
+                  ? (submissions.length > 0 ? "可清空姓名搜索或关闭「仅看待处理」。"
+                    : "学员在职前训练营提交心得后，将在这里等待审阅。")
                   : mine.data?.assignedCount ? "你负责的新师提交新心得后，会出现在这里。"
                   : "可切换期次和项目，或联系师训主管核对安排。"}
               />
             ) : (
-              <div key={showMine ? "mine-" + minePage : "recent"} className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
-                {shownSubmissions.map((s) => (
+              <div key={showMine ? "mine-" + minePage : "recent-" + recentSafePage} className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+                {displayedSubmissions.map((s) => (
                   <BentoCard key={s.id} tone="subtle" padding="sm" className="text-xs space-y-2 wrap-anywhere">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -2013,22 +3120,68 @@ export default function PreServicePage() {
                   onClick={() => setMinePage(minePage + 1)}>下一页</button>
               </div>
             )}
+            {!showMine && recentFilteredSubmissions.length > 0 && (
+              <Pager
+                page={recentSafePage}
+                pages={recentTotalPages}
+                total={recentFilteredSubmissions.length}
+                unit="份"
+                onPrev={() => setRecentPage(Math.max(1, recentSafePage - 1))}
+                onNext={() => setRecentPage(Math.min(recentTotalPages, recentSafePage + 1))}
+              />
+            )}
           </BentoCard>
 
           <BentoCard className="space-y-3">
             <h2 className="font-bold text-sm flex items-center gap-1.5">
               <Calendar className="w-4 h-4 text-(--warm-color)" aria-hidden="true" />
-              职前在线请假审批（{leaveRequests.length} 条）
+              职前在线请假审批（{filteredLeaveRequests.length} 条）
             </h2>
-            {leaveRequests.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={leaveSearch}
+                  onChange={(e) => {
+                    setLeaveSearch(e.target.value);
+                    setLeavePage(1);
+                  }}
+                  placeholder="搜索学员姓名"
+                  aria-label="搜索请假学员姓名"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                aria-pressed={leavePendingOnly}
+                onClick={() => {
+                  setLeavePendingOnly((prev) => !prev);
+                  setLeavePage(1);
+                }}
+                className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                  leavePendingOnly
+                    ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
+                    : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                }`}
+              >
+                仅看待处理
+              </button>
+            </div>
+            {filteredLeaveRequests.length === 0 ? (
               <EmptyState
                 illustration="caught-up"
-                title="暂无请假申请"
-                description="学员提交请假申请后，将在这里等待审批。"
+                title={leaveRequests.length > 0 ? "没有符合筛选的请假申请" : "暂无请假申请"}
+                description={leaveRequests.length > 0
+                  ? "可清空姓名搜索或关闭「仅看待处理」。"
+                  : "学员提交请假申请后，将在这里等待审批。"}
               />
             ) : (
               <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
-                {leaveRequests.map((lv) => (
+                {pagedLeaveRequests.map((lv) => (
                   <BentoCard key={lv.id} tone="subtle" padding="sm" className="text-xs space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -2116,6 +3269,16 @@ export default function PreServicePage() {
                   </BentoCard>
                 ))}
               </div>
+            )}
+            {filteredLeaveRequests.length > 0 && (
+              <Pager
+                page={leaveSafePage}
+                pages={leaveTotalPages}
+                total={filteredLeaveRequests.length}
+                unit="条"
+                onPrev={() => setLeavePage(Math.max(1, leaveSafePage - 1))}
+                onNext={() => setLeavePage(Math.min(leaveTotalPages, leaveSafePage + 1))}
+              />
             )}
           </BentoCard>
           </div>
@@ -2371,7 +3534,24 @@ export default function PreServicePage() {
               {actionModal.type === "drop_out" && `中途退营 / 劝退：${actionModal.name}`}
               {actionModal.type === "mark_noshow" && `标记爽约未到：${actionModal.name}`}
               {actionModal.type === "override_exam_entry" && `低分特批参试：${actionModal.name}`}
+              {actionModal.type === "eliminate_below_threshold" &&
+                `未达标结案确认（${actionModal.teacherIds?.length ?? 1} 人）`}
             </h2>
+            {actionModal.type === "eliminate_below_threshold" && (
+              <div className="surface-danger-soft space-y-1 rounded-xl border border-(--danger-border) p-3 text-xs leading-5">
+                <p className="font-semibold">
+                  确认未通过并结束本期培训，结束后新师账号将停用
+                </p>
+                {(() => {
+                  const names = rows
+                    .filter((r) => (actionModal.teacherIds ?? []).includes(r.teacherId))
+                    .map((r) => r.name);
+                  return names.length > 0 ? (
+                    <p className="text-secondary">涉及学员：{names.join("、")}</p>
+                  ) : null;
+                })()}
+              </div>
+            )}
             {actionModal.type === "transfer_cohort" && (
               <SelectField
                 label="调入目标期次 *"
@@ -2390,13 +3570,19 @@ export default function PreServicePage() {
               </SelectField>
             )}
             <div>
-              <label className="text-secondary mb-1 block text-xs font-semibold">操作理由 *</label>
+              <label className="text-secondary mb-1 block text-xs font-semibold">
+                {actionModal.type === "eliminate_below_threshold" ? "未通过原因 *" : "操作理由 *"}
+              </label>
               <textarea
                 rows={3}
                 required
                 value={actionReason}
                 onChange={(e) => setActionReason(e.target.value)}
-                placeholder="请填写明确原因..."
+                placeholder={
+                  actionModal.type === "eliminate_below_threshold"
+                    ? "请填写未通过原因..."
+                    : "请填写明确原因..."
+                }
                 className="input-refined w-full px-3 py-2 text-sm"
               />
             </div>
@@ -2412,7 +3598,7 @@ export default function PreServicePage() {
                 type="submit"
                 className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
               >
-                确认执行
+                {actionModal.type === "eliminate_below_threshold" ? "确认结案" : "确认执行"}
               </button>
             </div>
           </form>
@@ -2745,6 +3931,18 @@ export default function PreServicePage() {
           </div>
         </form>
       </ModalPortal>
+
+      {canImportCandidates && (
+        <ContextualImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          title="导入新师名单"
+          subtitle="支持候选人名单批量导入；导入后会自动刷新当前期次的学员名单。"
+          allowedKinds={["candidates"]}
+          defaultKind="candidates"
+          onImported={() => load(cohortId)}
+        />
+      )}
     </PageWrapper>
   );
 }
