@@ -870,6 +870,7 @@ export async function DELETE(
       );
     }
 
+    await prisma.systemConfig.deleteMany({ where: { id: `teacher_eval:${id}` } });
     await prisma.user.deleteMany({ where: { teacherProfileId: id } });
     await prisma.teacherProfile.delete({ where: { id } });
     return NextResponse.json({ ok: true });

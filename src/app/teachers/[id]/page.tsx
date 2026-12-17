@@ -11,6 +11,10 @@ import {graduateStatuses, majorTypes, schoolTypes, knownCategory} from "@/lib/hi
 
 import { GrowthPlan } from "@/components/GrowthPlan";
 import { TeacherGrowthBoard } from "@/components/TeacherGrowthBoard";
+import { CandidateEvalBriefCard, CandidateEvalBriefModal } from "@/components/CandidateEvalBriefModal";
+import { TeacherEvalExtrasDrawer } from "@/components/TeacherEvalExtrasDrawer";
+import { buildCandidateEvalBrief } from "@/lib/candidate-eval-brief";
+import { EMPTY_TEACHER_EVAL_EXTRAS, type TeacherEvalExtras } from "@/lib/teacher-eval-extras";
 import { DossierInteractionCard } from "@/components/DossierInteractionCard";
 import type { DossierInteraction } from "@/lib/dossier-interaction";
 
@@ -465,6 +469,10 @@ export default function TeacherDossierPage() {
     notes: "",
   });
   const [showEditProfile, setShowEditProfile] = useState(false);
+  const [evalExtras, setEvalExtras] = useState<TeacherEvalExtras>(EMPTY_TEACHER_EVAL_EXTRAS);
+  const [evalExtrasCanEdit, setEvalExtrasCanEdit] = useState(false);
+  const [showEvalBriefModal, setShowEvalBriefModal] = useState(false);
+  const [showEvalExtrasDrawer, setShowEvalExtrasDrawer] = useState(false);
   const [profileForm, setProfileForm] = useState({
     name: "",
     gender: "待补录",
@@ -687,6 +695,8 @@ export default function TeacherDossierPage() {
   useEffect(() => {
     setTeacher(null);
     setShowEditProfile(false);
+    setShowEvalBriefModal(false);
+    setShowEvalExtrasDrawer(false);
     tabInitRef.current = false;
     requestedRecord.current = null;
     load();
@@ -696,6 +706,31 @@ export default function TeacherDossierPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  useEffect(() => {
+    const viewingSelf = Boolean(user && hasRole("new_teacher") && user.teacherProfileId === id);
+    if (!user || viewingSelf) {
+      setEvalExtras(EMPTY_TEACHER_EVAL_EXTRAS);
+      setEvalExtrasCanEdit(false);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/teachers/${id}/eval-extras`, { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (data.extras) setEvalExtras(data.extras as TeacherEvalExtras);
+        setEvalExtrasCanEdit(Boolean(data.canEdit));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, user?.id, user?.teacherProfileId]);
 
   useEffect(() => {
     if (!teacher || teacher.id !== id || !user || tabInitRef.current) return;
@@ -737,6 +772,29 @@ export default function TeacherDossierPage() {
 
   const ownProfile = hasRole("new_teacher") && user.teacherProfileId === teacher.id;
   const showSensitive = !ownProfile && can("view_sensitive_gpi");
+  const handleTogglePreOfferCheck = async (itemId: string) => {
+    if (ownProfile) return;
+    const baseChecks =
+      evalExtras.preOfferChecks.length > 0
+        ? evalExtras.preOfferChecks
+        : buildCandidateEvalBrief(
+            { ...teacher, evalExtras },
+            { showSensitiveGpi: showSensitive }
+          ).actionClosure.preOfferChecks;
+    const nextChecks = baseChecks.map((item) =>
+      item.id === itemId ? { ...item, done: !item.done } : item
+    );
+    const res = await fetch(`/api/teachers/${teacher.id}/eval-extras`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...evalExtras, preOfferChecks: nextChecks }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || "更新录用前核实状态失败");
+    }
+    if (data.extras) setEvalExtras(data.extras as TeacherEvalExtras);
+  };
   const threshold = teacher.cohort?.pointsThreshold ?? config.pointsThreshold ?? 50;
   const risks = getTeacherRiskBadges(teacher, user.roles, showSensitive, threshold);
   const latestMetrics = teacher.teachingMetrics[0];
@@ -1623,6 +1681,15 @@ export default function TeacherDossierPage() {
           {tab === "profile" && (
             <div className="space-y-6">
               <TeacherGrowthBoard teacher={teacher} audience={ownProfile ? "teacher" : "staff"} />
+              {!ownProfile && (
+                <CandidateEvalBriefCard
+                  teacher={teacher}
+                  extras={evalExtras}
+                  showSensitiveGpi={showSensitive}
+                  onOpenModal={() => setShowEvalBriefModal(true)}
+                  onOpenDrawer={evalExtrasCanEdit ? () => setShowEvalExtrasDrawer(true) : undefined}
+                />
+              )}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="card-surface p-6 space-y-4">
                 <div className="flex items-center justify-between">
@@ -3982,6 +4049,35 @@ export default function TeacherDossierPage() {
           </div>
         </form>
       </ModalPortal>
+      {!ownProfile && (
+        <>
+          <CandidateEvalBriefModal
+            open={showEvalBriefModal}
+            onClose={() => setShowEvalBriefModal(false)}
+            teacher={teacher}
+            extras={evalExtras}
+            showSensitiveGpi={showSensitive}
+            onOpenExtrasDrawer={
+              evalExtrasCanEdit
+                ? () => {
+                    setShowEvalBriefModal(false);
+                    setShowEvalExtrasDrawer(true);
+                  }
+                : undefined
+            }
+            onTogglePreOfferCheck={evalExtrasCanEdit ? handleTogglePreOfferCheck : undefined}
+          />
+          <TeacherEvalExtrasDrawer
+            open={showEvalExtrasDrawer}
+            onClose={() => setShowEvalExtrasDrawer(false)}
+            teacherId={teacher.id}
+            teacherName={teacher.name}
+            initialExtras={evalExtras}
+            canEdit={evalExtrasCanEdit}
+            onSaved={(saved) => setEvalExtras(saved)}
+          />
+        </>
+      )}
     </PageWrapper>
   );
 }

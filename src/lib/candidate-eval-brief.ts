@@ -1,69 +1,24 @@
 import { CHURN_STAGES, parseStringListJson } from "./domain";
 import { displayStageLabel } from "./ui-copy";
+import type {
+  AiInterviewEval,
+  PreOfferCheckCategory,
+  PreOfferCheckItem,
+  TeacherEvalExtras,
+  TrialVideoReview,
+  VideoReviewSegment,
+  VideoSegmentKind,
+} from "./teacher-eval-extras";
 
-/**
- * 共享补充评价结构。
- * 当前分支尚未合入 Track C 的 teacher-eval-extras，先在此声明结构完全兼容的类型，
- * 合并后可直接改为从 `@/lib/teacher-eval-extras` 引入同名类型。
- */
-export interface AiInterviewEval {
-  englishScore?: number | null;
-  mandarinScore?: number | null;
-  behaviorScore?: number | null;
-  communicationScore?: number | null;
-  logicScore?: number | null;
-  resilienceScore?: number | null;
-  recommendation?: string;
-  stabilityFlag?: boolean;
-  stabilityNote?: string;
-  strengths?: string;
-  watchSummary?: string;
-  updatedAt?: string;
-}
-
-export type VideoSegmentKind = "朗诵环节" | "展课环节" | "答辩环节";
-
-export interface VideoReviewSegment {
-  kind: VideoSegmentKind;
-  startTime: string;
-  endTime: string;
-  clipUrl?: string;
-  missingSegment?: boolean;
-  contentSummary?: string;
-  strengths?: string;
-  focusWatch?: string;
-}
-
-export interface TrialVideoReview {
-  videoUrl?: string;
-  durationText?: string;
-  lessonTitle?: string;
-  overallSummary?: string;
-  segments: VideoReviewSegment[];
-}
-
-export type PreOfferCheckCategory =
-  | "稳定性"
-  | "学科功底"
-  | "资质核验"
-  | "课堂试讲"
-  | "其他";
-
-export interface PreOfferCheckItem {
-  id: string;
-  category: PreOfferCheckCategory;
-  title: string;
-  done: boolean;
-  note?: string;
-}
-
-export interface TeacherEvalExtras {
-  aiInterview?: AiInterviewEval | null;
-  videoReview?: TrialVideoReview | null;
-  preOfferChecks: PreOfferCheckItem[];
-  updatedAt?: string;
-  updatedBy?: string;
-}
+export type {
+  AiInterviewEval,
+  PreOfferCheckCategory,
+  PreOfferCheckItem,
+  TeacherEvalExtras,
+  TrialVideoReview,
+  VideoReviewSegment,
+  VideoSegmentKind,
+};
 
 export type CandidateEvalVerdictStatus =
   | "建议推进"

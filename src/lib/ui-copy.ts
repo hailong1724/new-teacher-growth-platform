@@ -84,6 +84,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   delete_teacher: "删除未入职档案",
   revoke_churn: "撤销离职登记",
   update_churn: "更正离职信息",
+  export_eval_brief: "打印/导出内部综合评估简报",
+  update_eval_extras: "更新 AI 面试与视频审核记录",
 };
 
 /**
