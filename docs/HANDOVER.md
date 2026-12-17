@@ -573,3 +573,20 @@ PostgreSQL 发布使用[独立构建上下文和版本化迁移](RELEASE_READINE
   - 通过 Apple Vision OCR 提取 `FYQ1往期` 252 份 PDF（126 简版 + 126 升级版；原目录只读未改动），按 `(规范化期次, 姓名)` 精确回填 **122 名唯一往期候选人** 至 `AssessmentRecord`（121 更新 + 1 新建；推荐等级/风险等级/基础分 122/122、风险明细 119/122、胜任力 121/122、抗压性 77/122），全库已录入数值测评覆盖达 `137 / 179` 人。
 
 **本轮整体验收**：271 项单元测试、`tsc --noEmit`、`npm run build`（59/59 路由）、`dashboard-flow.mjs`、`training-integrity-flow.mjs`、`role-handoff-flow.mjs`、`role-account-flow.mjs` 全部通过；UX 静态扫描 0 原生弹窗、0 UI 禁用词、0 `oklch(` 与设置页硬编码浅色类；本机 `http://localhost:3099` 浏览器实测覆盖 `wangxinrui`（`/analytics?view=hiring`、司晗/杨蕊铭档案）、`linxiaoqing`（`/my-growth`）、`peiweisen`（`/final-exam`）与 `admin`（`/settings/rules` 模块开关切换、仅记一条模块审计、恢复默认全流程模式），双主题（`sprout`/`ink`）与桌面 `1440×900` / 移动 `390×844` 均 0 横向溢出、0 控制台错误、0 5xx 响应。
+
+### 7.47 业务实践吸收升级：分项目雷达画像、一页式评估简报与 AI/视频三环节（2026-12-17）
+
+吸收业务师训团队实践成果（四项目雷达对比画像与单人综合评估模板）并遵循《[BIZ_UPGRADE_PLAN.md](./BIZ_UPGRADE_PLAN.md)》通过 `/local-agent-dispatch` 三路并行实现（Track A/B `claude`、Track C `dsh`），零数据库 Schema 变更（43 表不变）：
+
+- **Track A · 分项目雷达对比、到岗前退出归因与选人面试尺子**（`src/lib/hiring-standards.ts`、`src/app/api/analytics/hiring-standards/route.ts`、`src/app/api/analytics/hiring-portrait/route.ts`、`src/components/analytics/ProjectRadarCompareSection.tsx`、`src/components/analytics/HiringPortraitPanel.tsx`）：
+  - `/analytics?view=hiring` 重构为三个子页签：「留存与转正规律」「分项目能力对比与流失前因」「选人标准与面试尺子」。
+  - 四个项目（双语故事 / 宝贝素养 / 科学素养 / 人文素养）独立 6 维 SVG 双层雷达对比（「理想模型」vs「当前实测」），严格保证不足 5 人或缺少考察证据的维度显示 `actualScore: null`（「暂缺考察记录」），缺失轴不跨区误连线，不把未考察折算为低分。
+  - 新增「到岗前与培训期退出原因分布」（爽约/退营/调期/放弃入职归因，同样执行 `< 5` 人隐私隐去与合并）及「筛选与面试参考边界表」；授权角色（系统配置权限及 `director` / `hr_lead` / `training_lead`）可通过 `SlideDrawer` 维护选人标准与 5 道行为面试题（存储于 `SystemConfig(id="hiring_standards")`）。
+- **Track B · 一页式内部综合评估简报与打印门禁**（`src/lib/candidate-eval-brief.ts`、`src/components/CandidateEvalBriefModal.tsx`）：
+  - 在 `/teachers/[id]` 档案「基本概况」面向团队内部新增 `CandidateEvalBriefCard` 与 `CandidateEvalBriefModal`（明确标注「仅内部可见，新师不可见」）：不合成主观加权总分、不输出手机/住址/亲属/前上级等高敏 PII；输出结论先行头卡、7 项材料完整性、岗位匹配度四态参考、4 类跨源反差提醒（「用得好 ≠ 教得深」「成人沟通 ≠ 低幼课堂」「稳定性优先核实」「培训评价缺失」）及「录用前待核实 → 入职 1–4 周带教重点 → 转正重点核验」三段闭环。
+  - 打印走独立 `createPortal` 打印根节点并前置「先审计后打印」门禁（调用 `POST /api/teachers/[id]/eval-extras` `{ action: "print_brief" }` 写 `SensitiveAuditLog(action="export_eval_brief")` 失败则阻止打印）。
+- **Track C · AI 面试机评、终试视频三环节书签与录用前清单**（`src/lib/teacher-eval-extras.ts`、`src/app/api/teachers/[id]/eval-extras/route.ts`、`src/components/TeacherEvalExtrasDrawer.tsx`、`src/app/teachers/[id]/page.tsx`、`src/app/api/teachers/[id]/route.ts`、`src/lib/ui-copy.ts`）：
+  - 零迁移存储于 `SystemConfig(id="teacher_eval:" + teacherId)`，删除未入职档案时同步清理；提供粘贴 AI 面试文本一键解析、仅允许完整 `http://`/`https://` 的终试视频及「朗诵环节 / 展课环节 / 答辩环节」时间码书签，以及与简报联动的录用前核实清单。
+  - 服务端按项目细粒度权限隔离，对 `new_teacher` 或绑定本人的 `teacherProfileId` 强制返回 `403`；前端跨人切换即刻清零旧态、并发勾选串行防覆盖、空占位记录归零不误计入材料完整度。
+
+**整体验收**：独立 `pro` 跨模型 diff 审校后全部修复落地；**287 项单元测试**、`tsc --noEmit`、`npm run build`（60/60 路由）、`dashboard-flow.mjs`、`training-integrity-flow.mjs`、`role-handoff-flow.mjs`、`role-account-flow.mjs` 全绿，UX 静态扫描 0 违规；本机 `http://localhost:3099` 浏览器实测覆盖 `wangxinrui`（三子页签、标准抽屉保存还原、`司晗` AI/视频/清单录入、打印前审计接口 `200` 落盘、`3 / 7` 完整度与无 `0 年毕业`）与 `linxiaoqing`（`/my-growth`、本人档案隐藏及 `/eval-extras` 403 拦截），`sprout` / `ink` 双主题及 `1440×900` / `390×844` 均 0 横向溢出、0 控制台错误、0 5xx 响应。
