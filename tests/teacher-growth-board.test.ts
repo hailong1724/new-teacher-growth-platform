@@ -182,3 +182,53 @@ test("空档案与待录入阶段：如实返回暂未录入，不捏造合格�
   assert.equal(pending.regularizationChecklist[0].current, true);
   assert.equal(pending.regularizationChecklist[0].done, false);
 });
+
+test("隐私与状态边界：新师端始终隐藏导师转正寄语与未公开终试，离退阶段不误判为已转正", () => {
+  const regularizedTeacherView = buildTeacherGrowthBoard(
+    {
+      ...historicalCandidate,
+      probationReview: {
+        status: "已锁定",
+        mentorRecommend: "建议转正",
+        mentorComment: "内部寄语仅团队可见，不应泄露给新师端",
+      },
+    },
+    "teacher"
+  );
+  assert.ok(!regularizedTeacherView.strengths.includes("内部寄语仅团队可见，不应泄露给新师端"));
+  assert.doesNotMatch(JSON.stringify(regularizedTeacherView), /内部寄语/);
+  // 新师端没有 examFeedback 时不读取 internal finalExams 的评分维度与通过状态
+  assert.equal(regularizedTeacherView.dimensions[0].hasEvidence, false);
+
+  const staffView = buildTeacherGrowthBoard(
+    {
+      ...historicalCandidate,
+      probationReview: {
+        status: "已锁定",
+        mentorRecommend: "建议转正",
+        mentorComment: "内部寄语仅团队可见，不应泄露给新师端",
+      },
+    },
+    "staff"
+  );
+  assert.ok(staffView.strengths.includes("内部寄语仅团队可见，不应泄露给新师端"));
+
+  const terminatedTeacher = buildTeacherGrowthBoard(
+    {
+      id: "ended-1",
+      name: "未转正离任教师",
+      stage: "试用期淘汰",
+      onboardDate: "2026-06-01",
+      finalDecisionStatus: "通过",
+      probationReview: {
+        status: "已锁定",
+        mentorRecommend: "",
+      },
+      finalExams: [],
+      mentorshipLogs: [],
+      teachingMetrics: [],
+    },
+    "staff"
+  );
+  assert.equal(terminatedTeacher.regularizationChecklist.at(-1)?.done, false);
+});

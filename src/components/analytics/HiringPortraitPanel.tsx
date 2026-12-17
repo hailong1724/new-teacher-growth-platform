@@ -238,8 +238,12 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                 : summary.maturityLevel === "developing"
                   ? "brand"
                   : "warm";
-            const hasLowSampleGroup = data.patterns.some((row) => row.lowSample);
+            const suppressedCount = data.suppressedPatternCount ?? 0;
             const unlinked = data.unlinkedChurnBreakdown;
+            const unlinkedHasVisibleItems =
+              unlinked.schoolTags.length > 0 ||
+              unlinked.graduateStatus.length > 0 ||
+              unlinked.leaveReasons.length > 0;
 
             return (
               <>
@@ -288,7 +292,7 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                       </div>
                     </div>
                     <div className="col-span-2 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-2.5 sm:col-span-1">
-                      <div className="text-secondary">已转正或获评优秀</div>
+                      <div className="text-secondary">已顺利转正</div>
                       <div className="mt-1 text-lg font-extrabold text-(--growth-text)">
                         {summary.regularizedCount} 人
                       </div>
@@ -323,11 +327,11 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                     </p>
                   )}
 
-                  {hasLowSampleGroup && (
+                  {suppressedCount > 0 && (
                     <div className="flex items-start gap-1.5 text-xs text-secondary">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-(--warm-text)" />
                       <span>
-                        部分组合人数不足 {MIN_GROUP_SIZE} 人，已标为初步参考，建议等人多一点再据此调整招聘判断。
+                        为避免少数个案被单独贴标签，{suppressedCount} 组人数少于 {MIN_GROUP_SIZE} 人的特征已自动隐去，等人多一点后再展示。
                       </span>
                     </div>
                   )}
@@ -401,11 +405,17 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                       <p className="leading-relaxed text-secondary">
                         这些历史记录只用于观察招聘来源的整体分布，不用于评价任何个人。
                       </p>
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                        <BreakdownGroup title="院校层次" items={unlinked.schoolTags} />
-                        <BreakdownGroup title="毕业状态" items={unlinked.graduateStatus} />
-                        <BreakdownGroup title="主要原因" items={unlinked.leaveReasons} />
-                      </div>
+                      {unlinkedHasVisibleItems ? (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <BreakdownGroup title="院校层次" items={unlinked.schoolTags} />
+                          <BreakdownGroup title="毕业状态" items={unlinked.graduateStatus} />
+                          <BreakdownGroup title="主要原因" items={unlinked.leaveReasons} />
+                        </div>
+                      ) : (
+                        <p className="text-secondary">
+                          该部分记录不足 {MIN_GROUP_SIZE} 条或单一标签人数过少，暂不展开细分。
+                        </p>
+                      )}
                     </div>
                   )}
                 </BentoCard>

@@ -265,17 +265,18 @@ function MyGrowthContent() {
     adaptationCheck: true,
     focusedNewTeacherMode: false,
   });
+  const [moduleFlagsLoaded, setModuleFlagsLoaded] = useState(false);
 
   const { user } = useAuth();
   const openSupport = (id?: string) => {
-    if (!moduleFlags.supportDesk) return;
+    if (!moduleFlagsLoaded || !moduleFlags.supportDesk) return;
     setTab("tools");
     router.replace(teacherSupportHref(id), { scroll: false });
     window.setTimeout(() => document.getElementById("my-support-tickets")?.scrollIntoView({ block: "start" }), 80);
   };
   useEffect(() => {
-    if (requestedTicket && moduleFlags.supportDesk) setTab("tools");
-  }, [requestedTicket, moduleFlags.supportDesk]);
+    if (requestedTicket && moduleFlagsLoaded && moduleFlags.supportDesk) setTab("tools");
+  }, [requestedTicket, moduleFlagsLoaded, moduleFlags.supportDesk]);
   const located = !!requestedReply && me?.id === user?.teacherProfileId &&
     me?.mentorshipLogs.some(l => l.id === requestedReply && l.logType === "新师自打卡" && !!l.mentorReply);
   useEffect(() => {
@@ -368,13 +369,15 @@ function MyGrowthContent() {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setModuleFlagsLoaded(true));
   }, []);
 
-  const showToolsTab = moduleFlags.supportDesk || !moduleFlags.focusedNewTeacherMode;
+  const showToolsTab =
+    moduleFlagsLoaded && (moduleFlags.supportDesk || !moduleFlags.focusedNewTeacherMode);
   useEffect(() => {
-    if (tab === "tools" && !showToolsTab) setTab("today");
-  }, [tab, showToolsTab]);
+    if (moduleFlagsLoaded && tab === "tools" && !showToolsTab) setTab("today");
+  }, [moduleFlagsLoaded, tab, showToolsTab]);
 
   const meId = me?.id;
   useEffect(() => {
@@ -661,10 +664,10 @@ function MyGrowthContent() {
   const heroShowMilestone =
     isOnboardedStage && (scores?.points==null || me.stage === "独立阶段");
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
-  const showCampHighlight = moduleFlags.onboardingCamp;
-  const showAdaptationCheck = moduleFlags.adaptationCheck;
-  const showSupportDesk = moduleFlags.supportDesk;
-  const focusedNewTeacherMode = moduleFlags.focusedNewTeacherMode;
+  const showCampHighlight = moduleFlagsLoaded && moduleFlags.onboardingCamp;
+  const showAdaptationCheck = moduleFlagsLoaded && moduleFlags.adaptationCheck;
+  const showSupportDesk = moduleFlagsLoaded && moduleFlags.supportDesk;
+  const focusedNewTeacherMode = moduleFlagsLoaded && moduleFlags.focusedNewTeacherMode;
   const prepDoneCount = prepDone.filter(Boolean).length;
   const myResources = resources.filter(
     (r) => r.project === "全部" || r.project === me.project

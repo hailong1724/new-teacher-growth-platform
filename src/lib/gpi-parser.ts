@@ -220,17 +220,22 @@ function parsePrecedingScore(raw: string): number | undefined {
   if (raw.includes(".")) return parseBoundedScore(raw);
   const val = Number(raw);
   if (!Number.isFinite(val)) return undefined;
-  if (/^[0-9]{2}$/.test(raw) && val >= 10 && val <= 99) {
+  if (/^[0-9]{2}$/.test(raw) && val > 10 && val <= 99) {
     return Number((val / 10).toFixed(1));
   }
   return parseBoundedScore(raw);
 }
 
-function matchScoreForLabel(text: string, label: string): number | undefined {
+function matchScoreForLabel(
+  text: string,
+  label: string,
+  options: { allowPrecedingScore?: boolean } = {}
+): number | undefined {
   const esc = escapeRegExp(label);
-  // 1) 维度名与分值在同一行：如 "抗压性 | 7.9"、"教师基础分：5.9"（保持拒绝 -3 等负数）
+  const trailingOk = "(?=$|[\\s|｜,，;；分。])(?![ \\t]*[年月天日倍/%％\\-－次人页名项条万千])";
+  // 1) 维度名与分值在同一行：如 "抗压性 | 7.9"、"教师基础分：5.9"（拒绝 -3 等负数，以及日期/百分比/比率误匹配）
   const labelSameLine = new RegExp(
-    `${esc}[ \\t]*[:：|｜]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)`,
+    `(?:^|[\\n\\r|｜,，;； \\t])${esc}[ \\t]*[:：|｜]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)${trailingOk}`,
     "i"
   );
   const m1 = labelSameLine.exec(text);
@@ -241,7 +246,7 @@ function matchScoreForLabel(text: string, label: string): number | undefined {
 
   // 1b) PDF 文本流里标签与纯分值分处相邻两行：如 "抗压性\n7.5"
   const labelNextLine = new RegExp(
-    `${esc}[ \\t]*(?:[:：|｜][ \\t]*)?\\n[ \\t]*[|｜:：]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)(?=$|[\\s|｜,，;；])`,
+    `${esc}[ \\t]*(?:[:：|｜][ \\t]*)?\\n[ \\t]*[|｜:：]?[ \\t]*([0-9]+(?:\\.[0-9]+)?)(?=$|[\\s|｜,，;；。])(?![ \\t]*[年月天日倍/%％\\-－次人页名项条万千])`,
     "i"
   );
   const m1b = labelNextLine.exec(text);
@@ -250,20 +255,28 @@ function matchScoreForLabel(text: string, label: string): number | undefined {
     if (val !== undefined) return val;
   }
 
-  // 2) 分值在前（同一行）：如 macOS Vision OCR 常见的 "9.5同理心"、"98支持性"
+  if (!options.allowPrecedingScore) {
+    return undefined;
+  }
+
+  // 2) 分值在前（同一行）：如 macOS Vision OCR 常见的 "9.5同理心"、"98支持性"、"10抗压性"（排除 "1| 教师基础" 目录编号）
   const scoreSameLine = new RegExp(
-    `(?:^|[\\n\\r|｜,，;； \\t])([0-9]+(?:\\.[0-9]+)?)[ \\t]*(?:分[ \\t]*)?[|｜:：]?[ \\t]*(?:[*＊])?${esc}`,
-    "i"
+    `(?:^|[\\n\\r|｜,，;； \\t])([0-9]+(?:\\.[0-9]+)?)[ \\t]*(?:分[ \\t]*)?(?:[:：]|(?<!^[0-9])[|｜])?[ \\t]*(?:[*＊])?${esc}(?=$|[\\s|｜,，;；\\n。])`,
+    "im"
   );
   const m2 = scoreSameLine.exec(text);
   if (m2) {
-    const val = parsePrecedingScore(m2[1]);
-    if (val !== undefined) return val;
+    const sepTail = m2[0].slice(m2[0].indexOf(m2[1]) + m2[1].length);
+    const isSingleDigitSectionNum = /^[0-9]$/.test(m2[1]) && /^[ \t]*[|｜]/.test(sepTail);
+    if (!isSingleDigitSectionNum) {
+      const val = parsePrecedingScore(m2[1]);
+      if (val !== undefined) return val;
+    }
   }
 
   // 2b) 分值独立成行、维度名在下一行：如 "9.5\n同理心"
   const scoreAboveLine = new RegExp(
-    `(?:^|\\n)[ \\t]*([0-9]+(?:\\.[0-9]+)?)[ \\t]*\\n[ \\t]*(?:[*＊])?${esc}`,
+    `(?:^|\\n)[ \\t]*([0-9]+(?:\\.[0-9]+)?)[ \\t]*\\n[ \\t]*(?:[*＊])?${esc}(?=$|[\\s|｜,，;；\\n。])`,
     "i"
   );
   const m2b = scoreAboveLine.exec(text);
@@ -275,27 +288,47 @@ function matchScoreForLabel(text: string, label: string): number | undefined {
 }
 
 const RECOMMENDATION_LABEL_RE =
-  /(?:推荐等级|推荐程度|推荐结论|综合建议|教师岗推荐建议|推荐建议)\s*[:：|｜]?\s*(强烈推荐|比较推荐|谨慎推荐|不推荐)/g;
-const RECOMMENDATION_GRADE_RE = /(强烈推荐|比较推荐|谨慎推荐|不推荐)/g;
+  /(?:推荐等级|推荐程度|推荐结论|综合建议|教师岗推荐建议|推荐建议)[ \t]*[:：|｜]?[ \t]*\n?[ \t]*(强烈推荐|比较推荐|一般推荐|谨慎推荐|不推荐)/g;
+const RECOMMENDATION_GRADE_RE = /(强烈推荐|比较推荐|一般推荐|谨慎推荐|不推荐)/g;
 const RISK_PATTERNS: RegExp[] = [
-  /(?:心理风险等级|心理风险|风险等级)\s*[:：|｜]?\s*(高|中|低)/g,
-  /心理风险\s*[|｜]\s*(高|中|低)/g,
-  /心理风险测验\s*[|｜]?\s*整体风险等级\s*[:：|｜]?\s*(高|中|低)/g,
-  /整体风险等级为\s*(高|中|低)/g,
+  /(?:心理风险等级|风险等级)[ \t]*[:：|｜]?[ \t]*\n?[ \t]*(较高|中等|较低|高|中|低)(?=$|[\s|｜/／、,，。；;])/g,
+  /心理风险(?:测验)?[ \t]*[|｜]?[ \t]*(?:整体风险等级[ \t]*[:：|｜]?[ \t]*)?\n?[ \t]*(较高|中等|较低|高|中|低)(?=$|[\s|｜/／、,，。；;])/g,
+  /整体风险等级(?:为)?[ \t]*[:：|｜]?[ \t]*\n?[ \t]*(较高|中等|较低|高|中|低)(?=$|[\s|｜/／、,，。；;])/g,
 ];
-const RISK_LEVEL_TOKEN_RE = /(?:^|[\s|｜/／、,，:：])([高中低])(?=[\s|｜/／、,，]|$)/g;
+const RISK_LEVEL_TOKEN_RE = /(?:^|[\s|｜/／、,，:：])(较高|中等|较低|[高中低])(?=$|[\s|｜/／、,，。；;])/g;
+
+function normalizeRecommendationGrade(raw: string): string {
+  return raw === "一般推荐" ? "谨慎推荐" : raw;
+}
+
+function normalizeRiskGrade(raw: string): string {
+  if (raw === "较高") return "高";
+  if (raw === "中等") return "中";
+  if (raw === "较低") return "低";
+  return raw;
+}
+
+function sliceLineSpan(text: string, matchStart: number, matchEnd: number): string {
+  const prevNl = text.lastIndexOf("\n", matchStart);
+  const blockStart = prevNl === -1 ? 0 : prevNl + 1;
+  const nextNl = text.indexOf("\n", Math.max(matchStart, matchEnd));
+  return text.slice(blockStart, nextNl === -1 ? undefined : nextNl);
+}
 
 function extractRecommendation(normalized: string): string {
-  // A blank scan or a legend listing all grades is not a recommendation.
+  // 空白模板或把四个等级并列写成图例的行不视为已作答结论
   const candidates = new Set<string>();
   let ambiguous = false;
   for (const m of normalized.matchAll(RECOMMENDATION_LABEL_RE)) {
     const start = m.index ?? 0;
-    const lineEnd = normalized.indexOf("\n", start);
-    const line = normalized.slice(start, lineEnd === -1 ? undefined : lineEnd);
-    const lineGrades = new Set(Array.from(line.matchAll(RECOMMENDATION_GRADE_RE), (x) => x[1]));
-    if (lineGrades.size > 1) ambiguous = true;
-    candidates.add(m[1]);
+    const span = sliceLineSpan(normalized, start, start + m[0].length);
+    const spanGrades = new Set(
+      Array.from(span.matchAll(RECOMMENDATION_GRADE_RE), (x) =>
+        normalizeRecommendationGrade(x[1])
+      )
+    );
+    if (spanGrades.size > 1) ambiguous = true;
+    candidates.add(normalizeRecommendationGrade(m[1]));
   }
   return !ambiguous && candidates.size === 1 ? [...candidates][0] : "";
 }
@@ -305,19 +338,54 @@ function extractRiskLevel(normalized: string): string {
   let ambiguous = false;
   for (const re of RISK_PATTERNS) {
     for (const m of normalized.matchAll(re)) {
-      const value = m[1];
+      const value = normalizeRiskGrade(m[1]);
       const start = m.index ?? 0;
-      const lineEnd = normalized.indexOf("\n", start);
-      const line = normalized.slice(start, lineEnd === -1 ? undefined : lineEnd);
-      const lineTokens = new Set<string>([value]);
-      for (const tm of line.matchAll(RISK_LEVEL_TOKEN_RE)) {
-        lineTokens.add(tm[1]);
+      const span = sliceLineSpan(normalized, start, start + m[0].length);
+      const spanTokens = new Set<string>([value]);
+      for (const tm of span.matchAll(RISK_LEVEL_TOKEN_RE)) {
+        spanTokens.add(normalizeRiskGrade(tm[1]));
       }
-      if (lineTokens.size > 1) ambiguous = true;
+      if (spanTokens.size > 1) ambiguous = true;
       candidates.add(value);
     }
   }
   return !ambiguous && candidates.size === 1 ? [...candidates][0] : "";
+}
+
+function extractVerticalRiskTable(normalized: string): Record<string, number> {
+  const lines = normalized
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const expected = RISK_KEYS.map((key) => key.replace(/^[*＊]/, ""));
+  const out: Record<string, number> = {};
+
+  for (let i = 0; i + RISK_KEYS.length * 2 <= lines.length; i += 1) {
+    let labelsMatch = true;
+    for (let k = 0; k < RISK_KEYS.length; k += 1) {
+      if (lines[i + k].replace(/^[*＊]/, "") !== expected[k]) {
+        labelsMatch = false;
+        break;
+      }
+    }
+    if (!labelsMatch) continue;
+
+    const scores: number[] = [];
+    for (let k = 0; k < RISK_KEYS.length; k += 1) {
+      const scoreLine = lines[i + RISK_KEYS.length + k];
+      if (!/^[0-9]+(?:\.[0-9]+)?$/.test(scoreLine)) break;
+      const parsed = parseBoundedScore(scoreLine);
+      if (parsed === undefined) break;
+      scores.push(parsed);
+    }
+    if (scores.length === RISK_KEYS.length) {
+      for (let k = 0; k < RISK_KEYS.length; k += 1) {
+        out[RISK_KEYS[k]] = scores[k];
+      }
+      break;
+    }
+  }
+  return out;
 }
 
 function buildGpiWarnings(
@@ -370,31 +438,32 @@ export function parseBeisenGpiText(text: string): ParsedGpiResult {
   const riskLevel = extractRiskLevel(normalized);
 
   const baseScore =
-    matchScoreForLabel(normalized, "教师基础分") ??
-    matchScoreForLabel(normalized, "教师基础") ??
-    matchScoreForLabel(normalized, "基础分");
-  const stressScore = matchScoreForLabel(normalized, "抗压性");
-  const willpowerScore = matchScoreForLabel(normalized, "意志力");
-  const empathyScore = matchScoreForLabel(normalized, "同理心");
-  const learningScore = matchScoreForLabel(normalized, "敏锐学习");
+    matchScoreForLabel(normalized, "教师基础分", { allowPrecedingScore: true }) ??
+    matchScoreForLabel(normalized, "教师基础", { allowPrecedingScore: true }) ??
+    matchScoreForLabel(normalized, "基础分", { allowPrecedingScore: true });
+  const stressScore = matchScoreForLabel(normalized, "抗压性", { allowPrecedingScore: true });
+  const willpowerScore = matchScoreForLabel(normalized, "意志力", { allowPrecedingScore: true });
+  const empathyScore = matchScoreForLabel(normalized, "同理心", { allowPrecedingScore: true });
+  const learningScore = matchScoreForLabel(normalized, "敏锐学习", { allowPrecedingScore: true });
 
-  const riskDetails: Record<string, number> = {};
+  const riskDetails: Record<string, number> = extractVerticalRiskTable(normalized);
   for (const k of RISK_KEYS) {
+    if (riskDetails[k] !== undefined) continue;
     const val =
-      matchScoreForLabel(normalized, k) ??
-      matchScoreForLabel(normalized, k.replace("*", ""));
+      matchScoreForLabel(normalized, k, { allowPrecedingScore: true }) ??
+      matchScoreForLabel(normalized, k.replace("*", ""), { allowPrecedingScore: true });
     if (val !== undefined) riskDetails[k] = val;
   }
 
   const competency: Record<string, number> = {};
   for (const k of COMP_KEYS) {
-    const val = matchScoreForLabel(normalized, k);
+    const val = matchScoreForLabel(normalized, k, { allowPrecedingScore: true });
     if (val !== undefined) competency[k] = val;
   }
 
   const values: Record<string, number> = {};
   for (const k of VALUE_KEYS) {
-    const val = matchScoreForLabel(normalized, k);
+    const val = matchScoreForLabel(normalized, k, { allowPrecedingScore: false });
     if (val !== undefined) values[k] = val;
   }
 
@@ -469,6 +538,31 @@ export function mergeParsedGpiResults(
     values,
   });
 
+  const conflicts: string[] = [];
+  if (brief.recommendation && full.recommendation && brief.recommendation !== full.recommendation) {
+    conflicts.push(`推荐等级（简版「${brief.recommendation}」vs 升级版「${full.recommendation}」）`);
+  }
+  if (brief.riskLevel && full.riskLevel && brief.riskLevel !== full.riskLevel) {
+    conflicts.push(`风险等级（简版「${brief.riskLevel}」vs 升级版「${full.riskLevel}」）`);
+  }
+  const corePairs: Array<[string, number | undefined, number | undefined]> = [
+    ["教师基础分", brief.baseScore, full.baseScore],
+    ["抗压性", brief.stressScore, full.stressScore],
+    ["意志力", brief.willpowerScore, full.willpowerScore],
+    ["同理心", brief.empathyScore, full.empathyScore],
+    ["敏锐学习", brief.learningScore, full.learningScore],
+  ];
+  for (const [label, bVal, fVal] of corePairs) {
+    if (bVal !== undefined && fVal !== undefined && Math.abs(bVal - fVal) > 0.1) {
+      conflicts.push(`${label}（简版 ${bVal} vs 升级版 ${fVal}）`);
+    }
+  }
+
+  const warnings = buildGpiWarnings(matchedCount, baseScore, stressScore);
+  if (conflicts.length > 0) {
+    warnings.push(`简版与升级版报告以下指标存在差异，已以简版为主，建议人工核对：${conflicts.join("、")}`);
+  }
+
   return {
     recommendation,
     riskLevel,
@@ -481,7 +575,7 @@ export function mergeParsedGpiResults(
     competency,
     values,
     matchedCount,
-    warnings: buildGpiWarnings(matchedCount, baseScore, stressScore),
+    warnings,
   };
 }
 

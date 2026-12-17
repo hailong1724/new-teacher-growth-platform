@@ -54,7 +54,9 @@ export function TeacherGrowthBoard({
             <span>教师成长看板与能力评估</span>
           </h2>
           <p className="wrap-anywhere text-xs leading-5 text-secondary">
-            依据导入评委表/带教记录自动生成 · 当前阶段：{board.stageLabel}
+            {audience === "teacher"
+              ? `结合个人成长轨迹与已公开反馈整理 · 当前阶段：${board.stageLabel}`
+              : `依据导入评委表/带教记录自动生成 · 当前阶段：${board.stageLabel}`}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             {sources.map((source) => (

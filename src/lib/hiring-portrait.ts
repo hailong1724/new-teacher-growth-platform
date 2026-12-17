@@ -104,6 +104,7 @@ export interface HiringPortraitTakeaways {
 export interface HiringPortraitResult {
   sampleSummary: HiringPortraitSampleSummary;
   patterns: PatternRow[];
+  suppressedPatternCount: number;
   churnSignals: PatternRow[];
   successSignals: PatternRow[];
   unlinkedChurnBreakdown: UnlinkedChurnBreakdown;
@@ -140,7 +141,7 @@ function isOnboarded(teacher: HiringPortraitTeacherInput): boolean {
 }
 
 function isSuccess(teacher: HiringPortraitTeacherInput): boolean {
-  return teacher.stage === "独立阶段" || teacher.isExcellent;
+  return teacher.stage === "独立阶段";
 }
 
 function hasMeaningfulAssessment(teacher: HiringPortraitTeacherInput): boolean {
@@ -251,8 +252,9 @@ function buildDimensions(showSensitiveGpi: boolean): DimensionDef[] {
 function buildPatternRows(
   pool: HiringPortraitTeacherInput[],
   dimensions: DimensionDef[]
-): PatternRow[] {
+): { rows: PatternRow[]; suppressedPatternCount: number } {
   const rows: PatternRow[] = [];
+  let suppressedPatternCount = 0;
   for (const dim of dimensions) {
     const buckets = new Map<
       string,
@@ -277,7 +279,20 @@ function buildPatternRows(
       if (isSuccess(teacher)) bucket.regularizedCount += 1;
       buckets.set(label, bucket);
     }
-    const dimRows: PatternRow[] = Array.from(buckets.values())
+    const eligibleBuckets: Array<{
+      label: string;
+      total: number;
+      shortChurnCount: number;
+      regularizedCount: number;
+    }> = [];
+    for (const bucket of buckets.values()) {
+      if (bucket.total < MIN_PORTRAIT_SAMPLE) {
+        suppressedPatternCount += 1;
+      } else {
+        eligibleBuckets.push(bucket);
+      }
+    }
+    const dimRows: PatternRow[] = eligibleBuckets
       .map((bucket) => ({
         key: `${dim.key}::${bucket.label}`,
         categoryLabel: dim.categoryLabel,
@@ -287,7 +302,7 @@ function buildPatternRows(
         regularizedCount: bucket.regularizedCount,
         shortChurnRate: pct(bucket.shortChurnCount, bucket.total),
         regularizedRate: pct(bucket.regularizedCount, bucket.total),
-        lowSample: bucket.total < MIN_PORTRAIT_SAMPLE,
+        lowSample: false,
       }))
       .sort(
         (a, b) =>
@@ -297,17 +312,43 @@ function buildPatternRows(
       );
     rows.push(...dimRows);
   }
-  return rows;
+  return { rows, suppressedPatternCount };
 }
 
 function breakdownItems(values: string[], limit = 5): ChurnBreakdownItem[] {
   const total = values.length;
+  if (total < MIN_PORTRAIT_SAMPLE) return [];
   const counts = new Map<string, number>();
   for (const value of values) counts.set(value, (counts.get(value) || 0) + 1);
-  return Array.from(counts.entries())
-    .map(([label, count]) => ({ label, count, pct: pct(count, total) }))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"))
-    .slice(0, limit);
+
+  const aboveThreshold: Array<[string, number]> = [];
+  let smallSum = 0;
+  for (const [label, count] of counts.entries()) {
+    if (count < MIN_PORTRAIT_SAMPLE) {
+      smallSum += count;
+    } else {
+      aboveThreshold.push([label, count]);
+    }
+  }
+  aboveThreshold.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"));
+
+  const topItems = aboveThreshold.slice(0, limit);
+  const droppedSum = aboveThreshold.slice(limit).reduce((acc, [, c]) => acc + c, 0);
+  const remainder = smallSum + droppedSum;
+
+  const out: ChurnBreakdownItem[] = topItems.map(([label, count]) => ({
+    label,
+    count,
+    pct: pct(count, total),
+  }));
+  if (remainder >= MIN_PORTRAIT_SAMPLE) {
+    out.push({
+      label: "其他（不足 5 人的细分项已合并）",
+      count: remainder,
+      pct: pct(remainder, total),
+    });
+  }
+  return out;
 }
 
 function buildUnlinkedBreakdown(
@@ -328,7 +369,7 @@ function buildUnlinkedBreakdown(
 
 function buildHrTakeaways(params: {
   sampleSummary: HiringPortraitSampleSummary;
-  patterns: PatternRow[];
+  suppressedPatternCount: number;
   churnSignals: PatternRow[];
   successSignals: PatternRow[];
   showSensitiveGpi: boolean;
@@ -336,7 +377,7 @@ function buildHrTakeaways(params: {
 }): HiringPortraitTakeaways {
   const {
     sampleSummary,
-    patterns,
+    suppressedPatternCount,
     churnSignals,
     successSignals,
     showSensitiveGpi,
@@ -346,20 +387,11 @@ function buildHrTakeaways(params: {
   const watchOut: string[] = [];
   const topChurn = churnSignals[0];
   if (topChurn) {
-    if (topChurn.lowSample) {
-      watchOut.push(
-        `「${topChurn.label}」目前只有 ${topChurn.total} 人，其中 ${topChurn.shortChurnCount} 人在 ${shortChurnDays} 天内离开；人数还少，先留个心，不必急着下结论。`
-      );
-    } else {
-      watchOut.push(
-        `「${topChurn.label}」共 ${topChurn.total} 人，其中 ${topChurn.shortChurnCount} 人在 ${shortChurnDays} 天内离开（${topChurn.shortChurnRate}%），面试与入职初期可多了解对方的适应和支持需求。`
-      );
-    }
+    watchOut.push(
+      `「${topChurn.label}」共 ${topChurn.total} 人，其中 ${topChurn.shortChurnCount} 人在 ${shortChurnDays} 天内离开（${topChurn.shortChurnRate}%），面试与入职初期可多了解对方的适应和支持需求。`
+    );
     const secondChurn = churnSignals.find(
-      (row) =>
-        row.key !== topChurn.key &&
-        row.categoryLabel !== topChurn.categoryLabel &&
-        !row.lowSample
+      (row) => row.key !== topChurn.key && row.categoryLabel !== topChurn.categoryLabel
     );
     if (secondChurn) {
       watchOut.push(
@@ -368,27 +400,18 @@ function buildHrTakeaways(params: {
     }
   } else {
     watchOut.push(
-      `当前还没有出现明显的 ${shortChurnDays} 天内离职集中特征，继续保持面谈记录和入职后的关心跟进即可。`
+      `当前还没有人数达到 ${MIN_PORTRAIT_SAMPLE} 人以上的 ${shortChurnDays} 天内离职集中特征，继续保持面谈记录和入职后的关心跟进即可。`
     );
   }
 
   const prefer: string[] = [];
   const topSuccess = successSignals[0];
   if (topSuccess) {
-    if (topSuccess.lowSample) {
-      prefer.push(
-        `「${topSuccess.label}」已有 ${topSuccess.regularizedCount} 人顺利转正（${topSuccess.regularizedRate}%），不过人数还少，可先继续观察。`
-      );
-    } else {
-      prefer.push(
-        `「${topSuccess.label}」共 ${topSuccess.total} 人，已有 ${topSuccess.regularizedCount} 人顺利转正（${topSuccess.regularizedRate}%），可继续重点关注这类背景的候选人。`
-      );
-    }
+    prefer.push(
+      `「${topSuccess.label}」共 ${topSuccess.total} 人，已有 ${topSuccess.regularizedCount} 人顺利转正（${topSuccess.regularizedRate}%），可继续重点关注这类背景的候选人。`
+    );
     const secondSuccess = successSignals.find(
-      (row) =>
-        row.key !== topSuccess.key &&
-        row.categoryLabel !== topSuccess.categoryLabel &&
-        !row.lowSample
+      (row) => row.key !== topSuccess.key && row.categoryLabel !== topSuccess.categoryLabel
     );
     if (secondSuccess) {
       prefer.push(
@@ -415,9 +438,9 @@ function buildHrTakeaways(params: {
       );
     }
   }
-  if (patterns.some((row) => row.lowSample)) {
+  if (suppressedPatternCount > 0) {
     dataNextSteps.push(
-      "部分组合人数不足 5 人，已标注为初步参考；等人数再多一些再据此调整招聘标准。"
+      `已有 ${suppressedPatternCount} 组特征因人数少于 ${MIN_PORTRAIT_SAMPLE} 人而自动隐去，等人多一点后再一并展示参考规律。`
     );
   }
   if (sampleSummary.unlinkedChurnCount > 0) {
@@ -487,13 +510,12 @@ export function buildHiringPortrait(input: HiringPortraitInput): HiringPortraitR
   };
 
   const dimensions = buildDimensions(showSensitiveGpi);
-  const patterns = buildPatternRows(pool, dimensions);
+  const { rows: patterns, suppressedPatternCount } = buildPatternRows(pool, dimensions);
 
   const churnSignals = patterns
     .filter((row) => row.shortChurnCount > 0)
     .sort(
       (a, b) =>
-        Number(a.lowSample) - Number(b.lowSample) ||
         b.shortChurnCount - a.shortChurnCount ||
         b.shortChurnRate - a.shortChurnRate ||
         b.total - a.total
@@ -504,7 +526,6 @@ export function buildHiringPortrait(input: HiringPortraitInput): HiringPortraitR
     .filter((row) => row.regularizedCount > 0)
     .sort(
       (a, b) =>
-        Number(a.lowSample) - Number(b.lowSample) ||
         b.regularizedCount - a.regularizedCount ||
         b.regularizedRate - a.regularizedRate ||
         b.total - a.total
@@ -514,7 +535,7 @@ export function buildHiringPortrait(input: HiringPortraitInput): HiringPortraitR
   const unlinkedChurnBreakdown = buildUnlinkedBreakdown(churnRecords);
   const hrTakeaways = buildHrTakeaways({
     sampleSummary,
-    patterns,
+    suppressedPatternCount,
     churnSignals,
     successSignals,
     showSensitiveGpi,
@@ -524,6 +545,7 @@ export function buildHiringPortrait(input: HiringPortraitInput): HiringPortraitR
   return {
     sampleSummary,
     patterns,
+    suppressedPatternCount,
     churnSignals,
     successSignals,
     unlinkedChurnBreakdown,

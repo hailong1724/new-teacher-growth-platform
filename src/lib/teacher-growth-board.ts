@@ -348,17 +348,17 @@ function buildDataSourcesLabel(
 }
 
 function canShowMentorComment(
-  input: TeacherGrowthBoardInput,
+  _input: TeacherGrowthBoardInput,
   audience: TeacherGrowthBoardAudience
 ): boolean {
-  if (audience === "staff") return true;
-  return input.stage === "独立阶段" && input.finalDecisionStatus === "通过";
+  return audience === "staff";
 }
 
 function buildChecklist(
   input: TeacherGrowthBoardInput,
   teacherLabel: string,
-  probationStatus: string
+  probationStatus: string,
+  audience: TeacherGrowthBoardAudience
 ): RegularizationChecklistItem[] {
   const stage = (input.stage || "").trim();
   const isPreService = PRE_SERVICE_STAGES.includes(stage);
@@ -372,11 +372,15 @@ function buildChecklist(
     Boolean(input.probationReview) && PRE_ONBOARDED_PROBATION_STATUSES.includes(probationStatus);
   const probationApproved =
     stage === "独立阶段" ||
-    (probationStatus === "已锁定" &&
+    (stage === "项目试用期" &&
+      !wasOnboarded &&
+      probationStatus === "已锁定" &&
       (!input.probationReview?.mentorRecommend ||
         /转正|同意/.test(input.probationReview.mentorRecommend)));
 
-  const examPassedByRecord = (input.finalExams ?? []).some((exam) => exam.result === "通过");
+  const examSource =
+    audience === "teacher" ? (input.examFeedback ?? []) : (input.finalExams ?? []);
+  const examPassedByRecord = examSource.some((exam) => exam.result === "通过");
   const step0Done =
     isAdmission ||
     isAdmitted ||
@@ -501,6 +505,6 @@ export function buildTeacherGrowthBoard(
     dimensions,
     strengths,
     focusGaps,
-    regularizationChecklist: buildChecklist(input, teacherLabel, probationStatus),
+    regularizationChecklist: buildChecklist(input, teacherLabel, probationStatus, audience),
   };
 }

@@ -63,9 +63,10 @@ test("OCR 漏掉小数点时按两位整数还原，10.0 保持 10", () => {
   assert.equal(missingDot.willpowerScore, 8.5);
   assert.equal(missingDot.empathyScore, 9.5);
 
-  const withDecimal = parseBeisenGpiText("10.0支持性\n10抗压性");
+  const withDecimal = parseBeisenGpiText("10.0支持性\n10抗压性\n10同理心");
   assert.equal(withDecimal.competency["支持性"], 10);
-  assert.equal(withDecimal.stressScore, 1);
+  assert.equal(withDecimal.stressScore, 10);
+  assert.equal(withDecimal.empathyScore, 10);
 });
 
 test("负数、越界分值与空白输入不会产生虚假分值", () => {
@@ -116,4 +117,82 @@ test("mergeParsedGpiResults 合并简版与升级版并重算匹配数", () => {
   const emptyMerged = mergeParsedGpiResults(parseBeisenGpiText(""), parseBeisenGpiText(""));
   assert.equal(emptyMerged.matchedCount, 0);
   assert.ok(emptyMerged.warnings[0].includes("未能"));
+});
+
+test("兼容真实北森 OCR：一般推荐、较高/中等、竖排 10 项风险表及防误匹配边界", () => {
+  const realBrief = parseBeisenGpiText(
+    [
+      "教师岗推荐建议：一般推荐 教师基础处于中低水平，心理风险较低",
+      "心理风险测验 | 整体风险等级：低",
+      "低",
+      "高",
+      "*抑郁",
+      "*焦虑",
+      "*反传统",
+      "*标新立异",
+      "*敏感多疑",
+      "*过度情绪化",
+      "过度自信",
+      "过度表现",
+      "苛刻强迫",
+      "孤僻冷漠",
+      "0.0",
+      "0.0",
+      "1.0",
+      "0.0",
+      "0.0",
+      "0.0",
+      "4.0",
+      "1.0",
+      "2.0",
+      "0.0",
+      "1| 教师基础",
+      "5.9",
+    ].join("\n")
+  );
+  assert.equal(realBrief.recommendation, "谨慎推荐");
+  assert.equal(realBrief.riskLevel, "低");
+  assert.equal(realBrief.baseScore, 5.9);
+  assert.equal(realBrief.riskDetails["*反传统"], 1);
+  assert.equal(realBrief.riskDetails["过度自信"], 4);
+  assert.equal(realBrief.riskDetails["苛刻强迫"], 2);
+  assert.equal(Object.keys(realBrief.riskDetails).length, 10);
+
+  const multilineRisk = parseBeisenGpiText("心理风险\n整体风险等级：\n较高");
+  assert.equal(multilineRisk.riskLevel, "高");
+
+  const mediumRisk = parseBeisenGpiText("心理风险测验 | 整体风险等级：中等");
+  assert.equal(mediumRisk.riskLevel, "中");
+
+  // 跨行图例与普通词语不应误判
+  const multilineLegend = parseBeisenGpiText(
+    "推荐等级：\n强烈推荐 | 比较推荐 | 一般推荐 | 谨慎推荐 | 不推荐\n风险等级：高学历"
+  );
+  assert.equal(multilineLegend.recommendation, "");
+  assert.equal(multilineLegend.riskLevel, "");
+
+  // 日期/百分比/比率与正文短价值观词不产生虚假分值
+  const proseNoise = parseBeisenGpiText(
+    [
+      "教师岗推荐建议：比较推荐",
+      "具有 3 专业 背景与 5 传统 经历",
+      "专业 5月8日 测评完成",
+      "成就 1/10 位候选人",
+      "认可 9% 优秀率",
+      "挑战 0-10分 区间说明",
+    ].join("\n")
+  );
+  assert.deepEqual(proseNoise.values, {});
+});
+
+test("mergeParsedGpiResults 在简版与升级版指标冲突时追加核对提示", () => {
+  const brief = parseBeisenGpiText("教师岗推荐建议：比较推荐\n心理风险 | 低\n教师基础 | 5.9");
+  const full = parseBeisenGpiText(
+    "教师岗推荐建议：谨慎推荐\n心理风险 | 高\n教师基础 | 7.2\n抗压性 | 6.8"
+  );
+  const merged = mergeParsedGpiResults(brief, full);
+  assert.equal(merged.recommendation, "比较推荐");
+  assert.equal(merged.riskLevel, "低");
+  assert.equal(merged.baseScore, 5.9);
+  assert.ok(merged.warnings.some((w) => w.includes("存在差异")));
 });

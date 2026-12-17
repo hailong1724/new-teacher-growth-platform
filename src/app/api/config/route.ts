@@ -137,6 +137,12 @@ export async function PATCH(req: NextRequest) {
     ]);
     const body = await req.json();
     const moduleFlagsProvided = body.moduleFlags !== undefined;
+    const onlyModuleFlags =
+      moduleFlagsProvided &&
+      body !== null &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      Object.keys(body).every((k) => k === "moduleFlags");
     const nextModuleFlags = moduleFlagsProvided
       ? normalizeModuleFlags(body.moduleFlags)
       : parseModuleFlags(flagsRow?.teachingResourcesJson);
@@ -256,55 +262,59 @@ export async function PATCH(req: NextRequest) {
     }
     const teachingResourcesJson = JSON.stringify(nextTeachingResources);
 
-    const updated = await prisma.systemConfig.upsert({
-      where: { id: "default" },
-      update: {
-        mentorWeight,
-        businessWeight,
-        dailyWeight,
-        pointsThreshold,
-        shortChurnDays,
-        mentorOverdueDays,
-        mentorOverdueDaysLate,
-        maxRetrainRounds,
-        projectsJson,
-        drawGroupsJson,
-        campusesJson,
-        webhookEnabled,
-        webhookPlatform,
-        webhookUrl,
-        webhookEventsJson,
-        teachingResourcesJson,
-      },
-      create: {
-        id: "default",
-        mentorWeight,
-        businessWeight,
-        dailyWeight,
-        pointsThreshold,
-        shortChurnDays,
-        mentorOverdueDays,
-        mentorOverdueDaysLate,
-        maxRetrainRounds,
-        projectsJson,
-        drawGroupsJson,
-        campusesJson,
-        webhookEnabled,
-        webhookPlatform,
-        webhookUrl,
-        webhookEventsJson,
-        teachingResourcesJson,
-      },
-    });
+    const updated = onlyModuleFlags
+      ? existing
+      : await prisma.systemConfig.upsert({
+          where: { id: "default" },
+          update: {
+            mentorWeight,
+            businessWeight,
+            dailyWeight,
+            pointsThreshold,
+            shortChurnDays,
+            mentorOverdueDays,
+            mentorOverdueDaysLate,
+            maxRetrainRounds,
+            projectsJson,
+            drawGroupsJson,
+            campusesJson,
+            webhookEnabled,
+            webhookPlatform,
+            webhookUrl,
+            webhookEventsJson,
+            teachingResourcesJson,
+          },
+          create: {
+            id: "default",
+            mentorWeight,
+            businessWeight,
+            dailyWeight,
+            pointsThreshold,
+            shortChurnDays,
+            mentorOverdueDays,
+            mentorOverdueDaysLate,
+            maxRetrainRounds,
+            projectsJson,
+            drawGroupsJson,
+            campusesJson,
+            webhookEnabled,
+            webhookPlatform,
+            webhookUrl,
+            webhookEventsJson,
+            teachingResourcesJson,
+          },
+        });
 
-    await prisma.configAuditLog.create({
-      data: {
-        operatorName: user.name,
-        operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
-        summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，二培上限 ${maxRetrainRounds} 次，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个` +
-          (resourcesChanged ? `，教学资源链接 ${nextTeachingResources.length} 条` : ""),
-      },
-    });
+    if (!onlyModuleFlags) {
+      await prisma.configAuditLog.create({
+        data: {
+          operatorName: user.name,
+          operatorRole: user.roles.map((r) => ROLES[r]?.shortLabel || r).join("/"),
+          summary: `调整权重为 ${mentorWeight}%/${businessWeight}%/${dailyWeight}%，积分线 ${pointsThreshold} 分，二培上限 ${maxRetrainRounds} 次，短离 ${shortChurnDays} 天，导师督办 ${mentorOverdueDays}/${mentorOverdueDaysLate} 天，项目 ${nextProjects.length} 个 / 校区 ${nextCampuses.length} 个` +
+            (resourcesChanged ? `，教学资源链接 ${nextTeachingResources.length} 条` : ""),
+        },
+      });
+    }
 
     if (moduleFlagsProvided) {
       await prisma.systemConfig.upsert({

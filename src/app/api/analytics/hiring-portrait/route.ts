@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
-  buildTeacherWhereForUser,
   getScopedProjects,
   getSessionUser,
   userHasPermission,
@@ -42,12 +41,12 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const baseTeacherWhere = buildTeacherWhereForUser(
-      user
-    ) as Prisma.TeacherProfileWhereInput;
+    // 招人参考画像按归属项目严格隔离，不包含其他项目的跨项目待接收转岗教师。
     const teacherWhere: Prisma.TeacherProfileWhereInput = projectFilter
-      ? { AND: [baseTeacherWhere, { project: projectFilter }] }
-      : baseTeacherWhere;
+      ? { project: projectFilter }
+      : scopedProjects !== null
+        ? { project: { in: scopedProjects } }
+        : {};
 
     const churnWhere: Prisma.ChurnRecordWhereInput = projectFilter
       ? { project: projectFilter }
@@ -57,6 +56,44 @@ export async function GET(req: NextRequest) {
 
     const showSensitiveGpi = userHasPermission(user, "view_sensitive_gpi");
 
+    const teacherSelect: Prisma.TeacherProfileSelect = {
+      id: true,
+      project: true,
+      stage: true,
+      education: true,
+      schoolTag: true,
+      majorCategory: true,
+      isUngraduated: true,
+      isLocal: true,
+      certStatus: true,
+      channel: true,
+      isExcellent: true,
+      onboardDate: true,
+      churnRecord: {
+        select: {
+          onboardDate: true,
+          leaveDate: true,
+          tenureDays: true,
+          churnWindow: true,
+        },
+      },
+      ...(showSensitiveGpi
+        ? {
+            assessment: {
+              select: {
+                gpiRecommendation: true,
+                gpiRiskLevel: true,
+                gpiBaseScore: true,
+                gpiStressScore: true,
+                gpiWillpowerScore: true,
+                gpiEmpathyScore: true,
+                gpiLearningScore: true,
+              },
+            },
+          }
+        : {}),
+    };
+
     const [config, teachers, churnRecords] = await Promise.all([
       prisma.systemConfig.findUnique({
         where: { id: "default" },
@@ -64,39 +101,7 @@ export async function GET(req: NextRequest) {
       }),
       prisma.teacherProfile.findMany({
         where: teacherWhere,
-        select: {
-          id: true,
-          project: true,
-          stage: true,
-          education: true,
-          schoolTag: true,
-          majorCategory: true,
-          isUngraduated: true,
-          isLocal: true,
-          certStatus: true,
-          channel: true,
-          isExcellent: true,
-          onboardDate: true,
-          churnRecord: {
-            select: {
-              onboardDate: true,
-              leaveDate: true,
-              tenureDays: true,
-              churnWindow: true,
-            },
-          },
-          assessment: {
-            select: {
-              gpiRecommendation: true,
-              gpiRiskLevel: true,
-              gpiBaseScore: true,
-              gpiStressScore: true,
-              gpiWillpowerScore: true,
-              gpiEmpathyScore: true,
-              gpiLearningScore: true,
-            },
-          },
-        },
+        select: teacherSelect,
       }),
       prisma.churnRecord.findMany({
         where: churnWhere,
@@ -136,8 +141,8 @@ export async function GET(req: NextRequest) {
             churnWindow: t.churnRecord.churnWindow,
           }
         : null,
-      assessment: showSensitiveGpi
-        ? t.assessment
+      assessment:
+        showSensitiveGpi && "assessment" in t && t.assessment
           ? {
               gpiRecommendation: t.assessment.gpiRecommendation,
               gpiRiskLevel: t.assessment.gpiRiskLevel,
@@ -147,8 +152,7 @@ export async function GET(req: NextRequest) {
               gpiEmpathyScore: t.assessment.gpiEmpathyScore,
               gpiLearningScore: t.assessment.gpiLearningScore,
             }
-          : null
-        : null,
+          : null,
     }));
 
     const churnInputs: HiringPortraitChurnInput[] = churnRecords.map((c) => ({

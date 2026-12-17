@@ -320,6 +320,7 @@ const GPI_COMP_KEYS = [
   "乐观的",
   "支持性",
   "敏锐学习",
+  "乐群性",
 ];
 
 const GPI_VALUE_KEYS = [

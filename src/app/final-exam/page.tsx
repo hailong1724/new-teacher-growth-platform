@@ -99,6 +99,7 @@ export default function FinalExamPage() {
   const [projects, setProjects] = useState<string[]>([]);
   const [configDrawGroups, setConfigDrawGroups] = useState<string[]>([...DRAW_GROUPS]);
   const [maxRetrainRounds, setMaxRetrainRounds] = useState(1);
+  const [advancedGovernance, setAdvancedGovernance] = useState(false);
   const { project: projectFilter, setProject: setProjectFilter, cohortId, setCohortId, groupBy, setGroupBy } = useScopedFilters({
     userId: user?.id,
     allowedProjects: projects,
@@ -153,7 +154,11 @@ export default function FinalExamPage() {
   const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
   const canDraw = can("draw_final_exam");
   const canManageDecision = !!user && canAssignTrainer(user);
-  const gateState = useDecisionGroups(canManageDecision || can("decide_final_exam") ? user?.id : undefined,cohortId,revision);
+  const gateState = useDecisionGroups(
+    advancedGovernance && (canManageDecision || can("decide_final_exam")) ? user?.id : undefined,
+    cohortId,
+    revision
+  );
   const gate = gateState?.data;
   const gateGroups = gate?.groups.filter(g => projectFilter === "全部" || g.project === projectFilter) ?? [];
   useEffect(() => {
@@ -186,6 +191,8 @@ export default function FinalExamPage() {
       if (typeof cRes.config?.maxRetrainRounds === "number") {
         setMaxRetrainRounds(cRes.config.maxRetrainRounds);
       }
+      const flags = cRes?.moduleFlags ?? cRes?.config?.moduleFlags;
+      setAdvancedGovernance(flags?.advancedGovernance === true);
     }).catch(() => { if (!cancelled) setError("职前批次加载失败，请刷新重试"); });
     return () => { cancelled = true; };
   }, [revision, user?.id]);
@@ -655,12 +662,12 @@ export default function FinalExamPage() {
         </div>
       )}
 
-      {gateState?.error && <div role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
+      {advancedGovernance && gateState?.error && <div role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
         {gateState.error} <button type="button" className="underline" onClick={refresh}>重新读取</button>
       </div>}
-      {canManageDecision && gate?.storageReady === false &&
+      {advancedGovernance && canManageDecision && gate?.storageReady === false &&
         <p className="surface-warm-soft p-3 rounded-xl text-xs">升级完成前暂不能指定初判培训师，原初判方式不变。</p>}
-      {gate?.canManage && gateGroups.length > 0 && (
+      {advancedGovernance && gate?.canManage && gateGroups.length > 0 && (
         <details className="card-surface p-4 text-sm space-y-3 min-w-0">
           <summary className="font-semibold cursor-pointer">
             初判培训师安排

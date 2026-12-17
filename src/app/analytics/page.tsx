@@ -872,52 +872,69 @@ export default function AnalyticsPage() {
               </button>
             ))}
           </div>
-          <SelectField label="职前培训批次" wrapperClassName="max-w-full"
-            value={cohortFilter}
-            onChange={(e) => setCohortFilter(e.target.value)}
-            className="!w-auto max-w-full text-xs font-semibold"
-          >
-            <option value="全部">全部职前批次</option>
-            {(data.filters?.cohorts || []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {formatCohortMeta(c).optionLabel}
-              </option>
-            ))}
-          </SelectField>
-          <div>
-            <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-sm font-medium">起始日期</label>
-            <input id="analytics-start"
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="input-refined px-3 py-2.5"
-            />
-          </div>
-          <div>
-            <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-sm font-medium">截止日期</label>
-            <input id="analytics-end"
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="input-refined px-3 py-2.5"
-            />
-          </div>
-          {(cohortFilter !== "全部" || projectFilter !== "全部" || startDate || endDate) && (
-            <button
-              type="button"
-              onClick={() => {
-                setCohortFilter("全部");
-                setProjectFilter("全部");
-                setStartDate("");
-                setEndDate("");
-              }}
-              className="btn-secondary font-semibold"
-            >
-              重置筛选
-            </button>
+          {view !== "hiring" ? (
+            <>
+              <SelectField label="职前培训批次" wrapperClassName="max-w-full"
+                value={cohortFilter}
+                onChange={(e) => setCohortFilter(e.target.value)}
+                className="!w-auto max-w-full text-xs font-semibold"
+              >
+                <option value="全部">全部职前批次</option>
+                {(data.filters?.cohorts || []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatCohortMeta(c).optionLabel}
+                  </option>
+                ))}
+              </SelectField>
+              <div>
+                <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-sm font-medium">起始日期</label>
+                <input id="analytics-start"
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="input-refined px-3 py-2.5"
+                />
+              </div>
+              <div>
+                <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-sm font-medium">截止日期</label>
+                <input id="analytics-end"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="input-refined px-3 py-2.5"
+                />
+              </div>
+              {(cohortFilter !== "全部" || projectFilter !== "全部" || startDate || endDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCohortFilter("全部");
+                    setProjectFilter("全部");
+                    setStartDate("");
+                    setEndDate("");
+                  }}
+                  className="btn-secondary font-semibold"
+                >
+                  重置筛选
+                </button>
+              )}
+              <InfoTip label="日期与职前批次筛选说明" className="mb-2"
+                content="职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。导师带教人数只随项目变化。" />
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+              <span>招人参考画像按上方业务项目汇总该项目的全部历史入职与留存记录。</span>
+              {projectFilter !== "全部" && (
+                <button
+                  type="button"
+                  onClick={() => setProjectFilter("全部")}
+                  className="btn-secondary font-semibold"
+                >
+                  重置项目筛选
+                </button>
+              )}
+            </div>
           )}
-          <InfoTip label="日期与职前批次筛选说明" className="mb-2"
-            content="职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。导师带教人数只随项目变化。" />
         </BentoCard>
       )}
 

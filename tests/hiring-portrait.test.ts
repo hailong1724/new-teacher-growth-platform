@@ -185,19 +185,18 @@ test("开启测评维度后按安全文案展示推荐、适应倾向与分数�
   assert.ok(stressLow);
   assert.equal(stressLow.total, 5);
 
-  const baseHigh = result.patterns.find(
-    (row) => row.categoryLabel === "教师基础分分段" && row.label === "≥7 分"
+  assert.equal(
+    result.patterns.find((row) => row.categoryLabel === "教师基础分分段" && row.label === "≥7 分"),
+    undefined
   );
-  assert.ok(baseHigh);
-  assert.equal(baseHigh.regularizedCount, 4);
-  assert.equal(baseHigh.lowSample, true);
+  assert.ok(result.suppressedPatternCount > 0);
 
   assert.equal(result.sampleSummary.gpiAssessedCount, 9);
   assert.equal(result.sampleSummary.gpiScoredCount, 9);
   assert.equal(result.sampleSummary.gpiCoveragePct, 75);
 });
 
-test("不足 5 人的组合标记为初步参考，并优先展示人数达标的组合", () => {
+test("不足 5 人的组合严格隐去不展示，且离职获评优秀不计入转正", () => {
   const smallTeachers = [
     makeTeacher({
       id: "s1",
@@ -205,6 +204,7 @@ test("不足 5 人的组合标记为初步参考，并优先展示人数达标�
       isUngraduated: true,
       stage: "短期离职",
       certStatus: "无教资",
+      isExcellent: true,
     }),
     makeTeacher({
       id: "s2",
@@ -219,29 +219,25 @@ test("不足 5 人的组合标记为初步参考，并优先展示人数达标�
     churnRecords: [],
     showSensitiveGpi: false,
   });
-  const row = smallResult.patterns.find((r) => r.label === "语言专业 × 在校未毕业");
-  assert.ok(row);
-  assert.equal(row.total, 2);
-  assert.equal(row.shortChurnCount, 1);
-  assert.equal(row.shortChurnRate, 50);
-  assert.equal(row.lowSample, true);
-  assert.equal(smallResult.churnSignals[0]?.lowSample, true);
-  assert.ok(smallResult.hrTakeaways.watchOut[0].includes("人数还少"));
+  assert.deepEqual(smallResult.patterns, []);
+  assert.deepEqual(smallResult.churnSignals, []);
+  assert.deepEqual(smallResult.successSignals, []);
+  assert.ok(smallResult.suppressedPatternCount > 0);
+  assert.equal(smallResult.sampleSummary.regularizedCount, 0);
+  assert.ok(
+    smallResult.hrTakeaways.dataNextSteps.some((line) => line.includes("自动隐去"))
+  );
 
-  // 混合大小组合时，人数不足 5 人的行排在达标行之后
   const mixedResult = buildHiringPortrait({
     teachers: [...buildSyntheticTeachers(), ...smallTeachers.map((t) => ({ ...t, id: `${t.id}-extra` }))],
     churnRecords: [],
     showSensitiveGpi: false,
   });
-  const firstLowIndex = mixedResult.churnSignals.findIndex((r) => r.lowSample);
-  if (firstLowIndex >= 0) {
-    assert.ok(mixedResult.churnSignals.slice(firstLowIndex).every((r) => r.lowSample));
-  }
+  assert.ok(mixedResult.patterns.every((row) => row.total >= 5));
 });
 
-test("未关联档案的历史离职单独汇总，空数据平稳返回且文案不含禁用词", () => {
-  const churns = [
+test("未关联档案的历史离职低于 5 条时隐去细分，达标且大组可见，且文案不含禁用词", () => {
+  const smallChurns = [
     makeChurn({
       id: "c1",
       teacherId: null,
@@ -271,26 +267,62 @@ test("未关联档案的历史离职单独汇总，空数据平稳返回且文�
       leaveReasonPrimary: "薪酬与制度因素",
     }),
   ];
+  const smallUnlinked = buildHiringPortrait({
+    teachers: [],
+    churnRecords: smallChurns,
+    showSensitiveGpi: false,
+  });
+  assert.equal(smallUnlinked.sampleSummary.unlinkedChurnCount, 3);
+  assert.equal(smallUnlinked.unlinkedChurnBreakdown.total, 3);
+  assert.deepEqual(smallUnlinked.unlinkedChurnBreakdown.schoolTags, []);
+  assert.deepEqual(smallUnlinked.unlinkedChurnBreakdown.graduateStatus, []);
+  assert.deepEqual(smallUnlinked.unlinkedChurnBreakdown.leaveReasons, []);
+
+  const bigChurns = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      makeChurn({
+        id: `b-school-${i}`,
+        teacherId: null,
+        schoolTag: "普通本科",
+        isUngraduated: true,
+        leaveReasonPrimary: "个人学业与职业规划",
+      })
+    ),
+    makeChurn({
+      id: "b-small-1",
+      teacherId: null,
+      schoolTag: "211",
+      isUngraduated: false,
+      leaveReasonPrimary: "通勤与地域因素",
+    }),
+    makeChurn({
+      id: "b-linked",
+      teacherId: "t-linked",
+      schoolTag: "211",
+      isUngraduated: false,
+      leaveReasonPrimary: "薪酬与制度因素",
+    }),
+  ];
   const result = buildHiringPortrait({
     teachers: [],
-    churnRecords: churns,
+    churnRecords: bigChurns,
     showSensitiveGpi: false,
   });
 
   assert.equal(result.sampleSummary.totalTeachers, 0);
   assert.equal(result.sampleSummary.gpiCoveragePct, 0);
   assert.equal(result.sampleSummary.maturityLevel, "initial");
-  assert.equal(result.sampleSummary.unlinkedChurnCount, 3);
-  assert.equal(result.unlinkedChurnBreakdown.total, 3);
+  assert.equal(result.sampleSummary.unlinkedChurnCount, 6);
+  assert.equal(result.unlinkedChurnBreakdown.total, 6);
   assert.equal(result.unlinkedChurnBreakdown.schoolTags[0].label, "普通本科");
-  assert.equal(result.unlinkedChurnBreakdown.schoolTags[0].count, 2);
-  assert.equal(result.unlinkedChurnBreakdown.schoolTags[0].pct, 66.7);
+  assert.equal(result.unlinkedChurnBreakdown.schoolTags[0].count, 5);
+  assert.ok(result.unlinkedChurnBreakdown.schoolTags.every((x) => x.count >= 5));
   assert.equal(
     result.unlinkedChurnBreakdown.graduateStatus.find((x) => x.label === "在校未毕业")?.count,
-    2
+    5
   );
   assert.equal(result.unlinkedChurnBreakdown.leaveReasons[0].label, "个人学业与职业规划");
-  assert.equal(result.unlinkedChurnBreakdown.leaveReasons[0].count, 2);
+  assert.equal(result.unlinkedChurnBreakdown.leaveReasons[0].count, 5);
   assert.deepEqual(result.patterns, []);
   assert.deepEqual(result.churnSignals, []);
   assert.deepEqual(result.successSignals, []);
@@ -314,7 +346,7 @@ test("未关联档案的历史离职单独汇总，空数据平稳返回且文�
             }
           : null,
     })),
-    churnRecords: churns,
+    churnRecords: bigChurns,
     showSensitiveGpi: true,
   });
   const serialized = JSON.stringify(rich);

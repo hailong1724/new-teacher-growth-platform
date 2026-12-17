@@ -279,6 +279,7 @@ export default function SettingsRulesPage() {
       setModuleFlags(savedFlags);
       setSavedModuleFlags(savedFlags);
       setModuleFlagsMsg("平台运行模式与模块开关已保存，刷新页面后即可看到导航变化。");
+      await loadConfig("logs");
     } catch {
       setModuleFlagsErr("暂时无法确认保存结果，请刷新页面核对。");
     } finally {
@@ -779,7 +780,7 @@ export default function SettingsRulesPage() {
               </div>
 
               {cfgErr && (
-                <div className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
+                <div role="alert" className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
                   {cfgErr}
                 </div>
               )}
@@ -1097,7 +1098,7 @@ export default function SettingsRulesPage() {
         </div>
 
         {resourceErr && (
-          <div className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">{resourceErr}</div>
+          <div role="alert" className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">{resourceErr}</div>
         )}
         {resourceMsg && (
           <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">{resourceMsg}</div>
