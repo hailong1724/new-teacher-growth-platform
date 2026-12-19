@@ -430,6 +430,8 @@ export default function PreServicePage() {
   const [original,setOriginal] = useState<ClosedItem|null>(null);
   const [allSubmissions, setSubmissions] = useState<SubmissionItem[]>([]);
   const [allLeaves, setLeaveRequests] = useState<LeaveItem[]>([]);
+  const [submissionsTotal, setSubmissionsTotal] = useState(0);
+  const [leaveRequestsTotal, setLeaveRequestsTotal] = useState(0);
   const [checkedIds, setSelectedPendingIds] = useState<string[]>([]);
   const matchesProject = (item: { project: string }) => project === "全部" || item.project === project;
   const pendingPool = allPending.filter(matchesProject);
@@ -566,6 +568,8 @@ export default function PreServicePage() {
       setClosedPending(preRes.closedPending || []);
       setSubmissions(preRes.submissions || []);
       setLeaveRequests(preRes.leaveRequests || []);
+      setSubmissionsTotal(Number(preRes.submissionsTotal) || 0);
+      setLeaveRequestsTotal(Number(preRes.leaveRequestsTotal) || 0);
       setPendingPool(preRes.pendingCandidates || []);
 
       const active = cList.filter((c) => c.status === "进行中");
@@ -3118,6 +3122,11 @@ export default function PreServicePage() {
                 </button>
               </div>
             )}
+            {!showMine && submissionsTotal > submissions.length && (
+              <p className="surface-subtle rounded-xl px-3 py-2 text-xs leading-5 text-secondary">
+                当前显示最近 {submissions.length} 条，共 {submissionsTotal} 条；请切换到具体期次查看更早记录。
+              </p>
+            )}
             {showMine && (
               <div className="space-y-1 text-xs text-secondary wrap-anywhere">
                 <p>当前范围：{project === "全部" ? "全部授权项目" : project} · {cohortId === "全部"
@@ -3249,6 +3258,11 @@ export default function PreServicePage() {
               <Calendar className="w-4 h-4 text-(--warm-color)" aria-hidden="true" />
               职前在线请假审批（{filteredLeaveRequests.length} 条）
             </h2>
+            {leaveRequestsTotal > leaveRequests.length && (
+              <p className="surface-subtle rounded-xl px-3 py-2 text-xs leading-5 text-secondary">
+                当前显示最近 {leaveRequests.length} 条，共 {leaveRequestsTotal} 条；请切换到具体期次查看更早记录。
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative min-w-0 flex-1 sm:max-w-xs">
                 <Search

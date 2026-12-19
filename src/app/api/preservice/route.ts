@@ -256,7 +256,7 @@ export async function GET(req: NextRequest) {
       id: true, name: true, project: true, pendingTransferProject: true, mentorId: true, mentorName: true,
     } as const;
 
-    const [cohorts, templates, allTeachers, pendingRaw, submissions, leaveRequests] = await Promise.all([
+    const [cohorts, templates, allTeachers, pendingRaw, submissions, leaveRequests, submissionsTotal, leaveRequestsTotal] = await Promise.all([
       prisma.cohort.findMany({
         include: {
           template: true,
@@ -304,6 +304,8 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: "desc" },
         take: 60,
       }),
+      prisma.preServiceSubmission.count({ where: activityCohort }),
+      prisma.leaveRequest.count({ where: activityCohort }),
     ]);
 
     // 带教关系允许看档案，不等于可以在职前工作台查看、处理其他项目的待办。
@@ -369,6 +371,8 @@ export async function GET(req: NextRequest) {
       pendingCandidates: pendingCandidates.map(t => selfTeacherProfile(user, t)),
       submissions: activityForViewer(submissions),
       leaveRequests: activityForViewer(leaveRequests),
+      submissionsTotal,
+      leaveRequestsTotal,
     });
   } catch (err) {
     console.error("GET /api/preservice error:", err);

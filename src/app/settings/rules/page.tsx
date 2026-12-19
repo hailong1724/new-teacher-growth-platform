@@ -70,6 +70,8 @@ export default function SettingsRulesPage() {
   const [batchCampusesText, setBatchCampusesText] = useState("");
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [webhookLogs, setWebhookLogs] = useState<WebhookLog[]>([]);
+  const [configAuditTotal, setConfigAuditTotal] = useState(0);
+  const [webhookLogsTotal, setWebhookLogsTotal] = useState(0);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [testWebhookMsg, setTestWebhookMsg] = useState("");
   const [cfgMsg, setCfgMsg] = useState("");
@@ -144,6 +146,8 @@ export default function SettingsRulesPage() {
         }
         setAuditLogs(d.auditLogs || []);
         setWebhookLogs(d.webhookLogs || []);
+        setConfigAuditTotal(Number(d.configAuditTotal) || 0);
+        setWebhookLogsTotal(Number(d.webhookLogsTotal) || 0);
       })
       .catch(() => setCfgErr("暂时无法加载最新设置，请刷新页面核对。"));
   }, []);
@@ -805,6 +809,11 @@ export default function SettingsRulesPage() {
           <BentoCard className="space-y-3">
             <h2 className="font-extrabold text-(--page-text) text-sm flex items-center gap-2">
               <MessageCircle className="w-4 h-4 text-brand" /> 最近群消息发送记录
+              {webhookLogsTotal > webhookLogs.length && (
+                <span className="text-[11px] font-normal text-muted">
+                  最近 {webhookLogs.length} 条，共 {webhookLogsTotal} 条
+                </span>
+              )}
             </h2>
             {webhookLogs.length === 0 ? (
               <div className="py-5 text-center text-xs text-muted">
@@ -832,6 +841,11 @@ export default function SettingsRulesPage() {
           <BentoCard className="space-y-3">
             <h2 className="font-extrabold text-(--page-text) text-sm flex items-center gap-2">
               <History className="w-4 h-4 text-secondary" /> 配置与权限变更记录
+              {configAuditTotal > auditLogs.length && (
+                <span className="text-[11px] font-normal text-muted">
+                  最近 {auditLogs.length} 条，共 {configAuditTotal} 条
+                </span>
+              )}
             </h2>
             {auditLogs.length === 0 ? (
               <div className="py-6 text-center text-xs text-muted">
