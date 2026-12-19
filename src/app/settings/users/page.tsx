@@ -10,7 +10,8 @@ import { StaffIdentityDialog } from "@/components/StaffIdentityDialog";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { RolePermissionsPanel } from "@/components/RolePermissionsPanel";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, EmptyState, SegmentedTabs, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
+import { SearchableOptionPicker } from "@/components/ui/SearchableOptionPicker";
 import { displayRoleLabel } from "@/lib/ui-copy";
 import { RoleProjectsEditor } from "@/components/RoleProjectsEditor";
 import { PROJECTS, ROLES, RoleKey } from "@/lib/domain";
@@ -52,6 +53,8 @@ interface MentorOption {
   project: string;
 }
 
+const PAGE_SIZE = 20;
+
 export default function SettingsUsersPage() {
   const { user, can } = useAuth();
   const canManageUsers = can("manage_users");
@@ -61,6 +64,8 @@ export default function SettingsUsersPage() {
     canManageUsers ? "users" : "rbac"
   );
   const [roleFilter, setRoleFilter] = useState<string>("全部");
+  const [statusFilter, setStatusFilter] = useState<"全部" | "启用中" | "已停用">("全部");
+  const [page, setPage] = useState(1);
   const [rbacMatrix, setRbacMatrix] = useState<Record<RoleKey, PermissionKey[]>>(
     DEFAULT_ROLE_PERMISSIONS
   );
@@ -179,6 +184,10 @@ export default function SettingsUsersPage() {
     if (!canManageUsers && canManageRbac && activeTab === "users") setActiveTab("rbac");
   }, [canManageUsers, canManageRbac, activeTab]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [keyword, roleFilter, statusFilter]);
+
   const roleMemberCounts = useMemo(() => {
     const counts: Partial<Record<RoleKey, number>> = {};
     for (const u of staffUsers) {
@@ -189,6 +198,34 @@ export default function SettingsUsersPage() {
     }
     return counts;
   }, [staffUsers]);
+
+  const mentorPickerOptions = useMemo(
+    () => mentorOptions.map((m) => ({ value: m.id, label: m.name, meta: m.project })),
+    [mentorOptions]
+  );
+  const addTeacherPickerOptions = useMemo(
+    () => teacherOptions.map((t) => ({
+      value: t.id,
+      label: t.name,
+      meta: `${t.project} · ${t.candidateCode}`,
+      disabled: t.bound,
+      disabledReason: t.bound ? "已绑定" : undefined,
+    })),
+    [teacherOptions]
+  );
+  const editTeacherPickerOptions = useMemo(
+    () => teacherOptions.map((t) => {
+      const disabled = t.bound && t.id !== editTarget?.teacherProfileId;
+      return {
+        value: t.id,
+        label: t.name,
+        meta: `${t.project} · ${t.candidateCode}`,
+        disabled,
+        disabledReason: disabled ? "已绑定" : undefined,
+      };
+    }),
+    [teacherOptions, editTarget?.teacherProfileId]
+  );
 
   const summarizeRoleCapabilities = useCallback(
     (roles: RoleKey[]) => {
@@ -381,11 +418,16 @@ export default function SettingsUsersPage() {
   const term = keyword.trim().toLowerCase();
   const filteredUsers = staffUsers.filter(u => {
     const roles = u.roles?.length ? u.roles : [u.role];
+    if (statusFilter === "启用中" && !u.isActive) return false;
+    if (statusFilter === "已停用" && u.isActive) return false;
     if (roleFilter !== "全部" && !roles.includes(roleFilter as RoleKey)) return false;
     if (!term) return true;
     return [u.name, u.username, u.department, ...roles, ...roles.map(displayRoleLabel)]
       .some(value => value?.toLowerCase().includes(term));
   });
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedUsers = filteredUsers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
   const closeDelete = () => {
     if (deleting) return;
     setDeleteTarget(null);
@@ -472,6 +514,16 @@ export default function SettingsUsersPage() {
                 </option>
               ))}
             </select>
+            <select
+              aria-label="按账号状态筛选"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as "全部" | "启用中" | "已停用")}
+              className="input-refined px-3 py-2 text-xs font-semibold"
+            >
+              <option value="全部">全部状态</option>
+              <option value="启用中">启用中</option>
+              <option value="已停用">已停用</option>
+            </select>
             <input type="search" value={keyword} onChange={e => setKeyword(e.target.value)}
               aria-label="搜索姓名、账号、部门或岗位角色" placeholder="搜索姓名、账号、部门或岗位角色"
               className="input-refined w-full px-3 py-2 text-sm sm:w-64" />
@@ -509,7 +561,7 @@ export default function SettingsUsersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-(--border-subtle)">
-                {filteredUsers.map((u) => {
+                {pagedUsers.map((u) => {
                   const uRoles = u.roles && u.roles.length > 0 ? u.roles : [u.role];
                   const uProjects =
                     u.projects && u.projects.length > 0
@@ -589,6 +641,23 @@ export default function SettingsUsersPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {!loadingUsers && !loadError && filteredUsers.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-3 text-xs text-secondary">
+            <span>第 {safePage} / {totalPages} 页 · 共 {filteredUsers.length} 个账号</span>
+            <div className="flex items-center gap-1.5">
+              <button type="button" disabled={safePage <= 1}
+                onClick={() => setPage(prev => Math.max(1, prev - 1))}
+                className="btn-secondary px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
+                上一页
+              </button>
+              <button type="button" disabled={safePage >= totalPages}
+                onClick={() => setPage(prev => Math.min(totalPages, prev + 1))}
+                className="btn-secondary px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
+                下一页
+              </button>
+            </div>
           </div>
         )}
       </BentoCard>
@@ -745,34 +814,22 @@ export default function SettingsUsersPage() {
           </div>
 
           <div className="grid sm:grid-cols-2 gap-3 text-xs">
-            <div>
-              <SelectField label="绑定导师档案（可选）"
-                value={newUserForm.mentorProfileId}
-                onChange={(e) => setNewUserForm({ ...newUserForm, mentorProfileId: e.target.value })}
-                className="text-xs"
-              >
-                <option value="">不绑定 / 自动按姓名匹配</option>
-                {mentorOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}（{m.project}）
-                  </option>
-                ))}
-              </SelectField>
-            </div>
-            <div>
-              <SelectField label="绑定新师档案（可选）"
-                value={newUserForm.teacherProfileId}
-                onChange={(e) => setNewUserForm({ ...newUserForm, teacherProfileId: e.target.value })}
-                className="text-xs"
-              >
-                <option value="">不绑定</option>
-                {teacherOptions.map((t) => (
-                  <option key={t.id} value={t.id} disabled={t.bound}>
-                    {t.name}（{t.project} · {t.candidateCode} · {t.bound ? "已绑定" : "未绑定"}）
-                  </option>
-                ))}
-              </SelectField>
-            </div>
+            <SearchableOptionPicker
+              label="绑定导师档案（可选）"
+              emptyOptionLabel="不绑定 / 自动按姓名匹配"
+              placeholder="搜索导师姓名或项目"
+              value={newUserForm.mentorProfileId}
+              onChange={(mentorProfileId) => setNewUserForm({ ...newUserForm, mentorProfileId })}
+              options={mentorPickerOptions}
+            />
+            <SearchableOptionPicker
+              label="绑定新师档案（可选）"
+              emptyOptionLabel="不绑定"
+              placeholder="搜索姓名、候选编号或项目"
+              value={newUserForm.teacherProfileId}
+              onChange={(teacherProfileId) => setNewUserForm({ ...newUserForm, teacherProfileId })}
+              options={addTeacherPickerOptions}
+            />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
@@ -919,34 +976,22 @@ export default function SettingsUsersPage() {
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3 text-xs">
-              <div>
-                <SelectField label="绑定导师档案"
-                  value={editForm.mentorProfileId}
-                  onChange={(e) => setEditForm({ ...editForm, mentorProfileId: e.target.value })}
-                  className="text-xs"
-                >
-                  <option value="">不绑定</option>
-                  {mentorOptions.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}（{m.project}）
-                    </option>
-                  ))}
-                </SelectField>
-              </div>
-              <div>
-                <SelectField label="绑定新师档案"
-                  value={editForm.teacherProfileId}
-                  onChange={(e) => setEditForm({ ...editForm, teacherProfileId: e.target.value })}
-                  className="text-xs"
-                >
-                  <option value="">不绑定</option>
-                  {teacherOptions.map((t) => (
-                    <option key={t.id} value={t.id} disabled={t.bound && t.id !== editTarget.teacherProfileId}>
-                      {t.name}（{t.project} · {t.candidateCode} · {t.bound ? "已绑定" : "未绑定"}）
-                    </option>
-                  ))}
-                </SelectField>
-              </div>
+              <SearchableOptionPicker
+                label="绑定导师档案"
+                emptyOptionLabel="不绑定"
+                placeholder="搜索导师姓名或项目"
+                value={editForm.mentorProfileId}
+                onChange={(mentorProfileId) => setEditForm({ ...editForm, mentorProfileId })}
+                options={mentorPickerOptions}
+              />
+              <SearchableOptionPicker
+                label="绑定新师档案"
+                emptyOptionLabel="不绑定"
+                placeholder="搜索姓名、候选编号或项目"
+                value={editForm.teacherProfileId}
+                onChange={(teacherProfileId) => setEditForm({ ...editForm, teacherProfileId })}
+                options={editTeacherPickerOptions}
+              />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">

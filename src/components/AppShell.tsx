@@ -65,6 +65,7 @@ interface NavItem {
 interface SettingsSubItem {
   href: string;
   label: string;
+  hint?: string;
   icon: React.ComponentType<{ className?: string }>;
   permission: PermissionKey;
   isVisible?: (can: (permission: PermissionKey) => boolean) => boolean;
@@ -93,6 +94,7 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
   {
     href: "/settings/import",
     label: "历史数据批量导入",
+    hint: "仅用于冷启动或历史整批补录；日常导入请直接在新师档案、职前训练营、终试考核、导师管理页操作。",
     icon: Database,
     permission: "import_data",
   },
@@ -627,6 +629,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ? SETTINGS_SUB_ITEMS.filter((item) => item.isVisible?.(can) ?? can(item.permission))
     : [];
   const activeHref = activeNavHref(pathname, visibleNav);
+  // 旧书签 /settings/rbac 仍指向员工账号与权限页，避免直达时侧栏无高亮。
   const activeSetting =
     pathname === "/settings/rbac" && visibleSettingsItems.some((item) => item.href === "/settings/users")
       ? "/settings/users"
@@ -967,6 +970,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           key={sub.href}
                           href={sub.href}
                           aria-current={active ? "page" : undefined}
+                          aria-description={sub.hint}
+                          title={sub.hint}
                           onClick={() => setMobileOpen(false)}
                           className={`relative flex items-center justify-between px-3 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
                             active ? "sidebar-nav-active" : "sidebar-nav-item"
@@ -981,8 +986,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           )}
                           <div className="relative z-10 flex items-center gap-2.5 min-w-0">
                             <SubIcon className="w-3.5 h-3.5 shrink-0 opacity-90" />
-                            <span className="truncate font-semibold text-[13px]">
-                              {sub.label}
+                            <span className="min-w-0">
+                              <span className="block truncate font-semibold text-[13px]">
+                                {sub.label}
+                              </span>
+                              {sub.hint && (
+                                <span className="mt-0.5 block truncate text-[10px] font-medium opacity-70">
+                                  {sub.hint}
+                                </span>
+                              )}
                             </span>
                           </div>
                           <ChevronRight

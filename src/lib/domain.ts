@@ -581,14 +581,14 @@ export function getDefaultHomePath(roleOrRoles: RoleKey | RoleKey[]): string {
   const list = Array.isArray(roleOrRoles) ? roleOrRoles : [roleOrRoles];
   const unique = Array.from(new Set(list));
   if (unique.length === 1) {
-    if (unique[0] === "sys_admin") return "/settings/rbac";
+    if (unique[0] === "sys_admin") return "/settings/users";
     if (unique[0] === "new_teacher") return "/my-growth";
     if (unique[0] === "mentor") return "/mentor";
   }
   const hasWorkbench = unique.some((r) => WORKBENCH_ROLES.includes(r));
   if (hasWorkbench) return "/";
   if (unique.includes("mentor")) return "/mentor";
-  if (unique.includes("sys_admin")) return "/settings/rbac";
+  if (unique.includes("sys_admin")) return "/settings/users";
   if (unique.includes("new_teacher")) return "/my-growth";
   return "/";
 }
