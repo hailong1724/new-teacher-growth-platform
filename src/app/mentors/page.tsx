@@ -23,6 +23,7 @@ import { useAuth } from "@/components/AuthContext";
 import { displayStageLabel } from "@/lib/ui-copy";
 import { ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { CohortPicker } from "@/components/ui/CohortPicker";
+import MentorSelectPopover from "@/components/mentors/MentorSelectPopover";
 import { filterCohortsByProject, type CohortPickerOption } from "@/lib/cohort-picker";
 import { CAMPUSES, PROJECTS } from "@/lib/domain";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
@@ -114,6 +115,7 @@ interface AssignLog {
 }
 
 const UNAVAILABLE_MENTOR_STATUSES = ["暂停带教", "暂休", "停用"] as const;
+const LOGS_PAGE_SIZE = 20;
 
 function isMentorUnavailableStatus(status: string): boolean {
   return UNAVAILABLE_MENTOR_STATUSES.includes(
@@ -131,6 +133,8 @@ export default function MentorManagementPage() {
   const [mentors, setMentors] = useState<MentorRow[]>([]);
   const [unassigned, setUnassigned] = useState<UnassignedTeacher[]>([]);
   const [logs, setLogs] = useState<AssignLog[]>([]);
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsTotal, setLogsTotal] = useState(0);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertRow[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [allCohorts, setAllCohorts] = useState<CohortPickerOption[]>([]);
@@ -207,14 +211,22 @@ export default function MentorManagementPage() {
 
   const canManage = can("manage_mentors");
 
-  const load = () => {
+  const load = (page: number = logsPage) => {
     Promise.all([
-      fetch("/api/mentors").then((r) => r.json()),
+      fetch(`/api/mentors?logsPage=${page}&logsPageSize=${LOGS_PAGE_SIZE}`).then((r) => r.json()),
       fetch("/api/config").then((r) => r.json()),
     ]).then(([mData, cData]) => {
       setMentors(mData.mentors || []);
       setUnassigned(mData.unassignedTeachers || []);
       setLogs(mData.assignmentLogs || []);
+      setLogsTotal(
+        typeof mData.assignmentLogsTotal === "number"
+          ? mData.assignmentLogsTotal
+          : (mData.assignmentLogs || []).length
+      );
+      if (typeof mData.assignmentLogsPage === "number") {
+        setLogsPage(mData.assignmentLogsPage);
+      }
       setPendingAlerts(mData.pendingAlerts || []);
       if (typeof mData.mentorOverdueDays === "number") {
         setMentorOverdueDays(mData.mentorOverdueDays);
@@ -318,6 +330,11 @@ export default function MentorManagementPage() {
   };
 
   const selectedTeachers = projectUnassigned.filter((t) => selectedIds.includes(t.id));
+  const batchTargetProject =
+    selectedTeachers.length > 0 &&
+    selectedTeachers.every((t) => t.project === selectedTeachers[0].project)
+      ? selectedTeachers[0].project
+      : undefined;
   const batchEligibleMentors = selectedTeachers.length
     ? mentors.filter(
         (m) =>
@@ -326,6 +343,7 @@ export default function MentorManagementPage() {
           selectedTeachers.every((t) => m.onlineProjects?.includes(t.project))
       )
     : [];
+  const logsTotalPages = Math.max(1, Math.ceil(logsTotal / LOGS_PAGE_SIZE));
   const chosenBatchMentor =
     batchEligibleMentors.find((m) => m.id === batchMentorId) ?? batchEligibleMentors[0] ?? null;
   const batchNeedsReason = Boolean(
@@ -876,18 +894,16 @@ export default function MentorManagementPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     {batchEligibleMentors.length > 0 ? (
                       <>
-                        <select
-                          aria-label="批量选择目标导师"
-                          value={chosenBatchMentor?.id || ""}
-                          onChange={(e) => setBatchMentorId(e.target.value)}
-                          className="input-refined px-2.5 py-1.5 text-xs font-semibold"
-                        >
-                          {batchEligibleMentors.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name}（{m.project} · 还可带 {m.maxCapacity - m.activeCount} 位）
-                            </option>
-                          ))}
-                        </select>
+                        <div className="min-w-0 w-full sm:w-64">
+                          <MentorSelectPopover
+                            value={chosenBatchMentor?.id || ""}
+                            onChange={setBatchMentorId}
+                            mentors={batchEligibleMentors}
+                            targetProject={batchTargetProject}
+                            ariaLabel="批量选择目标导师"
+                            placeholder="选择批量配对导师"
+                          />
+                        </div>
                         {batchNeedsReason && (
                           <input
                             type="text"
@@ -1040,23 +1056,21 @@ export default function MentorManagementPage() {
                               {canManage ? (
                                 selectedMentor ? (
                                   <div className="flex items-center gap-1.5">
-                                    <select
-                                      aria-label={`为 ${t.name} 选择导师`}
-                                      value={selectedMentor.id}
-                                      onChange={(e) =>
-                                        setRowMentorMap((prev) => ({
-                                          ...prev,
-                                          [t.id]: e.target.value,
-                                        }))
-                                      }
-                                      className="input-refined min-w-0 flex-1 px-2 py-1 text-xs font-semibold"
-                                    >
-                                      {eligible.map((m) => (
-                                        <option key={m.id} value={m.id}>
-                                          {m.name}（{m.project === t.project ? "同项目" : "跨项目"} · 空{m.maxCapacity - m.activeCount}）
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <div className="min-w-0 flex-1">
+                                      <MentorSelectPopover
+                                        compact
+                                        value={selectedMentor.id}
+                                        onChange={(mentorId) =>
+                                          setRowMentorMap((prev) => ({
+                                            ...prev,
+                                            [t.id]: mentorId,
+                                          }))
+                                        }
+                                        mentors={eligible}
+                                        targetProject={t.project}
+                                        ariaLabel={`为 ${t.name} 选择导师`}
+                                      />
+                                    </div>
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1153,6 +1167,31 @@ export default function MentorManagementPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+            {logs.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-3 text-xs text-secondary">
+                <span className="tabular-nums">
+                  当前第 {logsPage} / {logsTotalPages} 页 · 共 {logsTotal} 条调整记录
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={logsPage <= 1}
+                    onClick={() => load(logsPage - 1)}
+                    className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
+                  >
+                    上一页
+                  </button>
+                  <button
+                    type="button"
+                    disabled={logsPage >= logsTotalPages}
+                    onClick={() => load(logsPage + 1)}
+                    className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
+                  >
+                    下一页
+                  </button>
+                </div>
               </div>
             )}
           </SmoothDisclosure>
