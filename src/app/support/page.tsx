@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/AuthContext";
-import { BentoCard, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { hasTeacherReply, isAnsweredClosure, repeatsPriorReply, supportTicketTaskState } from "@/lib/support-ticket";
 
@@ -24,6 +24,14 @@ const groups = [
   ["answered", "已回复 · 可补充"],
   ["closed", "已结案"],
 ] as const;
+const PAGE_SIZE = 15;
+const quickFilters = [
+  ["all", "全部"],
+  ["needs_reply", "待处理"],
+  ["answered", "已回复"],
+  ["closed", "已结案"],
+] as const;
+type QuickFilter = (typeof quickFilters)[number][0];
 const draftOf = (t: Ticket): Draft => ({ status: t.status, handlerNote: t.handlerNote, replyToTeacher: t.replyToTeacher });
 const teacher = (t: Ticket) => t.isAnonymous ? "匿名新教师" : t.teacher?.name || "新教师";
 const cannotOpen = "暂时无法打开这条求助。请返回处理台，查看你能处理的记录。";
@@ -58,6 +66,11 @@ function SupportDesk() {
   const [openState, setOpenState] = useState<"loading" | "error" | null>(null);
   const [feedback, setFeedback] = useState("");
   const [success, setSuccess] = useState("");
+  const [query, setQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<QuickFilter>("all");
+  const [closedExpanded, setClosedExpanded] = useState(false);
+  const [pages, setPages] = useState<Record<string, number>>({});
   const saveLock = useRef(false);
   const listRequest = useRef<AbortController | null>(null);
   const detailRequest = useRef<AbortController | null>(null);
@@ -110,6 +123,28 @@ function SupportDesk() {
     if (allowed && exact !== null) void openCase(exact);
     return () => detailRequest.current?.abort();
   }, [allowed, exact, openCase]);
+  useEffect(() => {
+    setPages({});
+  }, [query, categoryFilter, statusFilter]);
+
+  const needle = query.trim().toLowerCase();
+  const categories = Array.from(new Set(list.map(t => t.category).filter(Boolean)))
+    .sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  // 匿名求助只按公开内容匹配，绝不检索或展示新师姓名。
+  const matchesFilters = (t: Ticket) => {
+    if (categoryFilter && t.category !== categoryFilter) return false;
+    if (!needle) return true;
+    const fields = [t.category, t.content, t.handlerNote, t.replyToTeacher];
+    if (!t.isAnonymous) fields.push(t.teacher?.name || "");
+    return fields.some(value => (value || "").toLowerCase().includes(needle));
+  };
+  const filteredList = list.filter(matchesFilters);
+  const visibleGroups = statusFilter === "all" ? groups : groups.filter(([key]) => key === statusFilter);
+  const resetFilters = () => {
+    setQuery("");
+    setCategoryFilter("");
+    setStatusFilter("all");
+  };
 
   const closing = draft?.status === "已解决";
   const text = draft?.replyToTeacher || "";
@@ -214,23 +249,132 @@ function SupportDesk() {
         {success && <p role="status" className="surface-growth-soft rounded-lg p-3">{success}</p>}
         {listState === "loading" ? <p role="status">正在加载求助记录…</p> : listState === "error" ? (
           <BentoCard><p role="alert">暂未能加载求助记录。</p><button type="button" className="btn-secondary mt-2" onClick={refreshList}>重试</button></BentoCard>
-        ) : groups.map(([key, label]) => {
-          const items = list.filter(t => supportTicketTaskState(t) === key);
-          return <BentoCard key={key} as="section" ariaLabel={label}>
-            <h2 className="flex flex-wrap items-center gap-2 text-base font-bold">{label}<StatusBadge tone="neutral" label={String(items.length)} /></h2>
-            {items.length === 0 ? <p className="mt-2 text-sm text-muted">暂无记录。</p> :
-              <ul className="mt-2 space-y-2">{items.map(t =>
-                <li key={t.id} className="surface-subtle rounded-xl border border-(--border-subtle) p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="break-words text-sm font-semibold">{teacher(t)} · {t.category}</p>
-                    <button type="button" className="btn-secondary" onClick={() => openCase(t.id)}>打开求助</button>
+        ) : <>
+          {list.length > 0 && <BentoCard as="section" ariaLabel="筛选求助" padding="sm" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                aria-label="搜索求助内容、类别或新师姓名"
+                placeholder="搜索求助内容 / 类别 / 新师姓名"
+                className="input-refined min-w-0 flex-1 px-3 py-2 text-sm sm:max-w-sm"
+              />
+              <SelectField
+                label={null}
+                wrapperClassName="w-full shrink-0 sm:w-44"
+                aria-label="按类别筛选求助"
+                value={categoryFilter}
+                onChange={e => setCategoryFilter(e.target.value)}
+                className="px-3 py-2 text-sm"
+              >
+                <option value="">全部类别</option>
+                {categories.map(category => <option key={category} value={category}>{category}</option>)}
+              </SelectField>
+              <button
+                type="button"
+                className="btn-secondary px-3 py-2 text-xs font-semibold"
+                onClick={resetFilters}
+                disabled={!query && !categoryFilter && statusFilter === "all"}
+              >
+                重置筛选
+              </button>
+            </div>
+            <div role="group" aria-label="按处理状态筛选求助" className="flex flex-wrap items-center gap-1.5">
+              {quickFilters.map(([value, label]) => {
+                const active = statusFilter === value;
+                const count = value === "all"
+                  ? filteredList.length
+                  : filteredList.filter(t => supportTicketTaskState(t) === value).length;
+                return <button
+                  key={value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setStatusFilter(value)}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    active
+                      ? "surface-brand-soft border-(--brand-color) text-brand font-bold"
+                      : "surface-subtle text-secondary hover:border-(--brand-soft-border)"
+                  }`}
+                >
+                  {label}<span className="tabular-nums opacity-70">{count}</span>
+                </button>;
+              })}
+            </div>
+            <p className="text-muted text-xs">共匹配 {filteredList.length} 条求助；搜索不会匹配匿名新师的姓名。</p>
+          </BentoCard>}
+          {filteredList.length === 0 ? (
+            <BentoCard as="section" ariaLabel="没有匹配的求助">
+              <EmptyState
+                illustration="compass"
+                title={list.length === 0 ? "还没有求助记录" : "没有找到匹配的求助"}
+                description={list.length === 0
+                  ? "新师提交求助后，会在这里出现。"
+                  : "换个关键词或类别试试，也可以重置筛选查看全部求助。"}
+                action={list.length > 0
+                  ? <button type="button" className="btn-secondary" onClick={resetFilters}>重置筛选</button>
+                  : undefined}
+              />
+            </BentoCard>
+          ) : visibleGroups.map(([key, label]) => {
+            const items = filteredList.filter(t => supportTicketTaskState(t) === key);
+            const totalPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+            const page = Math.min(pages[key] ?? 1, totalPages);
+            const start = (page - 1) * PAGE_SIZE;
+            const shown = items.slice(start, start + PAGE_SIZE);
+            const collapsible = key === "closed";
+            const autoExpanded = needle !== "" || statusFilter === "closed";
+            const expanded = !collapsible || closedExpanded || autoExpanded;
+            return <BentoCard key={key} as="section" ariaLabel={label}>
+              <h2 className="flex flex-wrap items-center gap-2 text-base font-bold">{label}<StatusBadge tone="neutral" label={String(items.length)} /></h2>
+              {items.length === 0 ? <p className="mt-2 text-sm text-muted">暂无记录。</p> : <>
+                {collapsible && !expanded ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button type="button" className="btn-secondary" onClick={() => setClosedExpanded(true)}>
+                      展开已结案（{items.length} 条）
+                    </button>
+                    <span className="text-muted text-xs">已结案记录默认收起，避免列表过长。</span>
                   </div>
-                  <TicketTimes ticket={t} />
-                  <p className="mt-2 line-clamp-2 break-words text-sm text-secondary">{t.content}</p>
-                </li>
-              )}</ul>}
-          </BentoCard>;
-        })}
+                ) : <>
+                  <ul className="mt-2 space-y-2">{shown.map(t =>
+                    <li key={t.id} className="surface-subtle rounded-xl border border-(--border-subtle) p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="break-words text-sm font-semibold">{teacher(t)} · {t.category}</p>
+                        <button type="button" className="btn-secondary" onClick={() => openCase(t.id)}>打开求助</button>
+                      </div>
+                      <TicketTimes ticket={t} />
+                      <p className="mt-2 line-clamp-2 break-words text-sm text-secondary">{t.content}</p>
+                    </li>
+                  )}</ul>
+                  {totalPages > 1 && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+                    <span className="tabular-nums">共 {items.length} 条 · 第 {page} / {totalPages} 页（每页 {PAGE_SIZE} 条）</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                        disabled={page <= 1}
+                        onClick={() => setPages(prev => ({ ...prev, [key]: page - 1 }))}
+                      >
+                        上一页
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40"
+                        disabled={page >= totalPages}
+                        onClick={() => setPages(prev => ({ ...prev, [key]: page + 1 }))}
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  </div>}
+                  {collapsible && !autoExpanded && closedExpanded && (
+                    <button type="button" className="btn-secondary mt-3" onClick={() => setClosedExpanded(false)}>收起已结案</button>
+                  )}
+                </>}
+              </>}
+            </BentoCard>;
+          })}
+        </>}
       </>}
       <ModalPortal open={allowed && !!active && !!draft} onClose={close}>
         {active && draft && <form onSubmit={save} className="max-h-[78dvh] space-y-3 overflow-y-auto pr-1">
@@ -286,4 +430,3 @@ function SupportDesk() {
 export default function SupportPage() {
   return <Suspense fallback={<p role="status">正在打开求助处理台…</p>}><SupportDesk /></Suspense>;
 }
-
