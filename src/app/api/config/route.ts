@@ -61,7 +61,7 @@ export async function GET() {
     const canSeeConfigAudit =
       canManageConfig || userHasPermission(user, "view_audit_logs");
 
-    const [config, flagsRow, cohorts, templates, auditLogs, webhookLogs] = await Promise.all([
+    const [config, flagsRow, cohorts, templates, auditLogs, webhookLogs, configAuditTotal, webhookLogsTotal] = await Promise.all([
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
       prisma.systemConfig.findUnique({ where: { id: "module_flags" } }),
       prisma.cohort.findMany({ include: { template: true }, orderBy: { startDate: "desc" } }),
@@ -75,6 +75,8 @@ export async function GET() {
       canManageConfig
         ? prisma.webhookDeliveryLog.findMany({ orderBy: { createdAt: "desc" }, take: 15 })
         : Promise.resolve([]),
+      canSeeConfigAudit ? prisma.configAuditLog.count() : Promise.resolve(0),
+      canManageConfig ? prisma.webhookDeliveryLog.count() : Promise.resolve(0),
     ]);
     const projects = parseProjects(config?.projectsJson);
     const campuses = parseCampuses(config?.campusesJson);
@@ -117,6 +119,8 @@ export async function GET() {
       templates,
       auditLogs,
       webhookLogs,
+      configAuditTotal,
+      webhookLogsTotal,
     });
   } catch (err) {
     console.error("GET /api/config error:", err);

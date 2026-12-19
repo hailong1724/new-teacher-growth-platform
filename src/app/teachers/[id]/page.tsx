@@ -2437,7 +2437,7 @@ export default function TeacherDossierPage() {
                         onChange={(e) =>
                           setMentorForm({ ...mentorForm, mentorRecommend: e.target.value })
                         }
-                        className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
+                        className="select-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
                       >
                         <option value="强烈推荐转正">强烈推荐转正</option>
                         <option value="建议转正">建议转正</option>
@@ -2656,7 +2656,7 @@ export default function TeacherDossierPage() {
                             onChange={(e) =>
                               setSupForm({ ...supForm, supervisorDecision: e.target.value })
                             }
-                            className="input-refined w-full px-3 py-2 font-semibold disabled:bg-(--surface-subtle)"
+                            className="select-refined w-full px-3 py-2 font-semibold disabled:bg-(--surface-subtle)"
                           >
                             <option value="同意转正">同意转正</option>
                             <option value="延期">延期观察</option>
@@ -2882,7 +2882,7 @@ export default function TeacherDossierPage() {
               <select
                 value={onboardForm.contractType}
                 onChange={(e) => setOnboardForm({ ...onboardForm, contractType: e.target.value })}
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 <option value="正式">正式劳动合同</option>
                 <option value="劳务">劳务协议（未毕业）</option>
@@ -2893,7 +2893,7 @@ export default function TeacherDossierPage() {
             <label className="block font-semibold">入职时毕业身份
               <select aria-label="入职时毕业身份" value={onboardForm.graduateStatus}
                 onChange={e=>setOnboardForm({...onboardForm,graduateStatus:e.target.value})}
-                className="input-refined mt-1 w-full px-3 py-2">
+                className="select-refined mt-1 w-full px-3 py-2">
                 <option value="">暂未核实</option>
                 {graduateStatuses.map(x=><option key={x}>{x}</option>)}
               </select>
@@ -2954,7 +2954,7 @@ export default function TeacherDossierPage() {
               <select
                 value={churnForm.leaveCategory}
                 onChange={(e) => setChurnForm({ ...churnForm, leaveCategory: e.target.value })}
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 <option value="主动离职">主动离职</option>
                 <option value="被动离职">被动离职</option>
@@ -2973,7 +2973,7 @@ export default function TeacherDossierPage() {
                     leaveReasonSecondary: subs[0],
                   });
                 }}
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 {Object.keys(LEAVE_REASON_TAXONOMY).map((p) => (
                   <option key={p} value={p}>
@@ -2989,7 +2989,7 @@ export default function TeacherDossierPage() {
                 onChange={(e) =>
                   setChurnForm({ ...churnForm, leaveReasonSecondary: e.target.value })
                 }
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 {(LEAVE_REASON_TAXONOMY[churnForm.leaveReasonPrimary] || ["其他"]).map((s) => (
                   <option key={s} value={s}>
@@ -3054,7 +3054,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.gender}
                 onChange={(e) => setProfileForm({ ...profileForm, gender: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 <option value="待补录">待补录</option>
                 <option value="女">女</option>
@@ -3108,7 +3108,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.targetCampus}
                 onChange={(e) => setProfileForm({ ...profileForm, targetCampus: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 <option value="">不限</option>
                 {campuses.map((c) => (
@@ -3123,7 +3123,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.drawGroup}
                 onChange={(e) => setProfileForm({ ...profileForm, drawGroup: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 {DRAW_GROUPS.map((g) => (
                   <option key={g} value={g}>
@@ -3145,7 +3145,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.schoolTag}
                 onChange={(e) => setProfileForm({ ...profileForm, schoolTag: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 {Array.from(new Set(["待补录",...schoolTypes,profileForm.schoolTag])).map((s) => (
                   <option key={s} value={s}>
@@ -3155,7 +3155,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <label className="block text-xs font-semibold text-secondary mb-1">专业类别
-              <select value={profileForm.majorCategory} className="input-refined w-full px-2.5 py-1.5"
+              <select value={profileForm.majorCategory} className="select-refined w-full px-2.5 py-1.5"
                 onChange={e=>setProfileForm({...profileForm,majorCategory:e.target.value})}>
                 {Array.from(new Set(["待补录",...majorTypes,profileForm.majorCategory])).map(v=><option key={v}>{v}</option>)}
               </select>
@@ -3170,7 +3170,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.project}
                 onChange={(e) => setProfileForm({ ...profileForm, project: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 {PROJECTS.map((p) => (
                   <option key={p} value={p}>
@@ -3184,7 +3184,7 @@ export default function TeacherDossierPage() {
               <select
                 value={profileForm.classRole}
                 onChange={(e) => setProfileForm({ ...profileForm, classRole: e.target.value })}
-                className="input-refined w-full px-2.5 py-1.5"
+                className="select-refined w-full px-2.5 py-1.5"
               >
                 {CLASS_ROLES.map((r) => (
                   <option key={r} value={r}>
@@ -3204,7 +3204,7 @@ export default function TeacherDossierPage() {
             <div className="flex items-end pb-1.5">
               <label className="flex items-center gap-1.5 cursor-pointer">
                 <span>考公 / 考研计划</span>
-                <select value={profileForm.hasCivilServicePlan} className="input-refined px-2 py-1.5"
+                <select value={profileForm.hasCivilServicePlan} className="select-refined w-auto px-2 py-1.5"
                   onChange={e => setProfileForm({...profileForm, hasCivilServicePlan:e.target.value})}>
                   <option value="">待补录</option>
                   <option value="是">有</option>
@@ -3341,7 +3341,7 @@ export default function TeacherDossierPage() {
                   <select
                     value={assessForm.gpiRecommendation}
                     onChange={(e) => setAssessForm({ ...assessForm, gpiRecommendation: e.target.value })}
-                    className="input-refined w-full px-2.5 py-1.5"
+                    className="select-refined w-full px-2.5 py-1.5"
                   >
                     <option value="">待补录</option>
                     <option value="强烈推荐">强烈推荐</option>
@@ -3355,7 +3355,7 @@ export default function TeacherDossierPage() {
                   <select
                     value={assessForm.gpiRiskLevel}
                     onChange={(e) => setAssessForm({ ...assessForm, gpiRiskLevel: e.target.value })}
-                    className="input-refined w-full px-2.5 py-1.5"
+                    className="select-refined w-full px-2.5 py-1.5"
                   >
                     <option value="">待补录</option>
                     <option value="低">低</option>
@@ -3641,7 +3641,7 @@ export default function TeacherDossierPage() {
                 <select
                   value={editLogForm.courseLevel}
                   onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
-                  className="input-refined w-full px-2 py-2"
+                  className="select-refined w-full px-2 py-2"
                 >
                   {["体验课", "S1", "S2", "L1", "常规课"].map((lv) => (
                     <option key={lv} value={lv}>{lv}</option>
@@ -3678,7 +3678,7 @@ export default function TeacherDossierPage() {
                   onChange={(e) =>
                     setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
                   }
-                  className="input-refined w-full px-2 py-2"
+                  className="select-refined w-full px-2 py-2"
                 >
                   <option value="">首次记录 / 不适用</option>
                   <option value="明显改善">明显改善</option>
@@ -3691,7 +3691,7 @@ export default function TeacherDossierPage() {
                 <select
                   value={editLogForm.assistType}
                   onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
-                  className="input-refined w-full px-2 py-2"
+                  className="select-refined w-full px-2 py-2"
                 >
                   <option value="">无需协助（正常带教推进）</option>
                   {MENTOR_ASSIST_OPTIONS.map((opt) => (
@@ -3798,7 +3798,7 @@ export default function TeacherDossierPage() {
                 onChange={(e) =>
                   setUpdateChurnForm({ ...updateChurnForm, leaveCategory: e.target.value })
                 }
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 <option value="主动离职">主动离职</option>
                 <option value="被动离职">被动离职</option>
@@ -3817,7 +3817,7 @@ export default function TeacherDossierPage() {
                     leaveReasonSecondary: subs[0],
                   });
                 }}
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 {Object.keys(LEAVE_REASON_TAXONOMY).map((p) => (
                   <option key={p} value={p}>
@@ -3836,7 +3836,7 @@ export default function TeacherDossierPage() {
                     leaveReasonSecondary: e.target.value,
                   })
                 }
-                className="input-refined w-full px-3 py-2"
+                className="select-refined w-full px-3 py-2"
               >
                 {(LEAVE_REASON_TAXONOMY[updateChurnForm.leaveReasonPrimary] || ["其他"]).map((s) => (
                   <option key={s} value={s}>
@@ -3903,7 +3903,7 @@ export default function TeacherDossierPage() {
               onChange={(e) =>
                 setRevertChurnForm({ ...revertChurnForm, restoreStage: e.target.value })
               }
-              className="input-refined w-full px-3 py-2 text-sm"
+              className="select-refined w-full px-3 py-2 text-sm"
             >
               {teacher.hasActiveCamp && <option value="岗前培训中">岗前培训中（仍在营）</option>}
               <option value="项目试用期">项目试用期（继续带教观察）</option>
