@@ -13,7 +13,7 @@ import {
   resolveDynamicOnboardWeeks,
 } from "@/lib/domain";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const user = await getSessionUser();
     const canView =
@@ -33,7 +33,20 @@ export async function GET() {
       ...(scopedProjects ? { project: { in: scopedProjects } } : {}),
     };
 
-    const [mentors, unassignedTeachers, assignmentLogs, pendingAlertLogs, config] =
+    const logsPageRaw = Number.parseInt(req.nextUrl.searchParams.get("logsPage") || "1", 10);
+    const logsPage = Number.isFinite(logsPageRaw) && logsPageRaw >= 1 ? logsPageRaw : 1;
+    const logsPageSizeRaw = Number.parseInt(
+      req.nextUrl.searchParams.get("logsPageSize") || "20",
+      10
+    );
+    const logsPageSize = Number.isFinite(logsPageSizeRaw)
+      ? Math.min(100, Math.max(1, logsPageSizeRaw))
+      : 20;
+    const logsWhere = scopedProjects
+      ? { teacher: { project: { in: scopedProjects } } }
+      : undefined;
+
+    const [mentors, unassignedTeachers, assignmentLogs, assignmentLogsTotal, pendingAlertLogs, config] =
       await Promise.all([
         prisma.mentorProfile.findMany({
           where: mentorWhere,
@@ -60,13 +73,13 @@ export async function GET() {
           orderBy: { updatedAt: "desc" },
         }),
         prisma.mentorAssignmentLog.findMany({
-          where: scopedProjects
-            ? { teacher: { project: { in: scopedProjects } } }
-            : undefined,
+          where: logsWhere,
           include: { teacher: { select: { name: true, project: true } } },
-          orderBy: { createdAt: "desc" },
-          take: 20,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: (logsPage - 1) * logsPageSize,
+          take: logsPageSize,
         }),
+        prisma.mentorAssignmentLog.count({ where: logsWhere }),
         prisma.mentorshipLog.findMany({
           where: {
             isAlert: true,
@@ -160,6 +173,9 @@ export async function GET() {
       mentors: enrichedMentors,
       unassignedTeachers,
       assignmentLogs,
+      assignmentLogsTotal,
+      assignmentLogsPage: logsPage,
+      assignmentLogsPageSize: logsPageSize,
       pendingAlerts: pendingAlertLogs,
       mentorOverdueDays,
       mentorOverdueDaysLate,
