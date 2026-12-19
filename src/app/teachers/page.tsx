@@ -170,8 +170,9 @@ export default function TeachersRosterPage() {
   const [form, setForm] = useState(INITIAL_FORM);
 
   const canCreate = can("manage_teachers");
-  const canExportRoster = can("export_reports") || can("manage_teachers") ||
-    hasRole(...GLOBAL_SCOPE_ROLES, ...PROJECT_LEAD_ROLES, "mentor_supervisor", ...TRAINING_OPS_ROLES);
+  const canExportRoster = can("export_reports");
+  const [exporting, setExporting] = useState(false);
+  const [exportErr, setExportErr] = useState("");
   const showSensitive = can("view_sensitive_gpi");
   const rosterImportKinds = allowedImportKinds(can).filter(
     (k) => k === "candidates" || k === "metrics" || k === "churn"
@@ -410,27 +411,50 @@ export default function TeachersRosterPage() {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
 
-  const handleExportRoster = () => {
-    if (!canExportRoster || filteredTeachers.length === 0) return;
-    const rows = filteredTeachers.map((t) => ({
-      档案编号: t.candidateCode,
-      姓名: t.name,
-      所属项目: t.project,
-      职前批次: t.cohort?.name || "未分批次",
-      当前阶段: displayStageLabel(t.stage),
-      定岗: t.classRole || "-",
-      意向校区: t.targetCampus || "-",
-      带教导师: t.mentorName || "待分配",
-      毕业院校: t.university || "-",
-      学历: t.education || "-",
-      专业: t.major || "-",
-      毕业年份: t.graduationYear || "",
-      职前积分: t.training?.points ?? "",
-      学科功底测: t.training?.subject ?? "",
-    }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "新师档案");
-    XLSX.writeFile(wb, `新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  const handleExportRoster = async () => {
+    if (!canExportRoster || exporting || filteredTeachers.length === 0) return;
+    setExporting(true);
+    setExportErr("");
+    try {
+      const auditRes = await fetch("/api/audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "export_teachers",
+          targetId: cohortId,
+          targetName: "新师档案库",
+          detail: `导出当前筛选新师名单（项目：${project}，阶段：${stage}，共 ${filteredTeachers.length} 人）`,
+        }),
+      });
+      if (!auditRes.ok) {
+        const auditData = await auditRes.json().catch(() => null);
+        setExportErr(auditData?.error || "记录导出审计失败，已取消导出");
+        return;
+      }
+      const rows = filteredTeachers.map((t) => ({
+        档案编号: t.candidateCode,
+        姓名: t.name,
+        所属项目: t.project,
+        职前批次: t.cohort?.name || "未分批次",
+        当前阶段: displayStageLabel(t.stage),
+        定岗: t.classRole || "-",
+        意向校区: t.targetCampus || "-",
+        带教导师: t.mentorName || "待分配",
+        毕业院校: t.university || "-",
+        学历: t.education || "-",
+        专业: t.major || "-",
+        毕业年份: t.graduationYear || "",
+        职前积分: t.training?.points ?? "",
+        学科功底测: t.training?.subject ?? "",
+      }));
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "新师档案");
+      XLSX.writeFile(wb, `新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch {
+      setExportErr("网络请求失败，导出已取消");
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -458,11 +482,11 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               onClick={handleExportRoster}
-              disabled={listState !== "ready" || filteredTeachers.length === 0}
+              disabled={listState !== "ready" || exporting || filteredTeachers.length === 0}
               title={filteredTeachers.length === 0 ? "当前筛选没有可导出的记录" : "导出当前筛选下的全部新师档案"}
               className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              <Download className="w-4 h-4" /> 导出当前名单
+              <Download className="w-4 h-4" /> {exporting ? "导出中..." : "导出当前名单"}
             </button>
           )}
           {canCreate && (
@@ -479,6 +503,19 @@ export default function TeachersRosterPage() {
           )}
         </div>
       </div>
+
+      {exportErr && (
+        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{exportErr}</span>
+          <button
+            type="button"
+            onClick={() => setExportErr("")}
+            className="hover:underline cursor-pointer shrink-0"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {createdBanner && (
         <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between">

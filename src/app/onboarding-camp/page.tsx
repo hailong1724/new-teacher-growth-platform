@@ -377,14 +377,6 @@ export default function OnboardingCampPage() {
   }, [load]);
 
   useEffect(() => {
-    setAttendancePage(1);
-  }, [attendanceSearch, campId]);
-
-  useEffect(() => {
-    setLeaderboardPage(1);
-  }, [leaderboardSearch, campId]);
-
-  useEffect(() => {
     if (!showEnroll) return;
     setEnrollSearch("");
     setEnrollStageFilter("all");
@@ -434,6 +426,9 @@ export default function OnboardingCampPage() {
       setMsg(okMsg);
       await load(campId);
       return true;
+    } catch {
+      setErr("网络请求失败，请稍后重试");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -456,6 +451,9 @@ export default function OnboardingCampPage() {
       setMsg(`已删除${okMsg}`);
       await load(type === "camp" ? "" : campId);
       return true;
+    } catch {
+      setErr("网络请求失败，请稍后重试");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -499,6 +497,14 @@ export default function OnboardingCampPage() {
     syncCohort: false,
     allProjectValue: "全部",
   });
+
+  useEffect(() => {
+    setAttendancePage(1);
+  }, [attendanceSearch, campId, project]);
+
+  useEffect(() => {
+    setLeaderboardPage(1);
+  }, [leaderboardSearch, campId, project]);
 
   if (loadState === "loading") {
     return <div role="status" className="py-12 text-center text-sm text-secondary">正在加载岗前训练营工作台…</div>;
@@ -694,6 +700,7 @@ export default function OnboardingCampPage() {
 
   const handleSaveCamp = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const ok =
       campEditMode === "create"
         ? await post({ action: "create_camp", ...campForm }, "营期已创建")
@@ -703,6 +710,7 @@ export default function OnboardingCampPage() {
 
   const handleEnroll = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const ok = await post(
       {
         action: "enroll_teachers",
@@ -730,6 +738,7 @@ export default function OnboardingCampPage() {
 
   const handleAddPoints = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!enrollments.some((item) => item.teacherId === pointForm.teacherId)) {
       setErr("请在当前筛选项目中选择营员");
       return;
@@ -743,6 +752,7 @@ export default function OnboardingCampPage() {
 
   const handleCreateObs = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (!enrollments.some((item) => item.teacherId === obsForm.teacherId)) {
       setErr("请在当前筛选项目中选择营员");
       return;
@@ -762,7 +772,7 @@ export default function OnboardingCampPage() {
 
   const handleSubmitReflection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reflectionTask) return;
+    if (busy || !reflectionTask) return;
     const ok = await post(
       {
         action: "submit_observation_reflection",
@@ -781,7 +791,7 @@ export default function OnboardingCampPage() {
 
   const handleConfirmObs = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmTask) return;
+    if (busy || !confirmTask) return;
     const ok = await post(
       {
         action: "confirm_observation",
@@ -799,7 +809,7 @@ export default function OnboardingCampPage() {
 
   const handleRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!redeemTarget) return;
+    if (busy || !redeemTarget) return;
     const ok = await post(
       {
         action: "redeem_item",
@@ -846,6 +856,7 @@ export default function OnboardingCampPage() {
     .sort((a, b) => (b.avgContestScore ?? 0) - (a.avgContestScore ?? 0));
 
   const openCreateCamp = () => {
+    setErr("");
     setCampEditMode("create");
     setCampForm({
       name: "",
@@ -936,6 +947,7 @@ export default function OnboardingCampPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      setErr("");
                       setCampEditMode("edit");
                       setCampForm({
                         name: camp.name,
@@ -953,7 +965,7 @@ export default function OnboardingCampPage() {
                   <button
                     type="button"
                     disabled={camp.status === "已结营"}
-                    onClick={() => setShowEnroll(true)}
+                    onClick={() => { setErr(""); setShowEnroll(true); }}
                     className="px-3 py-2 rounded-xl bg-(--warm-color) text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--warm-color)/85 disabled:opacity-50"
                   >
                     <UserPlus className="w-3.5 h-3.5" /> {camp.status === "已结营" ? "已结营" : "添加新师入营"}
@@ -1257,7 +1269,7 @@ export default function OnboardingCampPage() {
                 {openCamp && (canManage || isMentorRole) && enrollments.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setShowObsForm(true)}
+                    onClick={() => { setErr(""); setShowObsForm(true); }}
                     className="btn-primary-glow px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" /> 创建听课任务
@@ -1328,6 +1340,7 @@ export default function OnboardingCampPage() {
                             <button
                               type="button"
                               onClick={() => {
+                                setErr("");
                                 setConfirmTask(o);
                                 setConfirmForm({ awardPoints: true });
                               }}
@@ -1411,7 +1424,7 @@ export default function OnboardingCampPage() {
                     enrollments.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setShowPointForm(true)}
+                        onClick={() => { setErr(""); setShowPointForm(true); }}
                         className="btn-primary-glow px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" /> 表扬加分
@@ -1536,7 +1549,7 @@ export default function OnboardingCampPage() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setShowPointForm(true)}
+                    onClick={() => { setErr(""); setShowPointForm(true); }}
                     className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" /> 表扬加分
@@ -1595,6 +1608,7 @@ export default function OnboardingCampPage() {
                       <button
                         type="button"
                         onClick={() => {
+                          setErr("");
                           setRedeemTarget(item);
                           setRedeemForm({
                             teacherId: myEnrollment ? myTeacherId : "",
@@ -2039,11 +2053,12 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {/* 新建 / 编辑岗前营期 */}
-      <ModalPortal open={showCampModal} onClose={() => setShowCampModal(false)} maxWidth="max-w-md">
+      <ModalPortal open={showCampModal} onClose={() => !busy && setShowCampModal(false)} maxWidth="max-w-md">
         <form onSubmit={handleSaveCamp} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">
             {campEditMode === "create" ? "新建岗前营期" : "编辑岗前营期信息"}
           </h2>
+          {err && <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">{err}</div>}
           <div>
             {campEditMode === "edit" && campBadge}
             <label className="text-secondary mb-1 block text-sm font-medium">岗前营期名称</label>
@@ -2125,7 +2140,7 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {/* 添加新师入营 */}
-      <ModalPortal open={showEnroll} onClose={() => setShowEnroll(false)} maxWidth="max-w-lg">
+      <ModalPortal open={showEnroll} onClose={() => !busy && setShowEnroll(false)} maxWidth="max-w-lg">
         <form onSubmit={handleEnroll} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">批量添加新师</h2>
           {err && <p className="surface-danger-soft rounded-xl p-3" role="alert">{err}</p>}
@@ -2257,6 +2272,7 @@ export default function OnboardingCampPage() {
       <ModalPortal
         open={showPointForm}
         onClose={() => {
+          if (busy) return;
           setShowPointForm(false);
           setPointForm((prev) => ({ ...prev, teacherId: "" }));
         }}
@@ -2264,6 +2280,7 @@ export default function OnboardingCampPage() {
       >
         <form onSubmit={handleAddPoints} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">表扬加分</h2>
+          {err && <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">{err}</div>}
           <SelectField
             label="营员"
             required
@@ -2337,6 +2354,7 @@ export default function OnboardingCampPage() {
       <ModalPortal
         open={showObsForm}
         onClose={() => {
+          if (busy) return;
           setShowObsForm(false);
           setObsForm((prev) => ({ ...prev, teacherId: "" }));
         }}
@@ -2344,6 +2362,7 @@ export default function OnboardingCampPage() {
       >
         <form onSubmit={handleCreateObs} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">创建周末入班听课任务</h2>
+          {err && <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">{err}</div>}
           <SelectField
             label="听课新师"
             required
@@ -2464,11 +2483,12 @@ export default function OnboardingCampPage() {
       {/* 导师确认听课 */}
       <ModalPortal
         open={Boolean(confirmTask)}
-        onClose={() => setConfirmTask(null)}
+        onClose={() => { if (!busy) setConfirmTask(null); }}
         maxWidth="max-w-md"
       >
         <form onSubmit={handleConfirmObs} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">确认听课任务</h2>
+          {err && <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">{err}</div>}
           {confirmTask && (
             <>
               <div className="p-3 rounded-xl surface-subtle border border-(--border-subtle) space-y-1">
@@ -2534,13 +2554,14 @@ export default function OnboardingCampPage() {
       {/* 兑换商品 */}
       <ModalPortal
         open={Boolean(redeemTarget)}
-        onClose={() => setRedeemTarget(null)}
+        onClose={() => { if (!busy) setRedeemTarget(null); }}
         maxWidth="max-w-md"
       >
         <form onSubmit={handleRedeem} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">
             兑换「{redeemTarget?.name}」
           </h2>
+          {err && <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">{err}</div>}
           {redeemTarget && (
             <p className="text-secondary">
               单价 {redeemTarget.unitCost} 分

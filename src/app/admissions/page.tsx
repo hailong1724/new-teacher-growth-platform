@@ -334,11 +334,11 @@ export default function AdmissionsPage() {
     }
   }, [project, cohortId, cohortOptions, setCohortId]);
 
-  // 切换范围或刷新后，不能沿用上一次的批量勾选。
+  // 切换范围、筛选或刷新后，不能沿用上一次的批量勾选。
   useEffect(() => {
     setSelectedIds([]);
     setBatchConfirm(false);
-  }, [activeTab, project, cohortId, data]);
+  }, [activeTab, project, cohortId, searchQuery, trainerScope, data]);
 
   useEffect(() => {
     setPage(1);
@@ -640,7 +640,10 @@ export default function AdmissionsPage() {
                   key={opt.value}
                   type="button"
                   aria-pressed={density === opt.value}
-                  onClick={() => setDensity(opt.value)}
+                  onClick={() => {
+                    setDensity(opt.value);
+                    setDetailOverrides({});
+                  }}
                   className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
                     density === opt.value
                       ? "surface-brand-soft border-(--brand-color) text-brand"
@@ -750,7 +753,7 @@ export default function AdmissionsPage() {
           <div className="flex flex-wrap items-center gap-3">
             <TactileCheckbox
               disabled={submitting || !passable.length}
-              checked={passable.length > 0 && selectedIds.length === passable.length}
+              checked={passable.length > 0 && selected.length === passable.length}
               onChange={(checked) =>
                 setSelectedIds(checked ? passable.map((c) => c.id) : [])
               }

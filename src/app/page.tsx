@@ -972,7 +972,7 @@ export default function DashboardPage() {
             {!desk.can("view_analytics") && renderAdmissionBanner()}
             {canReview && pendingApproval.length > 0 && (
               <BentoCard id="review-queue" className="min-w-0 scroll-mt-24 space-y-3">
-                <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
+                <h2 className="font-bold text-(--page-text) text-sm flex flex-wrap items-center justify-between gap-2">
                   <span>转正审批与复核</span>
                   <StatusBadge tone="brand" label={`${pendingApproval.length}`} />
                 </h2>
@@ -1565,7 +1565,7 @@ export default function DashboardPage() {
 
           <div className="space-y-4">
             <BentoCard className="min-w-0 space-y-2.5">
-              <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
+              <h2 className="font-bold text-(--page-text) text-sm flex flex-wrap items-center justify-between gap-2">
                 <span>终试已通过待移交</span>
                 <StatusBadge tone="success" label={`${pendingOnboard.length}`} />
               </h2>
@@ -1973,7 +1973,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
           <BentoCard className="min-w-0 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-brand" />
                 待办理入职清单

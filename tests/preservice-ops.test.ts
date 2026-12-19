@@ -260,3 +260,52 @@ test("导出成绩表：字段完整、状态温和映射且不包含手机号�
   assert.ok(!serialized.includes("gpiRisk"));
   assert.ok(!serialized.includes("淘汰"));
 });
+
+test("导出成绩表：全部期次混排时优先按学员所属期次模板展开分项，缺失时回退默认模板", () => {
+  const defaultItems: PreServiceTemplateItem[] = DEFAULT_STANDARD_TEMPLATE_ITEMS.slice(0, 1);
+  const customItems: PreServiceTemplateItem[] = [
+    { code: "customDemo", day: "Day1", category: "演练", label: "专项试讲", maxScore: 20, defaultScore: 0 },
+  ];
+  const cohortMap = new Map<string, CohortLikeWithThreshold>([
+    ["c-custom", { name: "定制专班", pointsThreshold: 15, template: { passMode: "points", items: customItems } }],
+    ["c-default", { name: "标准期次", pointsThreshold: 5, template: { passMode: "points" } }],
+  ]);
+  const rows = [
+    {
+      candidateCode: "C101",
+      name: "陈一",
+      project: "科学素养",
+      stage: "职前培训中",
+      trainingRound: 1,
+      cohortId: "c-custom",
+      scores: { customDemo: 18 },
+      templateOnly: [],
+      totalPoints: 18,
+      subjectTestScore: 90,
+      focusTags: [],
+      first4WeeksFocus: "",
+    },
+    {
+      candidateCode: "C102",
+      name: "赵二",
+      project: "宝贝素养",
+      stage: "职前培训中",
+      trainingRound: 1,
+      cohortId: "c-default",
+      scores: { day1Attendance: 5 },
+      templateOnly: [],
+      totalPoints: 5,
+      subjectTestScore: 85,
+      focusTags: [],
+      first4WeeksFocus: "",
+    },
+  ];
+  const exported = buildPreserviceExportRows(
+    rows as unknown as PreserviceExportRowLike[],
+    cohortMap,
+    defaultItems
+  );
+  assert.equal(exported.length, 2);
+  assert.equal(exported[0]["模板及分项明细"], "专项试讲 18/20");
+  assert.equal(exported[1]["模板及分项明细"], "Day1 出勤 5/5");
+});

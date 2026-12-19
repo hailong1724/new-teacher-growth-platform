@@ -124,6 +124,8 @@ export default function FinalExamPage() {
   const [queueSearch, setQueueSearch] = useState("");
   const [queueScoreFilter, setQueueScoreFilter] = useState<"all" | "unscored" | "scored">("all");
   const submitIntent = React.useRef<"stay" | "next">("stay");
+  const loadedJudgeFormKeyRef = React.useRef<string>("");
+  const [submitting, setSubmitting] = useState(false);
   const [adjustTarget, setAdjustTarget] = useState<ExamTeacher | null>(null);
   const [adjustOrder, setAdjustOrder] = useState(1);
   const [adjustGroup, setAdjustGroup] = useState("双语故事");
@@ -302,7 +304,7 @@ export default function FinalExamPage() {
     <span className="inline-flex max-w-full flex-wrap items-center gap-1">
       <ProjectBadge project={t.project} size="xs" />
       <CohortBadge kind="preservice" name={currentCohort?.name} mode={currentCohort?.mode} size="xs"
-        className="max-w-full !whitespace-normal break-all" />
+        className="max-w-full truncate" />
     </span>
   );
 
@@ -314,6 +316,7 @@ export default function FinalExamPage() {
     if (!selectedTeacher?.cohortId || !selectedTeacher.trainingRound || !user ||
         !currentCohort || currentCohort.id !== selectedTeacher.cohortId) {
       setJudgeDraftContext(null);
+      loadedJudgeFormKeyRef.current = "";
       return;
     }
     setJudgeDraftContext({
@@ -321,6 +324,29 @@ export default function FinalExamPage() {
       trainingRound: selectedTeacher.trainingRound, drawLockedAt: currentCohort.drawLockedAt ?? null,
     });
     const mine = selectedTeacher.finalExams.find((ex) => ex.isMine);
+    const nextKey = [
+      user.id,
+      selectedTeacher.id,
+      selectedTeacher.cohortId,
+      selectedTeacher.trainingRound,
+      mine
+        ? [
+            mine.id,
+            mine.examRole,
+            mine.teachingContent,
+            mine.teachingForm,
+            mine.teachingState,
+            mine.grade,
+            mine.result,
+            mine.transferProject ?? "",
+            mine.overrideReason ?? "",
+            mine.strengths ?? "",
+            mine.improvements ?? "",
+          ].join("|")
+        : "none",
+    ].join("::");
+    if (loadedJudgeFormKeyRef.current === nextKey) return;
+    loadedJudgeFormKeyRef.current = nextKey;
     if (mine) {
       setForm({
         examRole: mine.examRole || "主班",
@@ -507,65 +533,79 @@ export default function FinalExamPage() {
     e.preventDefault();
     const intent = submitIntent.current;
     submitIntent.current = "stay";
-    if (!judgeDraftContext || judgeDraftContext.teacherId !== selectedTeacher?.id ||
+    if (submitting || !judgeDraftContext || judgeDraftContext.teacherId !== selectedTeacher?.id ||
         judgeDraftContext.cohortId !== selectedTeacher?.cohortId ||
         judgeDraftContext.trainingRound !== selectedTeacher?.trainingRound || !complete || isSelectedFinalized) return;
+    setSubmitting(true);
     setError("");
     setMessage("");
-    const res = await fetch("/api/final-exam", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...judgeDraftContext,
-        drawOrder: selectedTeacher?.drawOrder ?? 1,
-        ...form,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "提交失败");
-      return;
+    try {
+      const res = await fetch("/api/final-exam", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...judgeDraftContext,
+          drawOrder: selectedTeacher?.drawOrder ?? 1,
+          ...form,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "提交失败");
+        return;
+      }
+      const nextUnscored = intent === "next" && selectedTeacher ? findNextUnscored(selectedTeacher.id) : undefined;
+      if (intent === "next" && nextUnscored) {
+        setSelectedId(nextUnscored.id);
+        setMessage(`评委 ${user?.name} 已提交 ${selectedTeacher?.name} 的独立打分，已切到 ${nextUnscored.name}`);
+      } else if (intent === "next") {
+        setMessage("本批当前候选人已全部完成评分");
+      } else {
+        setMessage(`评委 ${user?.name} 已提交 ${selectedTeacher?.name} 的独立打分`);
+      }
+      setForm({ ...form, strengths: "", improvements: "", overrideReason: "" });
+      refresh();
+    } catch {
+      setError("网络请求失败，请稍后重试");
+    } finally {
+      setSubmitting(false);
     }
-    const nextUnscored = intent === "next" && selectedTeacher ? findNextUnscored(selectedTeacher.id) : undefined;
-    if (intent === "next" && nextUnscored) {
-      setSelectedId(nextUnscored.id);
-      setMessage(`评委 ${user?.name} 已提交 ${selectedTeacher?.name} 的独立打分，已切到 ${nextUnscored.name}`);
-    } else if (intent === "next") {
-      setMessage("本批当前候选人已全部完成评分");
-    } else {
-      setMessage(`评委 ${user?.name} 已提交 ${selectedTeacher?.name} 的独立打分`);
-    }
-    setForm({ ...form, strengths: "", improvements: "", overrideReason: "" });
-    refresh();
   };
 
   const handleFinalize = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canFinalize || !selectedId || (decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore)) return;
+    if (submitting || !canFinalize || !selectedId || (decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore)) return;
+    setSubmitting(true);
     setError("");
     setMessage("");
-    const res = await fetch("/api/final-exam", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId,
-        observedAt:selectedTeacher.updatedAt, decisionVersion:owner?.decisionVersion, ...decisionForm }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error || "评定失败");
-      return;
+    try {
+      const res = await fetch("/api/final-exam", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ teacherId: selectedId, trainingRound:selectedTeacher?.trainingRound, cohortId,
+          observedAt:selectedTeacher.updatedAt, decisionVersion:owner?.decisionVersion, ...decisionForm }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "评定失败");
+        return;
+      }
+      setMessage(
+        decisionForm.decision === "通过" && decisionForm.finalProject && decisionForm.finalProject !== selectedTeacher?.project
+          ? `已评定通过并建议跨项目转岗至【${decisionForm.finalProject}】，等待目标项目主管确认接收`
+          : decisionForm.decision === "二培"
+            ? `已将 ${selectedTeacher?.name} 退回「二培待分班」池`
+            : decisionForm.decision === "不通过"
+              ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档为职前未通过`
+              : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」待审批名单`
+      );
+      setDecisionForm({ ...decisionForm, note: "", finalProject: "" });
+      refresh();
+    } catch {
+      setError("网络请求失败，请稍后重试");
+    } finally {
+      setSubmitting(false);
     }
-    setMessage(
-      decisionForm.decision === "通过" && decisionForm.finalProject && decisionForm.finalProject !== selectedTeacher?.project
-        ? `已评定通过并建议跨项目转岗至【${decisionForm.finalProject}】，等待目标项目主管确认接收`
-        : decisionForm.decision === "二培"
-          ? `已将 ${selectedTeacher?.name} 退回「二培待分班」池`
-          : decisionForm.decision === "不通过"
-            ? `已做出暂不录用结论（不通过），${selectedTeacher?.name} 已归档为职前未通过`
-            : `已完成培训师初判（通过），${selectedTeacher?.name} 已自动推入「总监把关」待审批名单`
-    );
-    setDecisionForm({ ...decisionForm, note: "", finalProject: "" });
-    refresh();
   };
 
   const exportRequest = React.useRef<AbortController | null>(null);
@@ -855,35 +895,72 @@ export default function FinalExamPage() {
         </BentoCard>
       )}
 
-      {/* 手机端 H5 横向抽签候选人快选栏 */}
-      {displayQueue.length > 0 && (
-        <div className="lg:hidden -mx-1 px-1 flex gap-2 overflow-x-auto pb-2 snap-x">
-          {displayQueue.map((t) => {
-            const active = t.id === selectedId;
-            const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.isMine));
-            return (
-              <button
-                key={`mob-${t.id}`}
-                type="button"
-                onClick={() => setSelectedId(t.id)}
-                className={`snap-start shrink-0 px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                  active
-                    ? "bg-(--brand-color) text-white border-(--brand-color) shadow-xs"
-                    : "bg-(--surface-card) text-secondary border-(--border-subtle)"
-                }`}
-              >
-                <span className="opacity-75">#{orderById.get(t.id)}</span>
-                <span>{t.name}</span>
-                {candidateTags(t)}
-                {scoredByMe && (
-                  <span
-                    className={`w-2 h-2 rounded-full bg-(--growth-color) ${active ? "opacity-70" : ""}`}
-                    title="本人已打分"
-                  />
-                )}
-              </button>
-            );
-          })}
+      {/* 手机端 H5 搜索筛选 + 横向抽签候选人快选栏 */}
+      {queue.length > 0 && (
+        <div className="lg:hidden space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[160px]">
+              <Search className="w-3.5 h-3.5 text-muted absolute left-3 top-2.5" />
+              <input
+                value={queueSearch}
+                onChange={(e) => setQueueSearch(e.target.value)}
+                placeholder="搜索姓名或签号"
+                aria-label="手机端搜索终试名单姓名或签号"
+                className="input-refined w-full pl-9 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-1 text-[11px] font-semibold">
+              {([
+                { value: "all", label: "全部" },
+                { value: "unscored", label: "待我评" },
+                { value: "scored", label: "我已评" },
+              ] as const).map((opt) => (
+                <button
+                  key={`mob-filter-${opt.value}`}
+                  type="button"
+                  aria-pressed={queueScoreFilter === opt.value}
+                  onClick={() => setQueueScoreFilter(opt.value)}
+                  className={`px-2 py-1 rounded-lg border cursor-pointer transition-colors ${
+                    queueScoreFilter === opt.value
+                      ? "surface-brand-soft border-(--brand-color) text-brand"
+                      : "surface-subtle text-secondary border-(--border-subtle)"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {displayQueue.length > 0 && (
+            <div className="-mx-1 px-1 flex gap-2 overflow-x-auto pb-2 snap-x">
+              {displayQueue.map((t) => {
+                const active = t.id === selectedId;
+                const scoredByMe = Boolean(user && t.finalExams.some((ex) => ex.isMine));
+                return (
+                  <button
+                    key={`mob-${t.id}`}
+                    type="button"
+                    onClick={() => setSelectedId(t.id)}
+                    className={`snap-start shrink-0 px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                      active
+                        ? "bg-(--brand-color) text-white border-(--brand-color) shadow-xs"
+                        : "bg-(--surface-card) text-secondary border-(--border-subtle)"
+                    }`}
+                  >
+                    <span className="opacity-75">#{orderById.get(t.id)}</span>
+                    <span>{t.name}</span>
+                    {candidateTags(t)}
+                    {scoredByMe && (
+                      <span
+                        className={`w-2 h-2 rounded-full bg-(--growth-color) ${active ? "opacity-70" : ""}`}
+                        title="本人已打分"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1015,7 +1092,7 @@ export default function FinalExamPage() {
         </div>
 
         {/* Right: Judge Form + Multi-Judge Summary & Final Decision */}
-        <div className="lg:col-span-2 min-w-0 space-y-5">
+        <div className="lg:col-span-2 min-w-0 space-y-5 pb-20 md:pb-0">
           {canJudge && selectedTeacher && (
           <form onSubmit={handleSubmitJudge} className="card-surface p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-3">
@@ -1217,15 +1294,15 @@ export default function FinalExamPage() {
                 <button
                   type="submit"
                   onClick={() => { submitIntent.current = "stay"; }}
-                  disabled={isSelectedFinalized || !complete}
+                  disabled={isSelectedFinalized || !complete || submitting}
                   className="btn-primary-glow w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {myExistingExam ? "更新本人评分" : "提交本人评分"}
+                  {submitting ? "提交中..." : myExistingExam ? "更新本人评分" : "提交本人评分"}
                 </button>
                 <button
                   type="submit"
                   onClick={() => { submitIntent.current = "next"; }}
-                  disabled={isSelectedFinalized || !complete}
+                  disabled={isSelectedFinalized || !complete || submitting}
                   className="btn-secondary w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   提交并评下一位未评 →
@@ -1352,10 +1429,10 @@ export default function FinalExamPage() {
                     )}
                     <button
                       type="submit"
-                      disabled={decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore}
+                      disabled={submitting || (decisionForm.decision === "通过" && !selectedTeacher.examEntry.hasCurrentScore)}
                       className="btn-primary-glow px-4 py-2 rounded-xl font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      确认结论
+                      {submitting ? "提交中..." : "确认结论"}
                     </button>
                   </div>
                   <div>

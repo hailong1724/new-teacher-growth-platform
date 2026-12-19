@@ -72,11 +72,25 @@ export async function POST(req: NextRequest) {
       });
       return NextResponse.json({ ok: true, targetId, count: rows.length });
     }
-    if (body?.action !== "export_analytics") {
+    const EXPORT_ACTION_TYPES: Record<
+      "export_analytics" | "export_preservice" | "export_teachers",
+      "analytics" | "preservice" | "teachers"
+    > = {
+      export_analytics: "analytics",
+      export_preservice: "preservice",
+      export_teachers: "teachers",
+    };
+    const actionKey: keyof typeof EXPORT_ACTION_TYPES | null =
+      body?.action === "export_analytics" ||
+      body?.action === "export_preservice" ||
+      body?.action === "export_teachers"
+        ? (body.action as keyof typeof EXPORT_ACTION_TYPES)
+        : null;
+    if (!actionKey) {
       return NextResponse.json({ error: "请核对导出类型。" }, { status: 400 });
     }
     await recordSensitiveAudit({
-      user, action: "export_analytics", targetType: "analytics",
+      user, action: actionKey, targetType: EXPORT_ACTION_TYPES[actionKey],
       targetId: String(body.targetId || ""),
       targetName: String(body.targetName || ""),
       detail: String(body.detail || ""),

@@ -85,7 +85,10 @@ export interface CohortLikeWithThreshold {
   name?: string | null;
   pointsThreshold?: number | null;
   passMode?: string | null;
-  template?: { passMode?: string | null } | null;
+  template?: {
+    passMode?: string | null;
+    items?: readonly PreServiceTemplateItem[] | null;
+  } | null;
 }
 
 export interface PreserviceReadinessRowLike {
@@ -216,7 +219,7 @@ export interface PreserviceExportRow {
 }
 
 /**
- * 生成成绩表导出数据（不含手机号、GPI 等敏感字段）。
+ * 生成成绩表导出数据（仅含在训成绩、达标状态与带教关注点，不含联系方式与测评原件等敏感信息）。
  */
 export function buildPreserviceExportRows(
   rows: readonly PreserviceExportRowLike[],
@@ -229,10 +232,14 @@ export function buildPreserviceExportRows(
     const threshold = resolveThreshold(cohort);
     const eligible = isEligibleRow(row, cohort);
     const templateOnly = new Set(row.templateOnly || []);
+    const rowItems =
+      cohort?.template?.items && cohort.template.items.length > 0
+        ? cohort.template.items
+        : templateItems;
 
     const breakdown =
-      templateItems.length > 0
-        ? templateItems
+      rowItems.length > 0
+        ? rowItems
             .map((item) => {
               const raw = Number(row.scores[item.code]);
               const score = Number.isFinite(raw) ? raw : 0;

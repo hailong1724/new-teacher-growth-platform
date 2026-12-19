@@ -5,12 +5,14 @@ export type SensitiveAuditAction =
   | "view_gpi"
   | "preview_pdf"
   | "export_analytics"
-  | "export_final_exam";
+  | "export_final_exam"
+  | "export_preservice"
+  | "export_teachers";
 
 export async function recordSensitiveAudit(params: {
   user: { id: string; name: string; role: RoleKey; roles?: RoleKey[] };
   action: SensitiveAuditAction;
-  targetType: "teacher" | "analytics" | "final_exam";
+  targetType: "teacher" | "analytics" | "final_exam" | "preservice" | "teachers";
   targetId?: string;
   targetName?: string;
   detail?: string;

@@ -293,17 +293,29 @@ function formatDayHint(day: string): string {
 export default function PreServicePage() {
   const { user, can, hasRole } = useAuth();
   const canScore = can("score_preservice");
+  const canExport = can("export_reports");
+  const [exporting, setExporting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ kind: "cohort" | "template"; id: string; name: string } | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
   const [dirtyIds, setDirtyIds] = useState<Set<string>>(() => new Set());
+  const dirtyIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    dirtyIdsRef.current = dirtyIds;
+  }, [dirtyIds]);
   const [scoringSearch, setScoringSearch] = useState("");
   const [scoringFilter, setScoringFilter] = useState<ScoringFilter>("all");
   const [scoringView, setScoringView] = useState<"grid" | "summary">(() =>
     canScore ? "grid" : "summary"
   );
+  const scoringViewUserSetRef = useRef(false);
+  useEffect(() => {
+    if (!scoringViewUserSetRef.current && canScore) {
+      setScoringView("grid");
+    }
+  }, [canScore]);
   const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
   const [batchFillTarget, setBatchFillTarget] = useState("all_items");
   const [scoringPage, setScoringPage] = useState(1);
@@ -352,22 +364,28 @@ export default function PreServicePage() {
 
   const defaultCohortInitRef = useRef(false);
   const autoPickedCohortRef = useRef<string | null>(null);
+  const prevProjectRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (cohortId === "全部" || cohorts.length === 0) return;
+    if (cohortId === "全部" || cohorts.length === 0) {
+      prevProjectRef.current = project;
+      return;
+    }
+    const projectChanged = prevProjectRef.current !== null && prevProjectRef.current !== project;
+    prevProjectRef.current = project;
     const hit = cohorts.find((c) => c.id === cohortId);
     if (hit && filterCohortsByProject([hit], project).length === 0) {
-      if (hit.status === "进行中" && autoPickedCohortRef.current === hit.id) {
-        autoPickedCohortRef.current = null;
+      if (!projectChanged && hit.status === "进行中" && autoPickedCohortRef.current === hit.id) {
         return;
       }
+      autoPickedCohortRef.current = null;
       setCohortId("全部");
     }
   }, [project, cohortId, cohorts, setCohortId]);
 
   // 首次加载后默认聚焦当前项目的进行中期次，避免一打开就是大量已结营历史数据。
   useEffect(() => {
-    if (defaultCohortInitRef.current || cohorts.length === 0) return;
+    if (defaultCohortInitRef.current || cohorts.length === 0 || !user?.id) return;
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     if (params.get("view") === "my-reflections" || ownScope) {
@@ -378,8 +396,9 @@ export default function PreServicePage() {
       defaultCohortInitRef.current = true;
       return;
     }
-    const storageKey = `kt_scope_cohort_${user?.id || "anon"}`;
-    if (window.sessionStorage.getItem(storageKey)) {
+    const storageKey = `kt_scope_cohort_${user.id}`;
+    const saved = window.sessionStorage.getItem(storageKey);
+    if (saved && (saved === "全部" || cohorts.some((c) => c.id === saved))) {
       defaultCohortInitRef.current = true;
       return;
     }
@@ -394,6 +413,10 @@ export default function PreServicePage() {
       setCohortId(picked);
     }
   }, [cohorts, project, cohortId, ownScope, user?.id, setCohortId]);
+
+  useEffect(() => {
+    setSelectedRowIds([]);
+  }, [scoringSearch, scoringFilter, cohortId, project]);
 
   useEffect(() => {
     setScoringPage(1);
@@ -435,6 +458,7 @@ export default function PreServicePage() {
   } | null>(null);
   const [actionReason, setActionReason] = useState("");
   const [transferTargetCohortId, setTransferTargetCohortId] = useState("");
+  const [actionSubmitting, setActionSubmitting] = useState(false);
 
   // Cohort create/edit modal
   const [cohortModalOpen, setCohortModalOpen] = useState(false);
@@ -523,7 +547,7 @@ export default function PreServicePage() {
 
   const requestId = React.useRef(0);
   const selectedCohort = React.useRef(cohortId);
-  const load = useCallback((cid: string, refreshRoster = true) => {
+  const load = useCallback((cid: string, refreshRoster = true, preserveDirty = false) => {
     if (cid !== selectedCohort.current) return;
     const request = ++requestId.current;
     Promise.all([
@@ -582,53 +606,69 @@ export default function PreServicePage() {
         ["职前培训中", "职前淘汰"].includes(t.stage)
       );
 
-      setDirtyIds(new Set());
-      setRows(
-        campTeachers.map((t) => {
-          const curRound = t.trainingRound || 1;
-          const activeEnr = t.enrollments?.find(e => e.round === curRound && e.cohortId === t.cohortId);
-          const p = (activeEnr || (curRound === 1 && !t.enrollments?.length) ? t.preService || {} : {}) as Record<string, unknown>;
-          const tplItems = t.cohort?.template?.itemsJson
-            ? parsePreServiceTemplateItems(t.cohort.template.itemsJson, DEFAULT_STANDARD_TEMPLATE_ITEMS)
-            : DEFAULT_STANDARD_TEMPLATE_ITEMS;
+      const mappedRows: ScoreRow[] = campTeachers.map((t) => {
+        const curRound = t.trainingRound || 1;
+        const activeEnr = t.enrollments?.find(e => e.round === curRound && e.cohortId === t.cohortId);
+        const p = (activeEnr || (curRound === 1 && !t.enrollments?.length) ? t.preService || {} : {}) as Record<string, unknown>;
+        const tplItems = t.cohort?.template?.itemsJson
+          ? parsePreServiceTemplateItems(t.cohort.template.itemsJson, DEFAULT_STANDARD_TEMPLATE_ITEMS)
+          : DEFAULT_STANDARD_TEMPLATE_ITEMS;
 
-          const enrScores = parseScores(activeEnr?.scoresJson);
-          const mergedScores: Record<string, number> = { ...enrScores };
-          for (const item of tplItems) {
-            if (mergedScores[item.code] === undefined) {
-              mergedScores[item.code] =
-                typeof p[item.code] === "number" ? (p[item.code] as number) : item.defaultScore;
-            }
+        const enrScores = parseScores(activeEnr?.scoresJson);
+        const mergedScores: Record<string, number> = { ...enrScores };
+        for (const item of tplItems) {
+          if (mergedScores[item.code] === undefined) {
+            mergedScores[item.code] =
+              typeof p[item.code] === "number" ? (p[item.code] as number) : item.defaultScore;
           }
+        }
 
-          return {
-            teacherId: t.id,
-            candidateCode: t.candidateCode,
-            name: t.name,
-            project: t.project,
-            stage: t.stage,
-            trainingRound: curRound,
-            cohortId: t.cohortId,
-            specialExamOverride: Boolean(t.specialExamOverride && activeEnr?.overrideReason?.trim()),
-            currentScores: !!activeEnr && Object.keys(enrScores).length > 0,
-            scores: mergedScores,
-            templateOnly:tplItems.filter(item => enrScores[item.code] === undefined && typeof p[item.code] !== "number").map(item => item.code),
-            totalPoints: activeEnr?.totalPoints ?? Number(p.totalPoints ?? 0),
-            subjectTestScore:
-              typeof (activeEnr?.subjectTestScore ?? p.subjectTestScore) === "number"
-                ? ((activeEnr?.subjectTestScore ?? p.subjectTestScore) as number)
-                : "",
-            trainerStageEval: String(activeEnr?.trainerStageEval ?? p.trainerStageEval ?? ""),
-            trainerAttitudeEval: String(activeEnr?.trainerAttitudeEval ?? p.trainerAttitudeEval ?? ""),
-            trainerSocialEval: String(activeEnr?.trainerSocialEval ?? p.trainerSocialEval ?? ""),
-            first4WeeksFocus: String(activeEnr?.first4WeeksFocus ?? p.first4WeeksFocus ?? ""),
-            focusTags: parseStringListJson(
-              activeEnr?.focusTagsJson ?? (p.focusTagsJson as string | undefined)
-            ),
-            examCount: (t.finalExams || []).filter((ex) => ex.round === curRound).length,
-          };
-        })
-      );
+        return {
+          teacherId: t.id,
+          candidateCode: t.candidateCode,
+          name: t.name,
+          project: t.project,
+          stage: t.stage,
+          trainingRound: curRound,
+          cohortId: t.cohortId,
+          specialExamOverride: Boolean(t.specialExamOverride && activeEnr?.overrideReason?.trim()),
+          currentScores: !!activeEnr && Object.keys(enrScores).length > 0,
+          scores: mergedScores,
+          templateOnly:tplItems.filter(item => enrScores[item.code] === undefined && typeof p[item.code] !== "number").map(item => item.code),
+          totalPoints: activeEnr?.totalPoints ?? Number(p.totalPoints ?? 0),
+          subjectTestScore:
+            typeof (activeEnr?.subjectTestScore ?? p.subjectTestScore) === "number"
+              ? ((activeEnr?.subjectTestScore ?? p.subjectTestScore) as number)
+              : "",
+          trainerStageEval: String(activeEnr?.trainerStageEval ?? p.trainerStageEval ?? ""),
+          trainerAttitudeEval: String(activeEnr?.trainerAttitudeEval ?? p.trainerAttitudeEval ?? ""),
+          trainerSocialEval: String(activeEnr?.trainerSocialEval ?? p.trainerSocialEval ?? ""),
+          first4WeeksFocus: String(activeEnr?.first4WeeksFocus ?? p.first4WeeksFocus ?? ""),
+          focusTags: parseStringListJson(
+            activeEnr?.focusTagsJson ?? (p.focusTagsJson as string | undefined)
+          ),
+          examCount: (t.finalExams || []).filter((ex) => ex.round === curRound).length,
+        };
+      });
+
+      if (preserveDirty) {
+        setRows((prev) => {
+          const prevMap = new Map(prev.map((r) => [r.teacherId, r]));
+          return mappedRows.map((row) =>
+            dirtyIdsRef.current.has(row.teacherId) && row.stage === "职前培训中"
+              ? (prevMap.get(row.teacherId) ?? row)
+              : row
+          );
+        });
+      } else {
+        dirtyIdsRef.current = new Set();
+        setDirtyIds(new Set());
+        setRows(mappedRows);
+      }
+    }).catch(() => {
+      if (request === requestId.current) {
+        setErr("加载训练营数据失败，请刷新重试");
+      }
     });
   }, []);
 
@@ -844,15 +884,19 @@ export default function PreServicePage() {
         setErr(data.error || "保存失败");
       } else {
         setMsg(`已同步保存 ${data.saved} 名在营学员的动态考核积分与带教关注点${data.stale ? "，状态变化跳过 " + data.stale + " 人" : ""}`);
+        dirtyIdsRef.current = new Set();
         setDirtyIds(new Set());
         load(cohortId);
       }
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     } finally {
       setSaving(false);
     }
   };
 
   const handleDiscardChanges = () => {
+    dirtyIdsRef.current = new Set();
     setDirtyIds(new Set());
     setSelectedRowIds([]);
     setErr("");
@@ -1017,6 +1061,11 @@ export default function PreServicePage() {
 
   const openBelowThresholdModal = () => {
     if (belowSelectedIds.length === 0) return;
+    if (belowSelectedIds.some((id) => dirtyIds.has(id))) {
+      setErr("选中学员中有尚未保存的积分修改，请先点击「保存已改评分」后再执行未达标结案");
+      return;
+    }
+    setErr("");
     setActionReason("");
     setActionModal({
       type: "eliminate_below_threshold",
@@ -1026,18 +1075,43 @@ export default function PreServicePage() {
     });
   };
 
-  const handleExportScores = () => {
+  const handleExportScores = async () => {
+    if (!canExport || exporting) return;
     const exportRows = buildPreserviceExportRows(filteredRows, cohortMap, activeTemplateItems);
     if (exportRows.length === 0) {
       setErr("当前没有可导出的学员");
       return;
     }
-    const sheet = XLSX.utils.json_to_sheet(exportRows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, sheet, "职前成绩");
-    const stamp = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `${activeCohort?.name || "职前训练营"}_成绩表_${stamp}.xlsx`);
-    setMsg(`已导出 ${exportRows.length} 名学员的成绩表`);
+    setExporting(true);
+    setErr("");
+    setMsg("");
+    try {
+      const auditRes = await fetch("/api/audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "export_preservice",
+          targetId: cohortId,
+          targetName: activeCohort?.name || "职前训练营全部期次",
+          detail: `导出职前训练营成绩表（${exportRows.length} 人）`,
+        }),
+      });
+      if (!auditRes.ok) {
+        const auditData = await auditRes.json().catch(() => null);
+        setErr(auditData?.error || "记录导出审计失败，已取消导出");
+        return;
+      }
+      const sheet = XLSX.utils.json_to_sheet(exportRows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, sheet, "职前成绩");
+      const stamp = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `${activeCohort?.name || "职前训练营"}_成绩表_${stamp}.xlsx`);
+      setMsg(`已导出 ${exportRows.length} 名学员的成绩表`);
+    } catch {
+      setErr("网络请求失败，导出已取消");
+    } finally {
+      setExporting(false);
+    }
   };
 
   // Navigate in display order, but edit the original row even after a reload.
@@ -1071,6 +1145,11 @@ export default function PreServicePage() {
         return;
       }
       setMsg(`已保存「${row.name}」的动态考核积分与带教关注点`);
+      if (dirtyIdsRef.current.has(row.teacherId)) {
+        const nextRef = new Set(dirtyIdsRef.current);
+        nextRef.delete(row.teacherId);
+        dirtyIdsRef.current = nextRef;
+      }
       setDirtyIds((prev) => {
         if (!prev.has(row.teacherId)) return prev;
         const next = new Set(prev);
@@ -1078,7 +1157,9 @@ export default function PreServicePage() {
         return next;
       });
       setDrawerId(opts?.advance ? queue[position + 1]?.teacherId ?? null : null);
-      load(cohortId);
+      load(cohortId, true, true);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     } finally {
       setSaving(false);
       setDrawerSaving(false);
@@ -1088,122 +1169,149 @@ export default function PreServicePage() {
   const handleClearScores = async (row: ScoreRow) => {
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ teacherId: row.teacherId, action: "clear_scores", cohortId: row.cohortId, trainingRound: row.trainingRound }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "清空失败");
-      return;
+    try {
+      const res = await fetch("/api/preservice", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ teacherId: row.teacherId, action: "clear_scores", cohortId: row.cohortId, trainingRound: row.trainingRound }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error || "清空失败");
+        return;
+      }
+      setMsg(`已清空「${row.name}」的误录分项，等待重新打分`);
+      load(cohortId);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     }
-    setMsg(`已清空「${row.name}」的误录分项，等待重新打分`);
-    load(cohortId);
   };
 
   const handleBatchEnroll = async () => {
     if (selectedPendingIds.length === 0 || !enrollCohortId) return;
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "batch_enroll",
-        teacherIds: selectedPendingIds,
-        rounds: Object.fromEntries(pendingPool.map(t => [t.id, t.trainingRound])),
-        cohortId: enrollCohortId,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "批量入营失败");
-      return;
+    try {
+      const res = await fetch("/api/preservice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "batch_enroll",
+          teacherIds: selectedPendingIds,
+          rounds: Object.fromEntries(pendingPool.map(t => [t.id, t.trainingRound])),
+          cohortId: enrollCohortId,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error || "批量入营失败");
+        return;
+      }
+      setCreatedAccounts(d.createdAccounts || []);
+      setSelectedPendingIds([]);
+      setCohortId(enrollCohortId);
+      setMsg(`「${d.cohortName}」新入营 ${d.enrolled} 人，已在本期 ${d.unchanged} 人，状态变化或无权限跳过 ${d.rejected} 人`);
+      if (cohortId === enrollCohortId) load(cohortId);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     }
-    setCreatedAccounts(d.createdAccounts || []);
-    setSelectedPendingIds([]);
-    setCohortId(enrollCohortId);
-    setMsg(`「${d.cohortName}」新入营 ${d.enrolled} 人，已在本期 ${d.unchanged} 人，状态变化或无权限跳过 ${d.rejected} 人`);
-    if (cohortId === enrollCohortId) load(cohortId);
   };
 
   const handleRevertEnroll = async (row: ScoreRow) => {
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "revert_enroll", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "撤回入营失败");
-      return;
+    try {
+      const res = await fetch("/api/preservice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "revert_enroll", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error || "撤回入营失败");
+        return;
+      }
+      setMsg(`已撤回「${row.name}」的入营记录，退回至「${displayStageLabel(d.stage)}」池`);
+      load(cohortId);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     }
-    setMsg(`已撤回「${row.name}」的入营记录，退回至「${displayStageLabel(d.stage)}」池`);
-    load(cohortId);
   };
 
   const handleRestoreDropout = async (row: ScoreRow) => {
     setErr("");
     setMsg("");
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "restore_dropout", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "恢复失败");
-      return;
+    try {
+      const res = await fetch("/api/preservice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restore_dropout", teacherId: row.teacherId, sourceCohortId: row.cohortId, trainingRound: row.trainingRound }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error || "恢复失败");
+        return;
+      }
+      setMsg(`已恢复「${row.name}」在训状态（当前阶段：${displayStageLabel(d.stage)}）`);
+      load(cohortId);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
     }
-    setMsg(`已恢复「${row.name}」在训状态（当前阶段：${displayStageLabel(d.stage)}）`);
-    load(cohortId);
   };
 
   const handleSubmitRowAction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!actionModal) return;
+    if (!actionModal || actionSubmitting) return;
     const modal = actionModal;
     const isBatchEliminate = modal.type === "eliminate_below_threshold";
     const eliminatedIds = modal.teacherIds ?? [];
-    setErr("");
-    setMsg("");
-    const payload = isBatchEliminate
-      ? {
-          action: modal.type,
-          teacherIds: eliminatedIds,
-          sourceCohortId: cohortId !== "全部" ? cohortId : undefined,
-          reason: actionReason,
-        }
-      : {
-          action: modal.type,
-          sourceCohortId: rows.find((r) => r.teacherId === modal.teacherId)?.cohortId,
-          trainingRound: rows.find((r) => r.teacherId === modal.teacherId)?.trainingRound,
-          teacherId: modal.teacherId,
-          reason: actionReason,
-          cohortId: transferTargetCohortId,
-        };
-    const res = await fetch("/api/preservice", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      setErr(d.error || "操作失败");
+    if (isBatchEliminate && eliminatedIds.some((id) => dirtyIds.has(id))) {
+      setErr("选中学员中有尚未保存的积分修改，请先点击「保存已改评分」后再执行未达标结案");
       return;
     }
-    setActionModal(null);
-    setActionReason("");
-    if (isBatchEliminate) {
-      setSelectedRowIds((prev) => prev.filter((id) => !eliminatedIds.includes(id)));
-      setMsg(`已为 ${d.count ?? eliminatedIds.length} 名学员完成未达标结案`);
-    } else {
-      setMsg(`已完成「${modal.name}」的训练营状态调整`);
+    setActionSubmitting(true);
+    setErr("");
+    setMsg("");
+    try {
+      const payload = isBatchEliminate
+        ? {
+            action: modal.type,
+            teacherIds: eliminatedIds,
+            sourceCohortId: cohortId !== "全部" ? cohortId : undefined,
+            reason: actionReason,
+          }
+        : {
+            action: modal.type,
+            sourceCohortId: rows.find((r) => r.teacherId === modal.teacherId)?.cohortId,
+            trainingRound: rows.find((r) => r.teacherId === modal.teacherId)?.trainingRound,
+            teacherId: modal.teacherId,
+            reason: actionReason,
+            cohortId: transferTargetCohortId,
+          };
+      const res = await fetch("/api/preservice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        setErr(d.error || "操作失败");
+        return;
+      }
+      setActionModal(null);
+      setActionReason("");
+      if (isBatchEliminate) {
+        setSelectedRowIds((prev) => prev.filter((id) => !eliminatedIds.includes(id)));
+        setMsg(`已为 ${d.count ?? eliminatedIds.length} 名学员完成未达标结案`);
+      } else {
+        setMsg(`已完成「${modal.name}」的训练营状态调整`);
+      }
+      load(cohortId);
+    } catch {
+      setErr("网络请求失败，请稍后重试");
+    } finally {
+      setActionSubmitting(false);
     }
-    load(cohortId);
   };
 
   const applyReplyStarter = (
@@ -1618,14 +1726,15 @@ export default function PreServicePage() {
               导入新师名单
             </button>
           )}
-          {activeTab === "scoring" && filteredRows.length > 0 && (
+          {canExport && activeTab === "scoring" && filteredRows.length > 0 && (
             <button
               type="button"
               onClick={handleExportScores}
-              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              disabled={exporting}
+              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              导出本期成绩表 (.xlsx)
+              {exporting ? "导出中..." : "导出本期成绩表 (.xlsx)"}
             </button>
           )}
           {canScore && activeTab === "scoring" && (
@@ -1810,7 +1919,10 @@ export default function PreServicePage() {
                 size="sm"
                 ariaLabel="成绩录入视图切换"
                 value={scoringView}
-                onChange={setScoringView}
+                onChange={(v) => {
+                  scoringViewUserSetRef.current = true;
+                  setScoringView(v);
+                }}
                 options={[
                   { value: "grid", label: "全班快录表" },
                   { value: "summary", label: "摘要总览" },
@@ -3526,7 +3638,7 @@ export default function PreServicePage() {
       </ModalPortal>
 
       {/* Action Modal (调期 / 爽约 / 退营 / 特批) */}
-      <ModalPortal open={Boolean(actionModal)} onClose={() => setActionModal(null)}>
+      <ModalPortal open={Boolean(actionModal)} onClose={() => { if (!actionSubmitting) setActionModal(null); }}>
         {actionModal && (
           <form onSubmit={handleSubmitRowAction} className="space-y-4">
             <h2 className="text-lg font-extrabold">
@@ -3537,6 +3649,11 @@ export default function PreServicePage() {
               {actionModal.type === "eliminate_below_threshold" &&
                 `未达标结案确认（${actionModal.teacherIds?.length ?? 1} 人）`}
             </h2>
+            {err && (
+              <div role="alert" className="surface-danger-soft rounded-xl px-3 py-2 text-xs">
+                {err}
+              </div>
+            )}
             {actionModal.type === "eliminate_below_threshold" && (
               <div className="surface-danger-soft space-y-1 rounded-xl border border-(--danger-border) p-3 text-xs leading-5">
                 <p className="font-semibold">
@@ -3589,16 +3706,22 @@ export default function PreServicePage() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={actionSubmitting}
                 onClick={() => setActionModal(null)}
-                className="btn-secondary px-4 py-2 rounded-xl text-sm"
+                className="btn-secondary px-4 py-2 rounded-xl text-sm disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                disabled={actionSubmitting}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                {actionModal.type === "eliminate_below_threshold" ? "确认结案" : "确认执行"}
+                {actionSubmitting
+                  ? "处理中..."
+                  : actionModal.type === "eliminate_below_threshold"
+                    ? "确认结案"
+                    : "确认执行"}
               </button>
             </div>
           </form>
