@@ -23,6 +23,7 @@ import {
   Pencil,
   Plus,
   PlusCircle,
+  Search,
   Target,
   Trash2,
   Zap,
@@ -59,6 +60,7 @@ interface MentorTeacher {
   stage: string;
   onboardWeeks: number;
   onboardDate?: string | null;
+  targetCampus?: string | null;
   isUngraduated: boolean;
   majorCategory: string;
   hasCivilServicePlan: boolean;
@@ -84,6 +86,14 @@ interface MentorTeacher {
     createdAt: string;
   }>;
 }
+
+type MenteeFocus = "all" | "reply" | "follow" | "month";
+const menteeFocusOptions = [
+  ["all", "全部"],
+  ["reply", "待我回复"],
+  ["follow", "待跟进"],
+  ["month", "本月入职"],
+] as const;
 
 function MenteeBadges({ teacher: t }: { teacher: MentorTeacher }) {
   return (
@@ -125,9 +135,12 @@ export default function MentorWorkbenchPage() {
   const [stageGroup, setStageGroup] = useState<
     "全部" | "待入职" | "岗前培训中" | "项目试用期" | "独立阶段"
   >("全部");
+  const [menteeQuery, setMenteeQuery] = useState("");
+  const [menteeFocus, setMenteeFocus] = useState<MenteeFocus>("all");
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [activeId, setActiveId] = useState("");
+  const [showAllLogs, setShowAllLogs] = useState(false);
   const [mentorTab, setMentorTab] = useState<"quick" | "plan">("quick");
   const [editVersion, setEditVersion] = useState(0);
   const quickSending = useRef(false);
@@ -241,6 +254,7 @@ export default function MentorWorkbenchPage() {
 
   useEffect(() => {
     setDraft(prev => prev?.owner === owner ? prev : null);
+    setShowAllLogs(false);
     setPendingSwitch(null);
     setToast("");
     setErr("");
@@ -248,7 +262,9 @@ export default function MentorWorkbenchPage() {
 
   const nowMs = Date.now();
   const probationTeachers = projectTeachers.filter((t) => t.stage === "项目试用期");
-  const overdueCount = probationTeachers.filter((t) => {
+  // 与「超期未交记录」指标保持一致：项目试用期新师按两段式阈值判断。
+  const isMentorOverdue = (t: MentorTeacher) => {
+    if (t.stage !== "项目试用期") return false;
     const threshold = getMentorOverdueThresholdDays(
       t.onboardWeeks,
       mentorOverdueDays,
@@ -258,8 +274,35 @@ export default function MentorWorkbenchPage() {
     if (!latest) return true;
     const diffDays = (nowMs - new Date(latest.logDate).getTime()) / (1000 * 86400);
     return diffDays > threshold;
-  }).length;
+  };
+  const overdueCount = probationTeachers.filter(isMentorOverdue).length;
   const today = businessDate();
+  const currentMonth = today.slice(0, 7);
+  const menteeNeedle = menteeQuery.trim().toLowerCase();
+  const matchesMenteeSearch = (t: MentorTeacher) =>
+    !menteeNeedle || [t.name, t.project, t.targetCampus || ""]
+      .some(value => value.toLowerCase().includes(menteeNeedle));
+  // 与页面内已有的待回复入口、超期指标和待办动作保持同一套判断。
+  const needsMentorReply = (t: MentorTeacher) =>
+    !t.formalRecordReason && t.mentorshipLogs.some(l =>
+      l.logType === "新师自打卡" && !!l.improvements?.trim() && !l.mentorReply);
+  const needsMentorFollowUp = (t: MentorTeacher) =>
+    isMentorOverdue(t) || mentorTodoCount(t) > 0;
+  const joinedThisMonth = (t: MentorTeacher) =>
+    (t.onboardDate || "").startsWith(currentMonth);
+  const matchesMenteeFocus = (t: MentorTeacher) => {
+    if (menteeFocus === "reply") return needsMentorReply(t);
+    if (menteeFocus === "follow") return needsMentorFollowUp(t);
+    if (menteeFocus === "month") return joinedThisMonth(t);
+    return true;
+  };
+  const focusTeachers = visibleTeachers.filter(t => matchesMenteeSearch(t) && matchesMenteeFocus(t));
+  const focusCounts: Record<MenteeFocus, number> = {
+    all: visibleTeachers.length,
+    reply: visibleTeachers.filter(needsMentorReply).length,
+    follow: visibleTeachers.filter(needsMentorFollowUp).length,
+    month: visibleTeachers.filter(joinedThisMonth).length,
+  };
   const needsProbationEval = (t: MentorTeacher) =>
     t.stage === "项目试用期" && isMentorProbationDue(t.probationReview, today);
   const pendingEvalCount = can("submit_probation") ? probationTeachers.filter(needsProbationEval).length : 0;
@@ -536,9 +579,85 @@ export default function MentorWorkbenchPage() {
         </BentoCard>
       ) : (
         <>
+          <BentoCard as="section" ariaLabel="聚焦筛选带教新师" padding="sm" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-sm">
+                <Search
+                  aria-hidden="true"
+                  className="text-muted pointer-events-none absolute left-2.5 top-3 size-3.5"
+                />
+                <input
+                  type="search"
+                  value={menteeQuery}
+                  onChange={(e) => setMenteeQuery(e.target.value)}
+                  aria-label="搜索带教新师的姓名、校区或项目"
+                  placeholder="搜索姓名 / 校区 / 项目"
+                  className="input-refined w-full py-2 pl-8 pr-3 text-sm"
+                />
+              </div>
+              <p className="text-muted text-xs">
+                当前显示 {focusTeachers.length} / {visibleTeachers.length} 位新师
+              </p>
+              {(menteeQuery || menteeFocus !== "all") && (
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-2 text-xs font-semibold"
+                  onClick={() => {
+                    setMenteeQuery("");
+                    setMenteeFocus("all");
+                  }}
+                >
+                  重置筛选
+                </button>
+              )}
+            </div>
+            <div role="group" aria-label="按关注重点筛选带教新师" className="flex flex-wrap items-center gap-1.5">
+              {menteeFocusOptions.map(([value, label]) => {
+                const active = menteeFocus === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMenteeFocus(value)}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? "surface-brand-soft border-(--brand-color) text-brand font-bold"
+                        : "surface-subtle text-secondary hover:border-(--brand-soft-border)"
+                    }`}
+                  >
+                    {label}
+                    <span className="tabular-nums opacity-70">{focusCounts[value]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </BentoCard>
+
+          {focusTeachers.length === 0 ? (
+            <BentoCard as="section" ariaLabel="没有匹配的带教新师">
+              <EmptyState
+                illustration="compass"
+                title="没有找到匹配的新师"
+                description="换个姓名、校区或关注重点试试，也可以重置筛选查看全部新师。"
+                action={
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setMenteeQuery("");
+                      setMenteeFocus("all");
+                    }}
+                  >
+                    重置筛选
+                  </button>
+                }
+              />
+            </BentoCard>
+          ) : <>
           {/* 手机端 H5 快速横向切人条 */}
           <div className="snap-strip md:hidden -mx-1 px-1 gap-2 pb-2">
-            {visibleTeachers.map((t) => {
+            {focusTeachers.map((t) => {
               const selected = t.id === activeTeacher?.id;
               const todo = mentorTodoCount(t);
               const mentorQueue = t.practiceQueue?.filter((item) => item.owner === "导师") ?? [];
@@ -586,7 +705,7 @@ export default function MentorWorkbenchPage() {
           </div>
 
           <div className="hidden md:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {visibleTeachers.map((t) => {
+            {focusTeachers.map((t) => {
               const m = t.teachingMetrics[0];
               const selected = t.id === activeTeacher?.id;
               return (
@@ -681,9 +800,15 @@ export default function MentorWorkbenchPage() {
               );
             })}
           </div>
+          </>}
 
           {activeTeacher && (
             <div className="space-y-4">
+              {!focusTeachers.some((t) => t.id === activeTeacher.id) && (
+                <p role="status" className="surface-subtle rounded-xl border border-(--border-subtle) p-3 text-xs text-secondary">
+                  当前选中的 {activeTeacher.name} 不在筛选结果中，这里仍保留这位新师的详情。可重置筛选查看全部新师，或从上方列表选择其他新师。
+                </p>
+              )}
               <h2 className="flex flex-wrap items-center gap-2 font-bold">
                 {activeTeacher.name}
                 <MenteeBadges teacher={activeTeacher} />
@@ -974,7 +1099,9 @@ export default function MentorWorkbenchPage() {
                 <BentoCard as="section" ariaLabel="带教与打卡记录" className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold">
-                      {activeTeacher.name} · {mentorTab === "quick" ? "近期打卡与最近 5 条记录" : "全部历史带教与自打卡记录"}
+                      {activeTeacher.name} · {mentorTab === "quick"
+                        ? showAllLogs ? "近期打卡与全部记录" : "近期打卡与最近 5 条记录"
+                        : "全部历史带教与自打卡记录"}
                     </h3>
                     {mentorTab === "quick" && activeTeacher.mentorshipLogs.length > 5 && (
                       <button
@@ -995,7 +1122,7 @@ export default function MentorWorkbenchPage() {
                     />
                   )}
                   <div className="divide-y divide-(--border-subtle)">
-                  {(mentorTab === "quick"
+                  {(mentorTab === "quick" && !showAllLogs
                     ? activeTeacher.mentorshipLogs.slice(0, 5)
                     : activeTeacher.mentorshipLogs
                   ).map((l) => (
@@ -1108,6 +1235,17 @@ export default function MentorWorkbenchPage() {
                     </div>
                   ))}
                   </div>
+                  {mentorTab === "quick" && activeTeacher.mentorshipLogs.length > 5 && (
+                    <div className="flex justify-center border-t border-(--border-subtle) pt-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllLogs((current) => !current)}
+                        className="btn-secondary rounded-full px-3 py-1.5 text-xs font-semibold"
+                      >
+                        {showAllLogs ? "收起历史记录" : `展开全部记录（共 ${activeTeacher.mentorshipLogs.length} 条）`}
+                      </button>
+                    </div>
+                  )}
                 </BentoCard>
               </div>
             </div>
