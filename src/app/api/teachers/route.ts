@@ -38,6 +38,13 @@ import {
 } from "@/lib/domain";
 import { getTeacherMatchedTrackingBadges } from "@/lib/analytics-engine";
 import { ensureNewTeacherAccount } from "@/lib/teacher-account";
+import {
+  buildPublicGrowthForTeacher,
+  buildStaffGrowthExtras,
+  isNewTeacherOnlyViewer,
+  sanitizeTeacherProfileForNewTeacher,
+} from "@/lib/teacher-growth-board";
+import type { RubricPublicMode } from "@/lib/rubric-template";
 
 export async function GET(req: NextRequest) {
   try {
@@ -51,6 +58,9 @@ export async function GET(req: NextRequest) {
     const project = searchParams.get("project");
     const cohortId = searchParams.get("cohortId");
     const q = searchParams.get("q");
+
+    const onlyNewTeacherViewer = isNewTeacherOnlyViewer(user);
+    const canViewQualityDetail = userHasPermission(user, "view_quality_inspection_detail");
 
     const baseScopeWhere = buildTeacherWhereForUser(user);
     const andClauses: Array<Record<string, unknown>> = [];
@@ -89,7 +99,7 @@ export async function GET(req: NextRequest) {
 
     const executive = userHasRole(user,"principal","director","teaching_center_mgr") && userHasPermission(user,"view_analytics");
     const ownTeacherId = userHasRole(user, "new_teacher") ? user.teacherProfileId : null;
-    const [teachers, config] = await Promise.all([
+    const [teachers, config, rehearsalBindings] = await Promise.all([
       prisma.teacherProfile.findMany({
         where,
         include: {
@@ -101,7 +111,13 @@ export async function GET(req: NextRequest) {
           leaveRequests: { orderBy: { createdAt: "desc" } },
           admissionApprovals: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           finalExams: { orderBy: { createdAt: "desc" } },
-          mentorshipLogs: { orderBy: [{ logDate: "desc" }, { createdAt: "desc" }], include: { observation: true } },
+          mentorshipLogs: {
+            orderBy: [{ logDate: "desc" }, { createdAt: "desc" }],
+            include: {
+              observation: true,
+              templateVersion: { include: { family: true } },
+            },
+          },
           careerEvents: {
             where: executive ? undefined : { kind: "归属变更" },
             orderBy: { id: "asc" }, select: {
@@ -126,10 +142,24 @@ export async function GET(req: NextRequest) {
           contestScores: {
             select: { totalScore: true },
           },
+          qualityInspectionRecords: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              session: {
+                include: {
+                  templateVersion: { include: { family: true } },
+                },
+              },
+            },
+          },
         },
         orderBy: { createdAt: "desc" },
       }),
       prisma.systemConfig.findUnique({ where: { id: "default" } }),
+      prisma.rubricDefaultBinding.findMany({
+        where: { scene: "rehearsal" },
+        include: { templateVersion: { include: { family: true } } },
+      }),
     ]);
 
     const globalThreshold = config?.pointsThreshold ?? 50;
@@ -141,10 +171,13 @@ export async function GET(req: NextRequest) {
         })
       : [];
 
-    const isOnlyNewTeacher =
-      userHasRole(user, "new_teacher") &&
-      !userHasPermission(user, "record_mentorship") &&
-      !userHasPermission(user, "manage_teachers");
+    const isOnlyNewTeacher = onlyNewTeacherViewer;
+    const rehearsalTemplateFor = (project: string) => {
+      const match =
+        rehearsalBindings.find((b) => b.project === project) ??
+        rehearsalBindings.find((b) => b.project === "");
+      return match?.templateVersion ?? null;
+    };
     const today = businessDate();
     const projectView = userHasRole(user, ...PROJECT_LEAD_ROLES) && userHasPermission(user, "view_analytics");
     const mentorIds = [...new Set(teachers.flatMap(t => t.mentorId && (t.handoffReceipts.length || t.practiceEvents.some(e => e.owner === "导师")) ? [t.mentorId] : []))];
@@ -154,6 +187,14 @@ export async function GET(req: NextRequest) {
     const self = ownTeacherId && teachers.find(t => t.id === ownTeacherId);
     const selfCheckin = self ? await selfCheckinState(prisma,self) : undefined;
     const sanitized = teachers.map((t) => {
+      const rehearsalTemplate = rehearsalTemplateFor(t.project);
+      const publicMode = (rehearsalTemplate?.publicMode ?? undefined) as RubricPublicMode | undefined;
+      const publicGrowth = buildPublicGrowthForTeacher({
+        mentorshipLogs: t.mentorshipLogs as never,
+        qualityInspectionRecords: t.qualityInspectionRecords as never,
+        templateVersion: rehearsalTemplate as never,
+        rubricPublicMode: publicMode,
+      });
       const canSeeCommuteCampuses =
         ownTeacherId === t.id ||
         canMentorTeacher(user, t) ||
@@ -177,7 +218,7 @@ export async function GET(req: NextRequest) {
       const dynamicWeeks = resolveDynamicOnboardWeeks(t);
       const threshold = t.cohort?.pointsThreshold ?? globalThreshold;
 
-      // 计算导师磨课均分（供新师端雷达图使用，隐藏单次原始分）
+      // 内部人员可保留磨课均分；仅新师视角绝不计算/返回 radarMentorAvg 整数均分。
       const mentorScores = t.mentorshipLogs
         .map((l) => l.score)
         .filter((s): s is number => typeof s === "number");
@@ -185,7 +226,7 @@ export async function GET(req: NextRequest) {
         ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
         : null;
 
-      const { growthGoals, handoffReceipts: receipts, practiceEvents, careerEvents, onboardingEnrollments, contestScores, ...safeProfile } = t;
+      const { growthGoals, handoffReceipts: receipts, practiceEvents, careerEvents, onboardingEnrollments, contestScores, qualityInspectionRecords: _qualityInspectionRecords, ...safeProfile } = t;
       const recipient = t.mentorId ? directory?.get(t.mentorId) : null;
       const handoffReceipts = receipts.filter(r => recipient?.userId === r.actorId &&
         recipient.ownTeacherId !== t.id && recipient.projects.includes(t.project));
@@ -223,13 +264,13 @@ export async function GET(req: NextRequest) {
           onboardWeeks: dynamicWeeks,
           mentorshipLogs: safeLogs,
           finalExams,
-          radarMentorAvg,
+          ...(isOnlyNewTeacher ? {} : { radarMentorAvg }),
           blindReviewLocked,
         } as unknown as Record<string, unknown>,
         user.roles,
         user.permissions
       );
-      return selfTeacherProfile(user, {
+      const view = selfTeacherProfile(user, {
         ...base,
         id: t.id,
         growthEvidence: growthEvidence({ ...t, handoffReceipts }, today),
@@ -255,6 +296,38 @@ export async function GET(req: NextRequest) {
           : [],
         ...(!selfProfile && stageSummary ? { stageSummary } : {}),
       });
+      if (isOnlyNewTeacher) {
+        return sanitizeTeacherProfileForNewTeacher(view as Record<string, unknown>, {
+          publicMode,
+          templateVersion: rehearsalTemplate as never,
+          publicGrowth,
+        });
+      }
+      const isOwnProfile = ownTeacherId === t.id;
+      const staffExtras = !isOwnProfile
+        ? buildStaffGrowthExtras(
+            {
+              id: t.id,
+              mentorshipLogs: t.mentorshipLogs as never,
+              qualityInspectionRecords: t.qualityInspectionRecords as never,
+            },
+            {
+              includeQualityInspectionDetail: canViewQualityDetail,
+              includePushedQualitySummary:
+                canViewQualityDetail || canMentorTeacher(user, t),
+            }
+          )
+        : null;
+      return {
+        ...view,
+        ...(isOwnProfile ? { publicGrowth } : {}),
+        ...(staffExtras
+          ? {
+              capabilityProfile: staffExtras.capabilityProfile,
+              qualityInspectionRecords: staffExtras.qualityInspectionRecords,
+            }
+          : {}),
+      };
     });
 
     return NextResponse.json({ teachers: sanitized });

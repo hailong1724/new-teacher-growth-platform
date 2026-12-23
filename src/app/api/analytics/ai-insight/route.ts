@@ -15,8 +15,14 @@ import {
   classifyInsightIntent,
   maybePolishInsight,
 } from "@/lib/ai-growth-insight";
-import { businessDate } from "@/lib/retention";
+import { businessDate, hasStarted, isCalendarDate } from "@/lib/retention";
 import { PROJECTS, parseStringListJson } from "@/lib/domain";
+import {
+  MIN_GROUP_SIZE,
+  SAFE_ANALYTICS_DIMENSIONS,
+  checkDualSideSample,
+  resolveAnalyticsPopulation,
+} from "@/lib/analytics-population";
 
 const activeInsightRequests = new Set<string>();
 const MAX_BODY_BYTES = 4096;
@@ -76,7 +82,15 @@ export async function POST(req: NextRequest) {
       return json({ error: "提交内容无法识别，请刷新页面后重试。" }, 400);
     }
 
-    const scope = body.scope;
+    const rawScope = typeof body.scope === "string" ? body.scope.trim() : "";
+    const isPopulationScope = (value: string): value is "all_onboarded" | "closed_only" | "full_lifecycle" =>
+      value === "all_onboarded" || value === "closed_only" || value === "full_lifecycle";
+    const scope =
+      rawScope === "analytics" || rawScope === "teacher"
+        ? rawScope
+        : isPopulationScope(rawScope)
+          ? "analytics"
+          : "";
     if (scope !== "analytics" && scope !== "teacher") {
       return json({ error: "请选择要分析的范围。" }, 400);
     }
@@ -106,6 +120,30 @@ export async function POST(req: NextRequest) {
 
       const today = businessDate();
       const fiscalYear = Number(today.slice(0, 4));
+      const readFilterString = (value: unknown): string =>
+        typeof value === "string" ? value.trim() : "";
+      const cohortIdFilter = readFilterString(body.cohortId);
+      const startDateFilter = readFilterString(body.startDate);
+      const endDateFilter = readFilterString(body.endDate);
+      const scopeFilter =
+        readFilterString(body.populationScope) ||
+        readFilterString(body.cohortScope) ||
+        readFilterString(body.analyticsScope) ||
+        (isPopulationScope(rawScope) ? rawScope : "");
+      if (startDateFilter && !isCalendarDate(startDateFilter)) {
+        return json({ error: "开始日期格式不正确。" }, 400);
+      }
+      if (endDateFilter && !isCalendarDate(endDateFilter)) {
+        return json({ error: "结束日期格式不正确。" }, 400);
+      }
+      if (
+        scopeFilter &&
+        scopeFilter !== "all_onboarded" &&
+        scopeFilter !== "closed_only" &&
+        scopeFilter !== "full_lifecycle"
+      ) {
+        return json({ error: "统计范围不正确。" }, 400);
+      }
       const [teachers, churns, targets] = await Promise.all([
         prisma.teacherProfile.findMany({
           where: {
@@ -118,6 +156,8 @@ export async function POST(req: NextRequest) {
             id: true,
             stage: true,
             project: true,
+            cohortId: true,
+            createdAt: true,
             onboardDate: true,
             churnRecord: {
               select: {
@@ -156,6 +196,7 @@ export async function POST(req: NextRequest) {
         prisma.churnRecord.findMany({
           where: { project: { in: targetProjects } },
           select: {
+            teacherId: true,
             project: true,
             onboardDate: true,
             leaveDate: true,
@@ -203,7 +244,25 @@ export async function POST(req: NextRequest) {
           : rawStatus === "已离职新师" || rawStatus === "churned"
             ? "已离职新师"
             : "全部";
-      const normalizedTeachers = teachers.map((teacher) => ({
+      const population = resolveAnalyticsPopulation(teachers, {
+        project: projectFilter,
+        cohortId: cohortIdFilter,
+        startDate: startDateFilter,
+        endDate: endDateFilter,
+        scope: scopeFilter,
+      });
+      const populationIds = new Set(population.map((teacher) => teacher.id));
+      const scopedChurns = churns.filter((churn) => {
+        if (churn.project && !targetProjects.includes(churn.project.trim())) return false;
+        if (cohortIdFilter && cohortIdFilter !== "全部") {
+          if (!churn.teacherId || !populationIds.has(churn.teacherId)) return false;
+        }
+        const refDate = churn.onboardDate || churn.leaveDate;
+        if (startDateFilter && refDate < startDateFilter) return false;
+        if (endDateFilter && refDate > endDateFilter) return false;
+        return true;
+      });
+      const normalizedTeachers = population.teachers.map((teacher) => ({
         ...teacher,
         abilityObservations: teacher.mentorshipLogs.flatMap((log) =>
           log.observation ? [log.observation] : []
@@ -211,7 +270,7 @@ export async function POST(req: NextRequest) {
       }));
       const result = buildAnalyticsInsight({
         teachers: normalizedTeachers,
-        churns,
+        churns: scopedChurns,
         targets,
         intent: parseIntent(body.intent, question),
         statusFilter,
@@ -219,7 +278,63 @@ export async function POST(req: NextRequest) {
         today,
         fiscalYear,
       });
-      return json(await maybePolishInsight(result));
+      // 仅 5 类有限枚举维度可输出分组对比，且每组必须通过双边样本量保护（目标组 ≥5 且补集 ≥5）。
+      const groupComparisons = SAFE_ANALYTICS_DIMENSIONS.map((dimension) => {
+        const buckets = new Map<
+          string,
+          { count: number; started: number; regularized: number }
+        >();
+        for (const teacher of population.teachers) {
+          const label = dimension.extract(teacher) || "未填写";
+          const bucket = buckets.get(label) ?? { count: 0, started: 0, regularized: 0 };
+          bucket.count += 1;
+          if (hasStarted(teacher as never, today)) {
+            bucket.started += 1;
+            if (teacher.stage === "独立阶段") bucket.regularized += 1;
+          }
+          buckets.set(label, bucket);
+        }
+        const total = population.length;
+        const rows = Array.from(buckets.entries())
+          .map(([label, bucket]) => {
+            const allowed = checkDualSideSample(bucket.count, total);
+            return {
+              label,
+              count: bucket.count,
+              allowed,
+              suppressed: !allowed,
+              startedRate: allowed
+                ? Number(((bucket.started / bucket.count) * 100).toFixed(1))
+                : null,
+              regularizedRate: allowed
+                ? Number(((bucket.regularized / bucket.count) * 100).toFixed(1))
+                : null,
+            };
+          })
+          .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "zh-CN"));
+        return {
+          key: dimension.key,
+          label: dimension.label,
+          total,
+          suppressedCount: rows.filter((row) => row.suppressed).length,
+          rows,
+        };
+      });
+      const response = await maybePolishInsight(result);
+      return json({
+        ...response,
+        minGroupSize: MIN_GROUP_SIZE,
+        safeDimensions: SAFE_ANALYTICS_DIMENSIONS.map((d) => ({
+          key: d.key,
+          label: d.label,
+        })),
+        groupComparisons,
+        populationMeta: {
+          totalCount: population.totalCount,
+          count: population.count,
+          filters: population.filters,
+        },
+      });
     }
 
     const teacherId =

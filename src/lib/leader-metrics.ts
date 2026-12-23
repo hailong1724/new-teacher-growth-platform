@@ -1,11 +1,63 @@
 import { reportedMonths } from "./month-report";
-import { hasStarted, isCalendarDate } from "./retention";
+import { businessDate, hasStarted, isCalendarDate } from "./retention";
+import { aggregateCapabilityScores, type CapabilityAggregateItem, type CapabilityObservationSample, type CanonicalCapabilityCode, isCanonicalCapabilityCode } from "./capability-taxonomy";
+import { DEFAULT_RUBRIC_T1_REHEARSAL, DEFAULT_RUBRIC_T3_INSPECTION } from "./rubric-template";
+
+export type QualityInspectionRecordLike = {
+  id?: string;
+  teacherId?: string;
+  sessionId?: string;
+  scorePct?: number | null;
+  totalScore?: number | null;
+  effectiveMaxScore?: number | null;
+  classroomScore?: number | null;
+  classroomMax?: number | null;
+  serviceScore?: number | null;
+  serviceMax?: number | null;
+  rowStatus?: string | null;
+  conclusion?: string | null;
+  itemScoresJson?: string | null;
+  gradeMode?: string | null;
+  gradeBandsJson?: string | null;
+  gradeBands?: ReadonlyArray<{ min: number; label?: string; publicTier?: number }> | null;
+  templateBands?: ReadonlyArray<{ min: number; label?: string; publicTier?: number }> | null;
+  session?: {
+    inspectionDate?: string | null;
+    scene?: string | null;
+    templateVersion?: {
+      gradeMode?: string | null;
+      gradeBandsJson?: string | null;
+      itemsJson?: string | null;
+      alertThresholdPct?: number | null;
+      family?: { scene?: string | null } | null;
+    } | null;
+  } | null;
+  templateVersion?: {
+    gradeMode?: string | null;
+    gradeBandsJson?: string | null;
+    itemsJson?: string | null;
+    alertThresholdPct?: number | null;
+    family?: { scene?: string | null } | null;
+  } | null;
+  [key: string]: unknown;
+};
 
 export type LeaderTeacher = {
+  id?: string;
   project?: string;
   stage: string;
   onboardDate: string | null;
   churnRecord?: { leaveDate?: string | null } | null;
+  probationReview?: {
+    status?: string | null;
+    supervisorDecision?: string | null;
+    approvedAt?: string | null;
+    reviewedAt?: string | null;
+    [key: string]: unknown;
+  } | null;
+  qualityInspectionRecords?: ReadonlyArray<QualityInspectionRecordLike> | null;
+  qualityInspections?: ReadonlyArray<QualityInspectionRecordLike> | null;
+  qualityRecords?: ReadonlyArray<QualityInspectionRecordLike> | null;
   teachingMetrics?: Array<{
     period: string;
     classCount?: number | null;
@@ -13,6 +65,18 @@ export type LeaderTeacher = {
     commuteCampuses?: string;
     longRenewalRate?: number | null;
     shortToLongRate?: number | null;
+    trialConversionRate?: number | null;
+    renewalRate?: number | null;
+    refundRate?: number | null;
+    attendanceRate?: number | null;
+    trialCount?: number | null;
+    trialBase?: number | null;
+    renewalCount?: number | null;
+    renewalBase?: number | null;
+    refundCount?: number | null;
+    refundBase?: number | null;
+    attendanceCount?: number | null;
+    attendanceBase?: number | null;
     [key: string]: unknown;
   }>;
 };
@@ -257,4 +321,654 @@ export function summarizeTeachingOps(teachers: LeaderTeacher[], today: string): 
     avgShortToLongRate: average(shortToLongs),
     shortToLongSample: shortToLongs.length,
   };
+}
+
+export interface SplitRateMetric {
+  key: string;
+  label: string;
+  /** 加权口径：分子总和 / 分母总和（百分比，0–100）。 */
+  weightedRate: number | null;
+  /** 教师平均口径：每位教师独立算率后再取平均（百分比，0–100）。 */
+  teacherAverageRate: number | null;
+  /** 该指标独立有效样本分母（有效教师数）。 */
+  sampleSize: number;
+  teacherSampleSize: number;
+  weightedNumerator: number | null;
+  weightedDenominator: number | null;
+  unit: "%";
+}
+
+export interface MetricRatesSplitSummary {
+  metrics: Record<string, SplitRateMetric>;
+  longRenewalRate: SplitRateMetric;
+  shortToLongRate: SplitRateMetric;
+  trialConversionRate: SplitRateMetric;
+  renewalRate: SplitRateMetric;
+  refundRate: SplitRateMetric;
+  attendanceRate: SplitRateMetric;
+  multiCampusRate: SplitRateMetric;
+}
+
+type RateMetricDef = {
+  key: string;
+  label: string;
+  countFields: readonly string[];
+  baseFields: readonly string[];
+  rateFields: readonly string[];
+};
+
+const RATE_METRIC_DEFS: readonly RateMetricDef[] = [
+  {
+    key: "trialConversionRate",
+    label: "体验课转化率",
+    countFields: ["trialCount"],
+    baseFields: ["trialBase"],
+    rateFields: ["trialConversionRate"],
+  },
+  {
+    key: "renewalRate",
+    label: "续班率",
+    countFields: ["renewalCount"],
+    baseFields: ["renewalBase"],
+    rateFields: ["renewalRate"],
+  },
+  {
+    key: "refundRate",
+    label: "退班率",
+    countFields: ["refundCount"],
+    baseFields: ["refundBase"],
+    rateFields: ["refundRate"],
+  },
+  {
+    key: "attendanceRate",
+    label: "出勤率",
+    countFields: ["attendanceCount"],
+    baseFields: ["attendanceBase"],
+    rateFields: ["attendanceRate"],
+  },
+  {
+    key: "longRenewalRate",
+    label: "长续班率",
+    countFields: ["longRenewalCount", "longRenewalHit"],
+    baseFields: ["longRenewalBase", "longRenewalTotal", "longRenewalSampleBase"],
+    rateFields: ["longRenewalRate"],
+  },
+  {
+    key: "shortToLongRate",
+    label: "短续长转化率",
+    countFields: ["shortToLongCount", "shortToLongHit"],
+    baseFields: ["shortToLongBase", "shortToLongTotal", "shortToLongSampleBase"],
+    rateFields: ["shortToLongRate"],
+  },
+] as const;
+
+function firstFinite(row: Record<string, unknown>, fields: readonly string[]): number | null {
+  for (const field of fields) {
+    const value = finiteNumber(row[field]);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function latestReportFor(
+  teacher: LeaderTeacher,
+  today: string
+): Record<string, unknown> | null {
+  const reports = reportedMonths(
+    Array.isArray(teacher.teachingMetrics) ? teacher.teachingMetrics : [],
+    today
+  );
+  if (!reports.length) return null;
+  return reports.reduce((best, row) => (row.period > best.period ? row : best)) as unknown as Record<string, unknown>;
+}
+
+function buildSplitMetric(
+  key: string,
+  label: string,
+  teacherRates: number[],
+  weightedFractionSum: number,
+  weightedDenominator: number,
+  hasExplicitCounts: boolean
+): SplitRateMetric {
+  const weightedRate =
+    weightedDenominator > 0
+      ? round1((weightedFractionSum / weightedDenominator) * 100)
+      : null;
+  return {
+    key,
+    label,
+    weightedRate: hasExplicitCounts || weightedDenominator > 0 ? weightedRate : null,
+    teacherAverageRate: average(teacherRates),
+    sampleSize: teacherRates.length,
+    teacherSampleSize: teacherRates.length,
+    weightedNumerator:
+      weightedDenominator > 0 ? Number(weightedFractionSum.toFixed(4)) : null,
+    weightedDenominator: weightedDenominator > 0 ? weightedDenominator : null,
+    unit: "%",
+  };
+}
+
+/**
+ * 严格分离「加权口径」与「教师平均口径」：
+ * - weightedRate = 分子总和 / 分母总和（对有 count/base 的指标）或按率权重汇总；
+ * - teacherAverageRate = 每位教师独立算率后再平均；
+ * - 每个指标返回独立有效样本分母 sampleSize，缺失月份与无机会（base=0）不参与。
+ */
+export function summarizeMetricRatesSplit(
+  teachers: LeaderTeacher[],
+  today: string = businessDate()
+): MetricRatesSplitSummary {
+  const rows = (Array.isArray(teachers) ? teachers : []).filter((teacher) =>
+    isStarted(teacher, today)
+  );
+
+  const metricTeacherRates = new Map<string, number[]>();
+  const metricWeightedFraction = new Map<string, number>();
+  const metricWeightedDenominator = new Map<string, number>();
+  const metricHasExplicit = new Map<string, boolean>();
+  for (const def of RATE_METRIC_DEFS) {
+    metricTeacherRates.set(def.key, []);
+    metricWeightedFraction.set(def.key, 0);
+    metricWeightedDenominator.set(def.key, 0);
+    metricHasExplicit.set(def.key, false);
+  }
+  const multiCampusRates: number[] = [];
+  let multiCampusNum = 0;
+  let multiCampusDen = 0;
+
+  for (const teacher of rows) {
+    const latest = latestReportFor(teacher, today);
+    if (!latest) continue;
+
+    for (const def of RATE_METRIC_DEFS) {
+      const count = firstFinite(latest, def.countFields);
+      const base = firstFinite(latest, def.baseFields);
+      const explicitRate = firstFinite(latest, def.rateFields);
+
+      if (base !== null && base > 0 && count !== null) {
+        const clampedCount = Math.max(0, Math.min(base, count));
+        metricWeightedFraction.set(
+          def.key,
+          metricWeightedFraction.get(def.key)! + clampedCount
+        );
+        metricWeightedDenominator.set(def.key, metricWeightedDenominator.get(def.key)! + base);
+        metricHasExplicit.set(def.key, true);
+        const teacherRate =
+          explicitRate !== null
+            ? Math.max(0, Math.min(100, explicitRate))
+            : round1((clampedCount / base) * 100);
+        metricTeacherRates.get(def.key)!.push(teacherRate);
+      } else if (base !== null && base === 0) {
+        // 无机会样本，不参与分母与均值。
+        continue;
+      } else if (explicitRate !== null) {
+        const clamped = Math.max(0, Math.min(100, explicitRate));
+        metricTeacherRates.get(def.key)!.push(clamped);
+        metricWeightedFraction.set(def.key, metricWeightedFraction.get(def.key)! + clamped / 100);
+        metricWeightedDenominator.set(def.key, metricWeightedDenominator.get(def.key)! + 1);
+      }
+    }
+
+    const campusCount = finiteNumber(latest.campusCount);
+    if (campusCount !== null) {
+      multiCampusDen += 1;
+      const isMulti = campusCount >= 2;
+      if (isMulti) multiCampusNum += 1;
+      multiCampusRates.push(isMulti ? 100 : 0);
+    }
+  }
+
+  const metrics: Record<string, SplitRateMetric> = {};
+  for (const def of RATE_METRIC_DEFS) {
+    metrics[def.key] = buildSplitMetric(
+      def.key,
+      def.label,
+      metricTeacherRates.get(def.key)!,
+      metricWeightedFraction.get(def.key)!,
+      metricWeightedDenominator.get(def.key)!,
+      metricHasExplicit.get(def.key)!
+    );
+  }
+  metrics.multiCampusRate = buildSplitMetric(
+    "multiCampusRate",
+    "跑校区占比",
+    multiCampusRates,
+    multiCampusNum,
+    multiCampusDen,
+    true
+  );
+
+  return {
+    metrics,
+    longRenewalRate: metrics.longRenewalRate,
+    shortToLongRate: metrics.shortToLongRate,
+    trialConversionRate: metrics.trialConversionRate,
+    renewalRate: metrics.renewalRate,
+    refundRate: metrics.refundRate,
+    attendanceRate: metrics.attendanceRate,
+    multiCampusRate: metrics.multiCampusRate,
+  };
+}
+
+export interface QualityDimensionStandard {
+  code: string;
+  label: string;
+  group: "classroom" | "home_school";
+  groupLabel: string;
+  avgPct: number | null;
+  sampleCount: number;
+  metStandard: boolean | null;
+  statusLabel: "达标" | "待提升" | "暂无记录";
+}
+
+export interface QualityGroupSummary {
+  key: "classroom" | "home_school";
+  label: string;
+  dimensionCount: number;
+  evaluatedDimensionCount: number;
+  metCount: number;
+  metRate: number | null;
+  avgPct: number | null;
+}
+
+export interface QualityInspectionStandardSummary {
+  recordCount: number;
+  sampleSize: number;
+  teacherCount: number;
+  averageScorePct: number | null;
+  passThresholdPct: number;
+  passCount: number;
+  passRate: number | null;
+  excellentCount: number;
+  excellentRate: number | null;
+  attentionCount: number;
+  attentionRate: number | null;
+  bands: Array<{ label: string; count: number }>;
+  dimensions: QualityDimensionStandard[];
+  groupSummary: QualityGroupSummary[];
+}
+
+export interface RenewalPerformanceSummary {
+  longRenewalRate: number | null;
+  shortToLongRate: number | null;
+  weightedLongRenewalRate: number | null;
+  weightedShortToLongRate: number | null;
+  teacherAverageLongRenewalRate: number | null;
+  teacherAverageShortToLongRate: number | null;
+  longRenewalSample: number;
+  shortToLongSample: number;
+  rates: MetricRatesSplitSummary;
+}
+
+export interface QualityAndRenewalSummary {
+  quality: QualityInspectionStandardSummary;
+  renewal: RenewalPerformanceSummary;
+  qualityInspection: QualityInspectionStandardSummary;
+  renewalPerformance: RenewalPerformanceSummary;
+  longRenewalRate: number | null;
+  shortToLongRate: number | null;
+}
+
+type ParsedBand = { min: number; label: string };
+
+function parseBands(raw: unknown): ParsedBand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedBand[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const min = Number(obj.min);
+    const label = typeof obj.label === "string" ? obj.label.trim() : "";
+    if (Number.isFinite(min) && label) out.push({ min, label });
+  }
+  return out.sort((a, b) => b.min - a.min);
+}
+
+function parseBandsJson(raw: unknown): ParsedBand[] {
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    return parseBands(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function resolveRecordTemplate(
+  record: QualityInspectionRecordLike
+): {
+  gradeMode: "pct" | "absolute_total";
+  bands: ParsedBand[];
+  itemsJson: string | null;
+  scene: string;
+} {
+  const template =
+    record.templateVersion ?? record.session?.templateVersion ?? null;
+  const rawBands =
+    record.templateBands ??
+    record.gradeBands ??
+    (record.gradeBandsJson ? parseBandsJson(record.gradeBandsJson) : null) ??
+    (template?.gradeBandsJson ? parseBandsJson(template.gradeBandsJson) : null);
+  const bands = parseBands(rawBands);
+  const fallbackBands = parseBands(DEFAULT_RUBRIC_T3_INSPECTION.gradeBands);
+  const gradeMode =
+    (record.gradeMode ?? template?.gradeMode) === "absolute_total"
+      ? "absolute_total"
+      : "pct";
+  return {
+    gradeMode,
+    bands: bands.length ? bands : fallbackBands,
+    itemsJson: template?.itemsJson ?? null,
+    scene:
+      record.session?.scene ??
+      template?.family?.scene ??
+      (record.session?.scene === "parent_meeting" ? "parent_meeting" : "inspection"),
+  };
+}
+
+function isPassingBandLabel(label: string): boolean {
+  if (/不通过|未通过|暂未通过|不合格|待提升|关注|预警/.test(label)) return false;
+  return /优秀|良好|合格|达标|通过/.test(label);
+}
+
+function resolvePassThreshold(bands: readonly ParsedBand[]): number {
+  const passing = bands.filter((band) => isPassingBandLabel(band.label));
+  if (passing.length) {
+    return Math.min(...passing.map((band) => band.min));
+  }
+  return 60;
+}
+
+function resolveExcellentThreshold(bands: readonly ParsedBand[]): number {
+  const excellent = bands.find((band) => /优秀/.test(band.label));
+  if (excellent) return excellent.min;
+  const pass = resolvePassThreshold(bands);
+  return Math.min(100, pass + 10);
+}
+
+function normalizeQualityScorePct(record: QualityInspectionRecordLike): number | null {
+  const explicit = finiteNumber(record.scorePct);
+  if (explicit !== null) return Math.max(0, Math.min(100, explicit));
+  const total = finiteNumber(record.totalScore);
+  const effectiveMax = finiteNumber(record.effectiveMaxScore);
+  if (total !== null && effectiveMax !== null && effectiveMax > 0) {
+    return Math.max(0, Math.min(100, round1((total / effectiveMax) * 100)));
+  }
+  const classroom = finiteNumber(record.classroomScore);
+  const classroomMax = finiteNumber(record.classroomMax);
+  const service = finiteNumber(record.serviceScore);
+  const serviceMax = finiteNumber(record.serviceMax);
+  const scoreSum = (classroom ?? 0) + (service ?? 0);
+  const maxSum = (classroomMax ?? 0) + (serviceMax ?? 0);
+  if ((classroom !== null || service !== null) && maxSum > 0) {
+    return Math.max(0, Math.min(100, round1((scoreSum / maxSum) * 100)));
+  }
+  return null;
+}
+
+function parseItemScores(raw: unknown): Record<string, number> {
+  if (typeof raw !== "string" || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+type RubricItemLike = {
+  key: string;
+  max: number;
+  isBonus?: boolean;
+  capabilityCodes: string[];
+};
+
+function parseItems(raw: string | null | undefined): RubricItemLike[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const obj = item as Record<string, unknown>;
+      const key = typeof obj.key === "string" ? obj.key : "";
+      const max = Number(obj.max);
+      const codes = Array.isArray(obj.capabilityCodes)
+        ? obj.capabilityCodes.filter((c): c is string => typeof c === "string")
+        : [];
+      if (!key || !Number.isFinite(max) || max <= 0) return [];
+      return [{ key, max, isBonus: Boolean(obj.isBonus), capabilityCodes: codes }];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function capabilitySamplesFromQualityRecord(
+  record: QualityInspectionRecordLike,
+  itemsJson: string | null
+): CapabilityObservationSample[] {
+  const itemScores = parseItemScores(record.itemScoresJson);
+  if (!Object.keys(itemScores).length) return [];
+  let items = parseItems(itemsJson);
+  if (!items.length) {
+    items = DEFAULT_RUBRIC_T3_INSPECTION.items
+      .map((item) => ({
+        key: item.key,
+        max: item.max,
+        isBonus: item.isBonus,
+        capabilityCodes: [...item.capabilityCodes],
+      }))
+      .filter((item) => item.capabilityCodes.length > 0);
+    if (!items.some((item) => Object.hasOwn(itemScores, item.key))) {
+      items = DEFAULT_RUBRIC_T1_REHEARSAL.items
+        .map((item) => ({
+          key: item.key,
+          max: item.max,
+          isBonus: item.isBonus,
+          capabilityCodes: [...item.capabilityCodes],
+        }))
+        .filter((item) => item.capabilityCodes.length > 0);
+    }
+  }
+  const samples: CapabilityObservationSample[] = [];
+  for (const item of items) {
+    const score = itemScores[item.key];
+    if (typeof score !== "number" || !Number.isFinite(score)) continue;
+    const codes = item.capabilityCodes.filter(isCanonicalCapabilityCode) as CanonicalCapabilityCode[];
+    if (!codes.length) continue;
+    samples.push({
+      capabilityCodes: codes,
+      scorePct: round1(Math.max(0, Math.min(100, (score / item.max) * 100))),
+      date: record.session?.inspectionDate ?? undefined,
+      weight: item.isBonus ? 0.5 : 1,
+    });
+  }
+  return samples;
+}
+
+function qualityRecordsFor(teacher: LeaderTeacher): QualityInspectionRecordLike[] {
+  const source =
+    teacher.qualityInspectionRecords ??
+    teacher.qualityInspections ??
+    teacher.qualityRecords ??
+    [];
+  return Array.isArray(source) ? [...source] : [];
+}
+
+/**
+ * 并列返回「10 维课堂/家校评估达标统计」与「续班表现」，两者独立展示、不混为一谈。
+ */
+export function summarizeQualityAndRenewal(
+  teachers: LeaderTeacher[],
+  today: string = businessDate()
+): QualityAndRenewalSummary {
+  const rows = Array.isArray(teachers) ? teachers : [];
+  const records: Array<{
+    teacher: LeaderTeacher;
+    record: QualityInspectionRecordLike;
+    scorePct: number;
+    bands: ParsedBand[];
+    gradeMode: "pct" | "absolute_total";
+    totalScore: number | null;
+    passThresholdPct: number;
+    excellentThresholdPct: number;
+    bandLabel: string;
+    samples: CapabilityObservationSample[];
+  }> = [];
+
+  for (const teacher of rows) {
+    for (const record of qualityRecordsFor(teacher)) {
+      if (!record || typeof record !== "object") continue;
+      const status = typeof record.rowStatus === "string" ? record.rowStatus.trim() : "";
+      if (status === "absent") continue;
+      const scorePct = normalizeQualityScorePct(record);
+      if (scorePct === null) continue;
+      const template = resolveRecordTemplate(record);
+      const passThresholdPct = resolvePassThreshold(template.bands);
+      const excellentThresholdPct = resolveExcellentThreshold(template.bands);
+      const metric =
+        template.gradeMode === "absolute_total" && finiteNumber(record.totalScore) !== null
+          ? finiteNumber(record.totalScore)!
+          : scorePct;
+      const band =
+        template.bands.find((b) => metric >= b.min) ??
+        template.bands[template.bands.length - 1] ??
+        { min: 0, label: "未分档" };
+      records.push({
+        teacher,
+        record,
+        scorePct,
+        bands: template.bands,
+        gradeMode: template.gradeMode,
+        totalScore: finiteNumber(record.totalScore),
+        passThresholdPct,
+        excellentThresholdPct,
+        bandLabel: band.label,
+        samples: capabilitySamplesFromQualityRecord(record, template.itemsJson),
+      });
+    }
+  }
+
+  const sampleSize = records.length;
+  const passThresholdPct = records.length
+    ? Math.min(...records.map((r) => r.passThresholdPct))
+    : resolvePassThreshold(parseBands(DEFAULT_RUBRIC_T3_INSPECTION.gradeBands));
+  const passCount = records.filter(
+    (r) => r.scorePct >= r.passThresholdPct || isPassingBandLabel(r.bandLabel)
+  ).length;
+  const excellentCount = records.filter(
+    (r) => r.scorePct >= r.excellentThresholdPct || /优秀/.test(r.bandLabel)
+  ).length;
+  const attentionCount = records.filter(
+    (r) => r.scorePct < r.passThresholdPct || !isPassingBandLabel(r.bandLabel)
+  ).length;
+  const teacherCount = new Set(
+    records.map((r) => cleanId(r.record.teacherId) || cleanId(r.teacher.id))
+  ).size;
+  const averageScorePct = records.length
+    ? round1(records.reduce((sum, r) => sum + r.scorePct, 0) / records.length)
+    : null;
+
+  const bandMap = new Map<string, number>();
+  for (const r of records) {
+    bandMap.set(r.bandLabel, (bandMap.get(r.bandLabel) ?? 0) + 1);
+  }
+  const bands = Array.from(bandMap.entries()).map(([label, count]) => ({ label, count }));
+
+  const allSamples = records.flatMap((r) => r.samples);
+  const aggregated = aggregateCapabilityScores(allSamples);
+  const dimensions: QualityDimensionStandard[] = aggregated.map((item) => {
+    const metStandard =
+      item.avgPct === null
+        ? null
+        : item.avgPct >= passThresholdPct;
+    return {
+      code: item.code,
+      label: item.label,
+      group: item.group,
+      groupLabel: item.groupLabel,
+      avgPct: item.avgPct,
+      sampleCount: item.sampleCount,
+      metStandard,
+      statusLabel:
+        metStandard === null ? "暂无记录" : metStandard ? "达标" : "待提升",
+    };
+  });
+
+  const buildGroup = (
+    key: "classroom" | "home_school",
+    label: string
+  ): QualityGroupSummary => {
+    const dims = dimensions.filter((d) => d.group === key);
+    const evaluated = dims.filter((d) => d.avgPct !== null);
+    const met = evaluated.filter((d) => d.metStandard === true);
+    const avgPct = evaluated.length
+      ? round1(
+          evaluated.reduce((sum, d) => sum + (d.avgPct ?? 0), 0) / evaluated.length
+        )
+      : null;
+    return {
+      key,
+      label,
+      dimensionCount: dims.length,
+      evaluatedDimensionCount: evaluated.length,
+      metCount: met.length,
+      metRate: evaluated.length ? round1((met.length / evaluated.length) * 100) : null,
+      avgPct,
+    };
+  };
+  const groupSummary = [
+    buildGroup("classroom", "优质课堂（7 维）"),
+    buildGroup("home_school", "家校沟通（3 维）"),
+  ];
+
+  const quality: QualityInspectionStandardSummary = {
+    recordCount: records.length,
+    sampleSize,
+    teacherCount,
+    averageScorePct,
+    passThresholdPct,
+    passCount,
+    passRate: sampleSize > 0 ? round1((passCount / sampleSize) * 100) : null,
+    excellentCount,
+    excellentRate: sampleSize > 0 ? round1((excellentCount / sampleSize) * 100) : null,
+    attentionCount,
+    attentionRate: sampleSize > 0 ? round1((attentionCount / sampleSize) * 100) : null,
+    bands,
+    dimensions,
+    groupSummary,
+  };
+
+  const split = summarizeMetricRatesSplit(rows, today);
+  const renewal: RenewalPerformanceSummary = {
+    longRenewalRate:
+      split.longRenewalRate.weightedRate ?? split.longRenewalRate.teacherAverageRate,
+    shortToLongRate:
+      split.shortToLongRate.weightedRate ?? split.shortToLongRate.teacherAverageRate,
+    weightedLongRenewalRate: split.longRenewalRate.weightedRate,
+    weightedShortToLongRate: split.shortToLongRate.weightedRate,
+    teacherAverageLongRenewalRate: split.longRenewalRate.teacherAverageRate,
+    teacherAverageShortToLongRate: split.shortToLongRate.teacherAverageRate,
+    longRenewalSample: split.longRenewalRate.sampleSize,
+    shortToLongSample: split.shortToLongRate.sampleSize,
+    rates: split,
+  };
+
+  return {
+    quality,
+    renewal,
+    qualityInspection: quality,
+    renewalPerformance: renewal,
+    longRenewalRate: renewal.longRenewalRate,
+    shortToLongRate: renewal.shortToLongRate,
+  };
+}
+
+function cleanId(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
 }

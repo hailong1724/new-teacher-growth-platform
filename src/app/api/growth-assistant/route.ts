@@ -9,7 +9,8 @@ import { canRecordPractice, courses } from "@/lib/practice";
 import { readPractice } from "@/lib/practice-service";
 import { prisma } from "@/lib/prisma";
 import { projectInsights } from "@/lib/project-insights";
-import { businessDate } from "@/lib/retention";
+import { businessDate, isCalendarDate } from "@/lib/retention";
+import { resolveAnalyticsPopulation } from "@/lib/analytics-population";
 
 export const maxDuration = 75;
 const running = new Set<string>();
@@ -22,6 +23,16 @@ async function board(user: SessionUser, body: Record<string, unknown>, course: s
     (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))) throw new AssistantError("请核对看板筛选条件。", 400);
   if (!userHasRole(user, ...PROJECT_LEAD_ROLES) || !userHasPermission(user, "view_analytics") ||
     !user.projects.length || (project && !user.projects.includes(project))) throw new AssistantError("无权解读此项目。", 403);
+  const filterText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const cohortId = filterText(body.cohortId);
+  const startDate = filterText(body.startDate);
+  const endDate = filterText(body.endDate);
+  const scope = filterText(body.scope) || filterText(body.populationScope) || filterText(body.cohortScope);
+  if (startDate && !isCalendarDate(startDate)) throw new AssistantError("请核对看板筛选开始日期。", 400);
+  if (endDate && !isCalendarDate(endDate)) throw new AssistantError("请核对看板筛选结束日期。", 400);
+  if (scope && scope !== "all_onboarded" && scope !== "closed_only" && scope !== "full_lifecycle") {
+    throw new AssistantError("请核对看板统计范围。", 400);
+  }
   const people = await prisma.teacherProfile.findMany({
     where: { AND: [buildTeacherWhereForUser(user), {
       project: { in: project ? [project] : user.projects }, classRole: role || undefined,
@@ -29,6 +40,7 @@ async function board(user: SessionUser, body: Record<string, unknown>, course: s
     }] },
     select: {
       id: true, mentorId: true, stage: true, project: true, classRole: true, onboardDate: true,
+      cohortId: true, createdAt: true,
       mentorshipLogs: {
         where: { courseLevel: course, observation: { isNot: null }, logType: { not: "新师自打卡" } },
         orderBy: [{ logDate: "desc" }, { createdAt: "desc" }],
@@ -42,7 +54,15 @@ async function board(user: SessionUser, body: Record<string, unknown>, course: s
       } },
     },
   });
-  const scoped = people.filter(t => growthAccess(user, t).staff && canRecordPractice(t.stage, t.onboardDate, today))
+  const population = resolveAnalyticsPopulation(people, {
+    project: project || undefined,
+    cohortId: cohortId || undefined,
+    startDate: startDate || undefined,
+    endDate: endDate || undefined,
+    scope: scope || undefined,
+  });
+  const scoped = population.teachers
+    .filter(t => growthAccess(user, t).staff && canRecordPractice(t.stage, t.onboardDate, today))
     .map(t => ({ onboardDate: t.onboardDate, development: developmentSnapshot(t, today) }));
   return boardEvidence(projectInsights(scoped, course, today));
 }

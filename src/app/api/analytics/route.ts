@@ -28,6 +28,10 @@ import {
   parseStringListJson,
 } from "@/lib/domain";
 import {
+  checkDualSideSample,
+  resolveAnalyticsPopulation,
+} from "@/lib/analytics-population";
+import {
   ANALYTICS_DIMENSIONS,
   admissionCounts,
   hasGpiData,
@@ -171,8 +175,12 @@ export async function GET(req: NextRequest) {
         : null;
     };
 
-    // Step A: 在做项目隔离前，先按时间/期次筛选计算全事业线均值基准（orgBenchmarks）
-    const orgTimeFiltered = allTeachers.filter(matchesTimeAndCohort);
+    // Step A: 统一分析人群过滤（项目隔离前先按时间/期次筛选全事业线基准）
+    const orgTimeFiltered = resolveAnalyticsPopulation(allTeachers, {
+      cohortId: cohortIdFilter,
+      startDate: startDateFilter,
+      endDate: endDateFilter,
+    }) as unknown as typeof allTeachers;
     for(const t of orgTimeFiltered) t.teachingMetrics=reportedMonths(t.teachingMetrics,today);
     const isStarted = (t: (typeof allTeachers)[number]) => hasStarted(t, today);
     const orgOnboardedPool = orgTimeFiltered.filter(isStarted);
@@ -202,7 +210,13 @@ export async function GET(req: NextRequest) {
       return true;
     };
 
-    const teachers = orgTimeFiltered.filter((t) => isProjectAllowed(t.project));
+    const projectFiltered = resolveAnalyticsPopulation(orgTimeFiltered, {
+      project: projectFilter,
+    }) as unknown as typeof allTeachers;
+    const teachers = isProjectScoped
+      ? projectFiltered.filter((t) => scopedProjects.includes(t.project))
+      : projectFiltered;
+    const scopePopulation = resolveAnalyticsPopulation(teachers, { scope }) as unknown as typeof allTeachers;
     // 仅经营总览的资料补充、客诉跟进使用可访问档案；分析分组与追踪不附人员名单。
     const followup = searchParams.get("details") === "followup"
       ? teachers.filter(t => canAccessTeacher(user, t)) : [];
@@ -608,6 +622,14 @@ export async function GET(req: NextRequest) {
         pointsThreshold,
         sampleSizeWarning: closedLoopCount < 100,
       },
+      appliedFilters: {
+        project: projectFilter || "全部",
+        cohortId: cohortIdFilter || "全部",
+        startDate: startDateFilter || null,
+        endDate: endDateFilter || null,
+        scope,
+        scopePopulationCount: scopePopulation.length,
+      },
       filters: {
         cohorts: cohorts.map((c) => ({
           id: c.id,
@@ -624,7 +646,7 @@ export async function GET(req: NextRequest) {
         scopedProjects,
       },
       orgBenchmarks: !isProjectScoped ||
-        (teachers.length >= MIN_GROUP_SIZE && orgTimeFiltered.length - teachers.length >= MIN_GROUP_SIZE)
+        checkDualSideSample(teachers.length, orgTimeFiltered.length)
           ? orgBenchmarks : null,
       channelPerformance,
       complaintHighlights,
