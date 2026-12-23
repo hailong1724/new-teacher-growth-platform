@@ -16,7 +16,9 @@ import {
   type LeaderTeacher,
 } from "../src/lib/leader-metrics";
 import {
+  buildStaffGrowthExtras,
   buildTeacherGrowthBoard,
+  isOwnTeacherProfileViewer,
   isNewTeacherOnlyViewer,
   sanitizeTeacherProfileForNewTeacher,
   type TeacherGrowthBoardInput,
@@ -575,4 +577,389 @@ test("teacher-growth-board 按受众隔离：新师端只有 publicGrowth，内�
   assert.equal(staffBoard.qualityInspectionRecords?.length, 1);
   assert.equal(staffBoard.qualityInspectionRecords?.[0].detailLevel, "full");
   assert.equal(staffBoard.qualityInspectionRecords?.[0].classroomStrengths, "课检亮点");
+});
+
+test("B1 兼岗新师本人：无论兼任导师/分析角色，本人档案强制走 A1 脱敏白名单", () => {
+  const dualRoleViewer = {
+    roles: ["new_teacher", "mentor", "project_manager"],
+    permissions: [
+      "view_quality_inspection_detail",
+      "view_analytics",
+      "record_mentorship",
+    ],
+    teacherProfileId: "teacher-self",
+  };
+  // 旧逻辑会把兼岗本人当成内部人员；本人档案判定必须只看 teacherProfileId 是否一致。
+  assert.equal(isNewTeacherOnlyViewer(dualRoleViewer), false);
+  assert.equal(isOwnTeacherProfileViewer(dualRoleViewer, "teacher-self"), true);
+  assert.equal(isOwnTeacherProfileViewer(dualRoleViewer, "another-teacher"), false);
+  assert.equal(isOwnTeacherProfileViewer({ teacherProfileId: null }, "teacher-self"), false);
+
+  const internalComment = "兼岗本人也不可见的内部评语";
+  const judgeWords = "评委原话不可见";
+  const qualityDetail = "课检明细不可见";
+  const rawProfile = {
+    id: "teacher-self",
+    name: "兼岗新师",
+    stage: "项目试用期",
+    radarMentorAvg: 91,
+    finalExams: [
+      { judgeName: "评委甲", strengths: judgeWords, improvements: judgeWords, result: "通过" },
+    ],
+    probationReview: { status: "待复核", mentorComment: internalComment },
+    mentorshipLogs: [
+      {
+        id: "log-self",
+        logType: "磨课记录",
+        logDate: "2026-10-03",
+        score: 88.5,
+        scorePct: 88.5,
+        rubricScoresJson: JSON.stringify({ teachingGoal: 18 }),
+        sectionScoresJson: JSON.stringify({ classroom: { score: 88.5, max: 100 } }),
+        strengths: "公开亮点：导入自然",
+        improvements: "公开建议：指令更简洁",
+        observation: { evidence: internalComment },
+        isAlert: true,
+        alertActionNote: internalComment,
+      },
+    ],
+    qualityInspectionRecords: [
+      {
+        id: "q-self",
+        scorePct: 92,
+        classroomStrengths: qualityDetail,
+        classroomImprovements: qualityDetail,
+        itemScoresJson: JSON.stringify({ c1_goal: 9 }),
+        mentorSummaryFeedback: qualityDetail,
+        feedbackPushedAt: "2026-10-12",
+      },
+    ],
+    rubricPublicMode: "band_and_focus" as const,
+    templateVersion: {
+      publicMode: "band_and_focus",
+      gradeBandsJson: JSON.stringify(DEFAULT_RUBRIC_T3_INSPECTION.gradeBands),
+    },
+  };
+  const safe = sanitizeTeacherProfileForNewTeacher(rawProfile, { publicMode: "band_and_focus" });
+  const serialized = JSON.stringify(safe);
+  assert.equal(Object.hasOwn(safe, "radarMentorAvg"), false);
+  assert.equal(Object.hasOwn(safe, "qualityInspectionRecords"), false);
+  assert.equal(Object.hasOwn(safe, "capabilityProfile"), false);
+  assert.equal(serialized.includes("radarMentorAvg"), false);
+  assert.equal(serialized.includes("88.5"), false);
+  assert.equal(serialized.includes("scorePct"), false);
+  assert.equal(serialized.includes("rubricScoresJson"), false);
+  assert.equal(serialized.includes("sectionScoresJson"), false);
+  assert.equal(serialized.includes(internalComment), false);
+  assert.equal(serialized.includes(judgeWords), false);
+  assert.equal(serialized.includes(qualityDetail), false);
+  assert.equal(serialized.includes("q-self"), false);
+  assert.equal(safe.mentorshipLogs[0].score, null);
+  assert.equal(safe.mentorshipLogs[0].strengths, "公开亮点：导入自然");
+  assert.ok(safe.publicGrowth);
+});
+
+test("B4 纯导师课检摘要：未推送记录不进入能力聚合，已推送摘要剥离裸分与记录 id", () => {
+  const itemsJson = JSON.stringify(
+    DEFAULT_RUBRIC_T3_INSPECTION.items.map((item) => ({
+      ...item,
+      capabilityCodes: [...item.capabilityCodes],
+    }))
+  );
+  const pushedRecord = {
+    id: "q-pushed-secret",
+    teacherId: "teacher-b4",
+    sessionId: "session-pushed",
+    scorePct: 80,
+    totalScore: 80,
+    effectiveMaxScore: 100,
+    classroomScore: 70,
+    classroomMax: 70,
+    serviceScore: 10,
+    serviceMax: 30,
+    rowStatus: "scored",
+    conclusion: "通过",
+    itemScoresJson: JSON.stringify({
+      c1_goal: 8,
+      c2_design: 8,
+      c3_flow: 8,
+      c4_language: 8,
+      c5_tools: 8,
+      c6_management: 8,
+      c7_interaction: 8,
+    }),
+    mentorSummaryFeedback: "已推送摘要：课堂节奏稳",
+    feedbackPushedAt: "2026-10-12",
+    session: {
+      inspectionDate: "2026-10-10",
+      templateVersion: { gradeMode: "pct", itemsJson },
+    },
+  };
+  const unpushedRecord = {
+    id: "q-unpushed-secret",
+    teacherId: "teacher-b4",
+    sessionId: "session-unpushed",
+    scorePct: 20,
+    totalScore: 20,
+    effectiveMaxScore: 100,
+    rowStatus: "scored",
+    conclusion: "暂未通过",
+    itemScoresJson: JSON.stringify({
+      c1_goal: 2,
+      c2_design: 2,
+      c3_flow: 2,
+      c4_language: 2,
+      c5_tools: 2,
+      c6_management: 2,
+      c7_interaction: 2,
+    }),
+    mentorSummaryFeedback: "内部未推送摘要",
+    feedbackPushedAt: null,
+    session: {
+      inspectionDate: "2026-10-11",
+      templateVersion: { gradeMode: "pct", itemsJson },
+    },
+  };
+  const input = {
+    id: "teacher-b4",
+    mentorshipLogs: [],
+    qualityInspectionRecords: [pushedRecord, unpushedRecord],
+  };
+  const mentorExtras = buildStaffGrowthExtras(input, {
+    includeQualityInspectionDetail: false,
+    includePushedQualitySummary: true,
+  });
+  const c1 = mentorExtras.capabilityProfile.find((item) => item.code === "c1_goal");
+  assert.equal(c1?.sampleCount, 1);
+  assert.equal(c1?.avgPct, 80);
+  assert.equal(mentorExtras.qualityInspectionRecords.length, 1);
+  const summaryView = mentorExtras.qualityInspectionRecords[0];
+  assert.equal(summaryView.detailLevel, "pushed_summary");
+  assert.equal(summaryView.mentorSummaryFeedback, "已推送摘要：课堂节奏稳");
+  assert.equal(summaryView.inspectionDate, "2026-10-10");
+  assert.equal(summaryView.conclusion, "通过");
+  const serialized = JSON.stringify(mentorExtras.qualityInspectionRecords);
+  assert.equal(serialized.includes("q-pushed-secret"), false);
+  assert.equal(serialized.includes("q-unpushed-secret"), false);
+  assert.equal(serialized.includes("scorePct"), false);
+  assert.equal(serialized.includes("totalScore"), false);
+  assert.equal(serialized.includes("classroomScore"), false);
+  assert.equal(serialized.includes("serviceScore"), false);
+  assert.equal(serialized.includes("itemScoresJson"), false);
+  assert.equal(serialized.includes("内部未推送摘要"), false);
+
+  const detailExtras = buildStaffGrowthExtras(input, {
+    includeQualityInspectionDetail: true,
+    includePushedQualitySummary: true,
+  });
+  assert.equal(detailExtras.qualityInspectionRecords.length, 2);
+  assert.equal(
+    detailExtras.capabilityProfile.find((item) => item.code === "c1_goal")?.sampleCount,
+    2
+  );
+});
+
+test("W10 漏斗去重、批次报名范围、逐轮日期判定与延期非稳定状态", () => {
+  const duplicate = {
+    id: "dup-teacher",
+    project: "双语故事",
+    stage: "项目试用期",
+    onboardDate: "2026-01-10",
+    enrollments: [
+      {
+        id: "dup-e1",
+        cohortId: "c1",
+        round: 1,
+        status: "已入营",
+        actualArrivalDate: "2026-02-01",
+        createdAt: "2026-01-01",
+      },
+    ],
+  };
+  const deduped = summarizeFunnelMetrics([duplicate, { ...duplicate }], { today: TODAY });
+  assert.equal(deduped.counts.unique_teachers.sign, 1);
+  assert.equal(deduped.counts.unique_teachers.enroll, 1);
+  assert.equal(deduped.counts.active_enrollments.sign, 1);
+  assert.equal(deduped.counts.training_rounds.sign, 1);
+
+  const multiCohort = {
+    id: "multi-cohort",
+    project: "双语故事",
+    stage: "项目试用期",
+    onboardDate: "2026-01-10",
+    enrollments: [
+      {
+        id: "mc-1",
+        cohortId: "c1",
+        round: 1,
+        status: "已入营",
+        actualArrivalDate: "2026-01-15",
+        createdAt: "2026-01-01",
+      },
+      {
+        id: "mc-2",
+        cohortId: "c2",
+        round: 1,
+        status: "已入营",
+        actualArrivalDate: "2026-03-15",
+        createdAt: "2026-03-01",
+      },
+    ],
+  };
+  const onlyCohort1 = summarizeFunnelMetrics([multiCohort], {
+    today: TODAY,
+    cohortId: "c1",
+  });
+  assert.equal(onlyCohort1.counts.unique_teachers.sign, 1);
+  assert.equal(onlyCohort1.counts.active_enrollments.sign, 1);
+  assert.equal(onlyCohort1.counts.training_rounds.sign, 1);
+  assert.equal(onlyCohort1.counts.active_enrollments.enroll, 1);
+
+  const cohort2March = summarizeFunnelMetrics([multiCohort], {
+    today: TODAY,
+    cohortId: "c2",
+    startDate: "2026-03-01",
+    endDate: "2026-03-31",
+  });
+  assert.equal(cohort2March.counts.unique_teachers.sign, 1);
+  assert.equal(cohort2March.counts.unique_teachers.enroll, 1);
+  const cohort1March = summarizeFunnelMetrics([multiCohort], {
+    today: TODAY,
+    cohortId: "c1",
+    startDate: "2026-03-01",
+    endDate: "2026-03-31",
+  });
+  assert.equal(cohort1March.counts.unique_teachers.sign, 0);
+  assert.equal(cohort1March.counts.unique_teachers.enroll, 0);
+
+  const twoRounds = {
+    id: "two-rounds",
+    project: "双语故事",
+    stage: "项目试用期",
+    onboardDate: "2026-01-10",
+    enrollments: [
+      {
+        id: "tr-1",
+        cohortId: "c1",
+        round: 1,
+        status: "已入营",
+        actualArrivalDate: "2025-11-01",
+        createdAt: "2025-10-01",
+      },
+      {
+        id: "tr-2",
+        cohortId: "c1",
+        round: 2,
+        status: "已入营",
+        actualArrivalDate: "2026-02-15",
+        createdAt: "2026-02-01",
+      },
+    ],
+  };
+  const february = summarizeFunnelMetrics([twoRounds], {
+    today: TODAY,
+    startDate: "2026-02-01",
+    endDate: "2026-02-28",
+  });
+  assert.equal(february.counts.unique_teachers.sign, 1);
+  assert.equal(february.counts.unique_teachers.enroll, 1);
+  assert.equal(february.counts.active_enrollments.enroll, 1);
+  assert.equal(february.counts.training_rounds.enroll, 1);
+
+  const unstable = [
+    {
+      id: "unstable-delay",
+      project: "双语故事",
+      stage: "项目试用期",
+      onboardDate: "2026-01-01",
+      probationReview: { status: "延期观察中", approvedAt: null, reviewedAt: null },
+    },
+    {
+      id: "unstable-review",
+      project: "双语故事",
+      stage: "项目试用期",
+      onboardDate: "2026-01-01",
+      probationReview: { status: "待复核", approvedAt: null, reviewedAt: "2026-02-01" },
+    },
+    {
+      id: "unstable-terminate",
+      project: "双语故事",
+      stage: "项目试用期",
+      onboardDate: "2026-01-01",
+      probationReview: {
+        status: "已锁定",
+        supervisorDecision: "终止试用",
+        approvedAt: "2026-02-01",
+        reviewedAt: null,
+      },
+    },
+    {
+      id: "stable-regular",
+      project: "双语故事",
+      stage: "独立阶段",
+      onboardDate: "2026-01-01",
+      probationReview: {
+        status: "已锁定",
+        supervisorDecision: "同意转正",
+        approvedAt: "2026-02-01",
+        reviewedAt: null,
+      },
+    },
+  ];
+  const stability = summarizeFunnelMetrics(unstable, { today: TODAY });
+  assert.equal(stability.counts.unique_teachers.stable, 1);
+});
+
+test("W11 课检均分排除 partial_scored/comment_only/absent；加权率不虚构 base=1", () => {
+  const qualityTeacher: LeaderTeacher = {
+    id: "w11-teacher",
+    project: "双语故事",
+    stage: "独立阶段",
+    onboardDate: "2026-01-01",
+    teachingMetrics: [{ period: "2026-11", longRenewalRate: 60, renewalRate: 50 }],
+    qualityInspectionRecords: [
+      { id: "scored", teacherId: "w11-teacher", rowStatus: "scored", scorePct: 80 },
+      { id: "partial", teacherId: "w11-teacher", rowStatus: "partial_scored", scorePct: 20 },
+      { id: "comment", teacherId: "w11-teacher", rowStatus: "comment_only", scorePct: 10 },
+      { id: "absent", teacherId: "w11-teacher", rowStatus: "absent", scorePct: 0 },
+    ],
+  };
+  const combined = summarizeQualityAndRenewal([qualityTeacher], TODAY);
+  assert.equal(combined.quality.sampleSize, 1);
+  assert.equal(combined.quality.averageScorePct, 80);
+  assert.equal(combined.quality.passRate, 100);
+  assert.equal(combined.quality.attentionCount, 0);
+
+  const split = summarizeMetricRatesSplit([qualityTeacher], TODAY);
+  assert.equal(split.longRenewalRate.weightedRate, null);
+  assert.equal(split.longRenewalRate.weightedDenominator, null);
+  assert.equal(split.longRenewalRate.weightedNumerator, null);
+  assert.equal(split.longRenewalRate.teacherAverageRate, 60);
+  assert.equal(split.longRenewalRate.sampleSize, 1);
+  assert.equal(split.renewalRate.weightedRate, null);
+  assert.equal(split.renewalRate.teacherAverageRate, 50);
+
+  const mixed = summarizeMetricRatesSplit(
+    [
+      {
+        ...qualityTeacher,
+        id: "with-base",
+        qualityInspectionRecords: [],
+        teachingMetrics: [
+          { period: "2026-11", renewalCount: 8, renewalBase: 10, renewalRate: 80 },
+        ],
+      },
+      {
+        ...qualityTeacher,
+        id: "rate-only",
+        qualityInspectionRecords: [],
+        teachingMetrics: [{ period: "2026-11", renewalRate: 20 }],
+      },
+    ],
+    TODAY
+  );
+  assert.equal(mixed.renewalRate.weightedRate, 80);
+  assert.equal(mixed.renewalRate.weightedDenominator, 10);
+  assert.equal(mixed.renewalRate.sampleSize, 2);
+  assert.equal(mixed.renewalRate.teacherAverageRate, 50);
 });

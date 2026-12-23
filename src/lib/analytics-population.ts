@@ -15,6 +15,24 @@ export function checkDualSideSample(groupCount: number, totalCount: number): boo
   return group >= MIN_GROUP_SIZE && total - group >= MIN_GROUP_SIZE;
 }
 
+/**
+ * 对实际指标分子/分母应用双边样本保护；任一侧不足 5 人时隐藏比率。
+ */
+export function dualSideRate(
+  numerator: number,
+  denominator: number,
+  rate: number | null
+): number | null {
+  if (rate === null || !Number.isFinite(rate)) return null;
+  return checkDualSideSample(numerator, denominator) ? rate : null;
+}
+
+/** 均值类指标至少需要 5 个有效样本才展示。 */
+export function dualSideAverage(sampleSize: number, value: number | null): number | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  return Number.isFinite(sampleSize) && Math.trunc(sampleSize) >= MIN_GROUP_SIZE ? value : null;
+}
+
 export type SafeDimensionKey =
   | "project"
   | "education"
@@ -38,7 +56,12 @@ export interface AnalyticsPopulationTeacher {
   education?: string | null;
   schoolTag?: string | null;
   channel?: string | null;
-  enrollments?: ReadonlyArray<{ cohortId?: string | null; [key: string]: unknown }> | null;
+  enrollments?: ReadonlyArray<{
+    cohortId?: string | null;
+    actualArrivalDate?: string | null;
+    createdAt?: Date | string | null;
+    [key: string]: unknown;
+  }> | null;
   churnRecord?: { leaveDate?: string | null; [key: string]: unknown } | null;
   [key: string]: unknown;
 }
@@ -209,24 +232,33 @@ export function resolveAnalyticsPopulation<T extends AnalyticsPopulationTeacher>
     }
     if (keep && normalized.cohortId) {
       const teacherCohort = clean(teacher.cohortId);
-      const cohortMatch = teacherCohort
-        ? teacherCohort === normalized.cohortId
-        : Array.isArray(teacher.enrollments) &&
+      const cohortMatch =
+        teacherCohort === normalized.cohortId ||
+        (Array.isArray(teacher.enrollments) &&
           teacher.enrollments.some(
             (row: { cohortId?: string | null }) => clean(row?.cohortId) === normalized.cohortId
-          );
+          ));
       if (!cohortMatch) keep = false;
     }
     if (keep && (normalized.startDate || normalized.endDate)) {
-      const onboard = dateOnly(teacher.onboardDate);
-      const created = dateOnly(teacher.createdAt);
-      const refDate = onboard ?? created;
-      if (!refDate) {
-        keep = false;
-      } else {
-        if (normalized.startDate && refDate < normalized.startDate) keep = false;
-        if (normalized.endDate && refDate > normalized.endDate) keep = false;
-      }
+      const candidateDates = [
+        dateOnly(teacher.onboardDate),
+        dateOnly(teacher.createdAt),
+        ...(Array.isArray(teacher.enrollments)
+          ? teacher.enrollments.flatMap(
+              (row: { actualArrivalDate?: string | null; createdAt?: Date | string | null }) => [
+                dateOnly(row?.actualArrivalDate),
+                dateOnly(row?.createdAt),
+              ]
+            )
+          : []),
+      ].filter((date): date is string => date !== null);
+      const inRange = candidateDates.some((date) => {
+        if (normalized.startDate && date < normalized.startDate) return false;
+        if (normalized.endDate && date > normalized.endDate) return false;
+        return true;
+      });
+      if (!inRange) keep = false;
     }
     if (keep && scopeMeta) {
       const stage = clean(teacher.stage);

@@ -1,5 +1,6 @@
 import { CHURN_STAGES, ONBOARDED_STAGES } from "./domain";
 import { businessDate, hasStarted, isCalendarDate } from "./retention";
+import { checkDualSideSample } from "./analytics-population";
 
 /**
  * 漏斗三口径单位：
@@ -84,6 +85,8 @@ export interface FunnelMetricsOptions {
   cohortId?: string | null;
   startDate?: string | null;
   endDate?: string | null;
+  /** 经营看板等对外展示场景：人数不达双边 5 人时隐藏转化率。 */
+  guardDualSideSample?: boolean;
   /** 允许调用方传入其它业务筛选字段；未识别字段不参与过滤。 */
   [key: string]: unknown;
 }
@@ -238,6 +241,65 @@ function safeEnrollments(teacher: FunnelTeacherInput): FunnelEnrollmentInput[] {
   });
 }
 
+function dedupeEnrollmentRows(rows: readonly FunnelEnrollmentInput[]): FunnelEnrollmentInput[] {
+  const result: FunnelEnrollmentInput[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const id = clean(row.id);
+    const key =
+      id ||
+      [
+        clean(row.cohortId),
+        String(row.round ?? ""),
+        clean(row.status),
+        clean(row.actualArrivalDate),
+        clean(row.createdAt instanceof Date ? businessDate(row.createdAt) : row.createdAt),
+      ].join("::");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(row);
+  }
+  return result;
+}
+
+function mergeDuplicateTeacher(
+  existing: FunnelTeacherInput,
+  incoming: FunnelTeacherInput
+): FunnelTeacherInput {
+  const merged: Record<string, unknown> = { ...existing };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (key === "enrollments") continue;
+    const current = merged[key];
+    if (
+      (current === undefined || current === null || current === "") &&
+      value !== undefined &&
+      value !== null &&
+      value !== ""
+    ) {
+      merged[key] = value;
+    }
+  }
+  merged.enrollments = dedupeEnrollmentRows([
+    ...(Array.isArray(existing.enrollments) ? existing.enrollments : []),
+    ...(Array.isArray(incoming.enrollments) ? incoming.enrollments : []),
+  ]);
+  return merged as FunnelTeacherInput;
+}
+
+function scopeTeacherToCohort(
+  teacher: FunnelTeacherInput,
+  cohortFilter: string
+): FunnelTeacherInput | null {
+  if (!cohortFilter || cohortFilter === "全部") return teacher;
+  const rows = safeEnrollments(teacher);
+  const matching = rows.filter((row) => clean(row.cohortId) === cohortFilter);
+  const teacherMatches = clean(teacher.cohortId) === cohortFilter;
+  if (!matching.length && !teacherMatches) return null;
+  // 只统计该批次的报名记录；若档案本身属于该批次但没有对应报名行，交由合成行按档案批次兜底。
+  return { ...teacher, enrollments: matching };
+}
+
 function signedEnrollmentRows(teacher: FunnelTeacherInput): FunnelEnrollmentInput[] {
   const rows = safeEnrollments(teacher);
   if (rows.length > 0) return rows;
@@ -317,10 +379,18 @@ function isOutOfPool(teacher: FunnelTeacherInput): boolean {
 function isStable(teacher: FunnelTeacherInput, today: string): boolean {
   if (!hasStarted(teacher as Parameters<typeof hasStarted>[0], today)) return false;
   const stage = clean(teacher.stage);
-  if (stage === "独立阶段") return true;
   const review = teacher.probationReview;
+  const status = clean(review?.status);
+  const supervisorDecision = clean(review?.supervisorDecision);
+  if (
+    ["延期观察中", "待复核", "终止试用", "待主管审批", "已退回重评"].includes(status) ||
+    ["终止试用", "延期观察", "待审批"].includes(supervisorDecision)
+  ) {
+    return false;
+  }
+  if (stage === "独立阶段") return true;
   if (!review) return false;
-  if (clean(review.status) === "已锁定") return true;
+  if (status === "已锁定") return true;
   return Boolean(validDate(review.approvedAt) || validDate(review.reviewedAt));
 }
 
@@ -387,20 +457,29 @@ export function summarizeFunnelMetrics(
   const cohortFilter = clean(options.cohortId);
   const startDate = validDate(options.startDate);
   const endDate = validDate(options.endDate);
+  const guardRates = Boolean(options.guardDualSideSample);
+  const rateFor = (numerator: number, denominator: number): number | null => {
+    const rate = rateOf(numerator, denominator);
+    if (rate === null || !guardRates) return rate;
+    return checkDualSideSample(numerator, denominator) ? rate : null;
+  };
 
-  const filtered = (Array.isArray(teachers) ? teachers : []).filter((teacher) => {
-    if (!teacher || typeof teacher !== "object") return false;
+  const dedupedTeachers = new Map<string, FunnelTeacherInput>();
+  (Array.isArray(teachers) ? teachers : []).forEach((teacher, index) => {
+    if (!teacher || typeof teacher !== "object") return;
     if (projectFilter && projectFilter !== "全部" && clean(teacher.project) !== projectFilter) {
-      return false;
+      return;
     }
-    if (cohortFilter && cohortFilter !== "全部") {
-      const cohortMatch =
-        clean(teacher.cohortId) === cohortFilter ||
-        safeEnrollments(teacher).some((row) => clean(row.cohortId) === cohortFilter);
-      if (!cohortMatch) return false;
-    }
-    return true;
+    const scoped = scopeTeacherToCohort(teacher, cohortFilter);
+    if (!scoped) return;
+    const teacherKey = clean(scoped.id) || `__idx_${index}`;
+    const existing = dedupedTeachers.get(teacherKey);
+    dedupedTeachers.set(
+      teacherKey,
+      existing ? mergeDuplicateTeacher(existing, scoped) : scoped
+    );
   });
+  const filtered = [...dedupedTeachers.values()];
 
   const zeroByUnit = (): Record<FunnelUnit, number> => ({
     unique_teachers: 0,
@@ -417,9 +496,7 @@ export function summarizeFunnelMetrics(
   const withdrawnByUnit = zeroByUnit();
   const noShowByUnit = zeroByUnit();
 
-  filtered.forEach((teacher, index) => {
-    const teacherKey = clean(teacher.id) || `__idx_${index}`;
-    void teacherKey;
+  filtered.forEach((teacher) => {
     const signedRows = signedEnrollmentRows(teacher);
     const arrivedRows = arrivedEnrollmentRows(teacher);
     const stage = clean(teacher.stage);
@@ -444,20 +521,43 @@ export function summarizeFunnelMetrics(
       if (!startDate && !endDate) return true;
       return inDateRange(eventDateFor(teacher, stageKey), startDate, endDate);
     };
+    const hasDateRange = Boolean(startDate || endDate);
+    const signRowsPassing = hasDateRange
+      ? signedRows.filter((row) =>
+          inDateRange(
+            dateOnly(row.createdAt) ?? dateOnly(teacher.createdAt),
+            startDate,
+            endDate
+          )
+        )
+      : signedRows;
+    const signHasRows = signedRows.length > 0;
+    const signPass = hasDateRange
+      ? signHasRows
+        ? signRowsPassing.length > 0
+        : inDateRange(dateOnly(teacher.createdAt), startDate, endDate)
+      : signed;
+    const signCountRows = signHasRows ? signRowsPassing : [];
+    const enrollRowsPassing = hasDateRange
+      ? arrivedRows.filter((row) =>
+          inDateRange(validDate(row.actualArrivalDate), startDate, endDate)
+        )
+      : arrivedRows;
+    const enrollPass = hasArrived && (!hasDateRange || enrollRowsPassing.length > 0);
 
-    if (signed && passDate("sign")) {
+    if (signed && signPass) {
       stageTotals.sign.unique_teachers += 1;
-      stageTotals.sign.active_enrollments += Math.max(signedRows.length, 1);
+      stageTotals.sign.active_enrollments += Math.max(signCountRows.length, 1);
       stageTotals.sign.training_rounds += Math.max(
-        distinctRoundCount(signedRows, teacher.trainingRound),
+        distinctRoundCount(signCountRows, teacher.trainingRound),
         1
       );
     }
-    if (hasArrived && passDate("enroll")) {
+    if (enrollPass) {
       stageTotals.enroll.unique_teachers += 1;
-      stageTotals.enroll.active_enrollments += Math.max(arrivedRows.length, 1);
+      stageTotals.enroll.active_enrollments += Math.max(enrollRowsPassing.length, 1);
       stageTotals.enroll.training_rounds += Math.max(
-        distinctRoundCount(arrivedRows, teacher.trainingRound),
+        distinctRoundCount(enrollRowsPassing, teacher.trainingRound),
         1
       );
     }
@@ -476,21 +576,24 @@ export function summarizeFunnelMetrics(
       stageTotals.stable.active_enrollments += 1;
       stageTotals.stable.training_rounds += 1;
     }
-    if (withdrawn) {
+    if (withdrawn && signPass) {
       withdrawnByUnit.unique_teachers += 1;
-      withdrawnByUnit.active_enrollments += Math.max(signedRows.length, 1);
+      withdrawnByUnit.active_enrollments += Math.max(signCountRows.length, 1);
       withdrawnByUnit.training_rounds += Math.max(
-        distinctRoundCount(signedRows, teacher.trainingRound),
+        distinctRoundCount(signCountRows, teacher.trainingRound),
         1
       );
     }
-    if (noShow) {
+    const noShowRows = signCountRows.filter((row) =>
+      NO_SHOW_STATUSES.has(clean(row.status))
+    );
+    if (noShow && signPass && (!hasDateRange || noShowRows.length > 0)) {
       noShowByUnit.unique_teachers += 1;
-      noShowByUnit.active_enrollments += Math.max(
-        signedRows.filter((row) => NO_SHOW_STATUSES.has(clean(row.status))).length,
+      noShowByUnit.active_enrollments += Math.max(noShowRows.length, 1);
+      noShowByUnit.training_rounds += Math.max(
+        distinctRoundCount(noShowRows, teacher.trainingRound),
         1
       );
-      noShowByUnit.training_rounds += 1;
     }
   });
 
@@ -529,7 +632,7 @@ export function summarizeFunnelMetrics(
     const unitConversions = conversionDefinitions.map((def) => {
       const numerator = stageCounts[def.to];
       const denominator = stageCounts[def.from];
-      const rate = rateOf(numerator, denominator);
+      const rate = rateFor(numerator, denominator);
       unitRates[def.key] = rate;
       return { key: def.key, label: def.label, rate, numerator, denominator };
     });
@@ -574,7 +677,7 @@ export function summarizeFunnelMetrics(
     return {
       key: def.key,
       label: def.label,
-      rate: rateOf(numerator, denominator),
+      rate: rateFor(numerator, denominator),
       numerator,
       denominator,
       byUnit: byUnitRates,
