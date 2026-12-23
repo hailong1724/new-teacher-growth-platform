@@ -946,7 +946,7 @@ export default function TeacherDossierPage() {
   const isOwnProfile = isOwnTeacherProfileViewer(user, teacher.id);
   const canViewInternalDossier = !isOwnProfile && !isNewTeacherOnlyViewer(user);
   const isMentorFocusedViewer =
-    !ownProfile &&
+    canViewInternalDossier &&
     hasRole("mentor") &&
     !hasRole(
       "director",
@@ -2210,16 +2210,18 @@ export default function TeacherDossierPage() {
                 </>
               ) : (
                 <>
-                  <DossierAutoSummaryStrip
-                    preservicePoints={autoSummaryPreservicePoints}
-                    subjectTestScore={autoSummarySubjectTestScore}
-                    finalDecision={autoSummaryFinalDecision}
-                    first4WeeksFocus={teacher.preService?.first4WeeksFocus ?? null}
-                    onboardingSummary={teacher.onboardingSummary ?? null}
-                    mentorshipLogs={teacher.mentorshipLogs}
-                    capabilityProfile={teacher.capabilityProfile}
-                    qualityInspectionRecords={teacher.qualityInspectionRecords}
-                  />
+                  {canViewInternalDossier && (
+                    <DossierAutoSummaryStrip
+                      preservicePoints={autoSummaryPreservicePoints}
+                      subjectTestScore={autoSummarySubjectTestScore}
+                      finalDecision={autoSummaryFinalDecision}
+                      first4WeeksFocus={teacher.preService?.first4WeeksFocus ?? null}
+                      onboardingSummary={teacher.onboardingSummary ?? null}
+                      mentorshipLogs={teacher.mentorshipLogs}
+                      capabilityProfile={teacher.capabilityProfile}
+                      qualityInspectionRecords={teacher.qualityInspectionRecords}
+                    />
+                  )}
 
                   {isMentorFocusedViewer ? (
                     <>

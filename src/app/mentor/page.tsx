@@ -1103,7 +1103,7 @@ function MentorDesk() {
                         返回完整带教视图
                       </button>
                     )}
-                    <Link href={`/teachers/${activeTeacher.id}`} className="btn-secondary" onClick={openProfile} title="打开带教视角完整成长档案">查看档案</Link>
+                    <Link href={`/teachers/${activeTeacher.id}?tab=profile`} className="btn-secondary" onClick={openProfile} title="打开带教视角完整成长档案">查看档案</Link>
                     {menteeFocus !== "reply" && probationReviewEnabled && needsProbationEval(activeTeacher) &&
                       <Link href={`/teachers/${activeTeacher.id}?tab=probation`} onClick={openProfile}
                         className="surface-warm-soft rounded-lg border px-3 py-2">

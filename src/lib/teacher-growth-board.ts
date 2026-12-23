@@ -795,12 +795,14 @@ function samplesFromScoreMap(
  */
 export function buildCapabilitySamplesFromGrowthInput(
   input: Pick<TeacherGrowthBoardInput, "mentorshipLogs" | "qualityInspectionRecords" | "capabilitySamples">,
-  options: { includeQualityInspectionDetail?: boolean } = {}
+  options: { includeQualityInspectionDetail?: boolean; includePushedQualitySummary?: boolean } = {}
 ): CapabilityObservationSample[] {
   if (input.capabilitySamples?.length) {
     return [...input.capabilitySamples];
   }
   const includeUnpushedQualityInspections = options.includeQualityInspectionDetail ?? true;
+  const includePushedQualitySummary =
+    options.includePushedQualitySummary ?? includeUnpushedQualityInspections;
   const samples: CapabilityObservationSample[] = [];
   for (const log of input.mentorshipLogs ?? []) {
     const scoreMap = parseScoreMapJson(log.rubricScoresJson);
@@ -820,8 +822,8 @@ export function buildCapabilitySamplesFromGrowthInput(
   }
   for (const record of input.qualityInspectionRecords ?? []) {
     if (!record || typeof record !== "object") continue;
-    // 无课检明细权限的查看者（如纯导师）：未推送课检绝不参与能力画像聚合。
-    if (!includeUnpushedQualityInspections && !qualityFeedbackPushed(record)) continue;
+    // 无课检明细权限的查看者：未推送课检绝不参与；无推送摘要权限时全部跳过。
+    if (!includeUnpushedQualityInspections && (!includePushedQualitySummary || !qualityFeedbackPushed(record))) continue;
     const scoreMap = parseScoreMapJson(record.itemScoresJson);
     if (!Object.keys(scoreMap).length) continue;
     const version = record.templateVersion ?? record.session?.templateVersion ?? null;
@@ -1236,6 +1238,8 @@ export function buildStaffGrowthExtras(
 } {
   const samples = buildCapabilitySamplesFromGrowthInput(input, {
     includeQualityInspectionDetail: options.includeQualityInspectionDetail ?? true,
+    includePushedQualitySummary:
+      options.includePushedQualitySummary ?? (options.includeQualityInspectionDetail ?? true),
   });
   return {
     capabilityProfile: aggregateCapabilityScores(samples),

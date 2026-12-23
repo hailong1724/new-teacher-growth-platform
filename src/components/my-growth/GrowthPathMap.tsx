@@ -198,11 +198,12 @@ export function GrowthPathMap({
       </div>
 
       {/* 移动端：纵向时间线 */}
-      <ol className="relative space-y-3 pl-4 sm:hidden">
+      <div className="relative sm:hidden">
         <span
           aria-hidden="true"
           className="pointer-events-none absolute bottom-3 left-[7px] top-3 w-0.5 rounded-full bg-(--border-subtle)"
         />
+        <ol className="relative space-y-3 pl-4">
         {MILESTONES.map((item, index) => {
           const isDone = activeIndex >= 0 && index < activeIndex;
           const isCurrent = activeIndex >= 0 && index === activeIndex;
@@ -263,7 +264,8 @@ export function GrowthPathMap({
             </li>
           );
         })}
-      </ol>
+        </ol>
+      </div>
 
       <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs">
         <span className="inline-flex items-center gap-1.5 font-semibold">

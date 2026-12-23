@@ -333,10 +333,11 @@ export async function POST(req: NextRequest) {
                     typeof record.scorePct === "number" ? record.scorePct : null,
                   inspectionDate: record.session?.inspectionDate ?? null,
                   isPotentialModel:
-                    displayInspectionConclusionLabel(record.conclusion) ===
+                    record.isPotentialModel === true ||
+                    (displayInspectionConclusionLabel(record.conclusion) ===
                       "通过" &&
-                    typeof record.scorePct === "number" &&
-                    record.scorePct >= 90,
+                      typeof record.scorePct === "number" &&
+                      record.scorePct >= 90),
                 })),
               }
             : {}),

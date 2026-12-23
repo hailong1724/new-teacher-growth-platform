@@ -436,7 +436,7 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
     const latestPass = displayInspectionConclusionLabel(latest.conclusion) === "通过";
     if (latestPass) inspectionPassTeachers += 1;
     const hasPotentialModel =
-      records.some((record) => record.isPotentialModel === true) ||
+      latest.isPotentialModel === true ||
       (latestPass && typeof latest.scorePct === "number" && latest.scorePct >= 90);
     if (hasPotentialModel) potentialModelTeachers += 1;
   }
