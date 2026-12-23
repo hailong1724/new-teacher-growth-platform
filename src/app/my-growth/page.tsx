@@ -32,21 +32,10 @@ import {
   Shield,
   Sparkles,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Radar,
-  RadarChart,
-  PolarGrid,
-  PolarAngleAxis,
-  PolarRadiusAxis,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { CelebrateBurst, ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { PublicGrowthJourneyCard } from "@/components/my-growth/PublicGrowthJourneyCard";
+import { CapabilityFocusCards } from "@/components/my-growth/CapabilityFocusCards";
+import type { PublicRehearsalGrowthDTO } from "@/lib/rehearsal-public-map";
 import { SproutGrowthPath } from "@/components/ui/Illustrations";
 import { GROWTH_BADGE_ARTWORK, getProjectMascot } from "@/lib/illustrations";
 import {
@@ -63,13 +52,11 @@ import type { CohortLike } from "@/lib/project-cohort";
 import { CHURN_STAGES, LOSS_STAGES, SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
 import { displayStageLabel } from "@/lib/ui-copy";
 import {
-  buildGrowthStepSeries,
   computeGrowthBadges,
   computeOnboardDays,
   getTeacherJourneyStep,
   teacherJourneySteps,
   type GrowthBadge,
-  type GrowthStepPoint,
 } from "@/lib/teacher-journey";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
@@ -106,7 +93,7 @@ interface MyProfile {
   admissionGate?: string;
   finalDecisionStatus?: string;
   hrVerifyNote?: string;
-  radarMentorAvg?: number | null;
+  publicGrowth?: PublicRehearsalGrowthDTO | null;
   submissions?: Array<{
     id: string;
     courseTitle: string;
@@ -136,18 +123,7 @@ interface MyProfile {
     actorName: string;
     createdAt: string;
   }>;
-  learningScores?: { points:number|null; subject:number|null };
   preService?: {
-    day1Attendance: number;
-    day1Task: number;
-    day1Video: number;
-    day2Attendance: number;
-    day2Task: number;
-    day2Practice: number;
-    day2Video: number;
-    day3Attendance: number;
-    totalPoints: number;
-    subjectTestScore: number | null;
     focusTagsJson?: string;
     first4WeeksFocus?: string;
   } | null;
@@ -168,7 +144,6 @@ interface MyProfile {
     courseLevel: string;
     unitTopic?: string;
     studyReflection?: string;
-    score: number | null;
     strengths: string;
     improvements: string;
     mentorReply?: string;
@@ -737,18 +712,7 @@ function MyGrowthContent() {
     );
   }
 
-  const avgMentorLogScore = typeof me.radarMentorAvg === "number" ? me.radarMentorAvg : null;
-
-  const currentMonth=businessDate().slice(0,7);
-  const attendance=me.teachingMetrics?.find(m=>m.period<currentMonth)?.attendanceRate;
-  const latestAttendance=attendance==null?null:Math.round(attendance);
   const focusTags = parseStringListJson(me.preService?.focusTagsJson);
-  const scores=me.learningScores;
-  const realDimensions = [
-    scores?.subject!=null ? {dim:"学科功底",value:Math.round(scores.subject)} : null,
-    avgMentorLogScore !== null ? { dim: "磨课督课", value: avgMentorLogScore } : null,
-    latestAttendance !== null ? { dim: "课堂出勤", value: latestAttendance } : null,
-  ].filter((x): x is { dim: string; value: number } => x !== null);
 
   const admissionStep = me.admissionGate;
   const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
@@ -905,12 +869,6 @@ function MyGrowthContent() {
     .sort((a, b) => a.logDate.localeCompare(b.logDate) || a.id.localeCompare(b.id));
   const practiceObservations = [...(growthPlan?.practice?.observations ?? [])]
     .sort((a, b) => a.date.localeCompare(b.date));
-  const growthSeries = buildGrowthStepSeries(practiceObservations, me.mentorshipLogs);
-  const stepAxisLabels: Record<number, string> = {
-    1: "起步练习",
-    2: "提示后完成",
-    3: "独立驾驭",
-  };
   const practiceEvents = growthPlan?.practice?.events ?? [];
   const revokedEventIds = new Set(
     practiceEvents
@@ -938,6 +896,9 @@ function MyGrowthContent() {
             <h1 className="text-2xl font-extrabold tracking-tight">
               {me.name}（{me.classRole}）
             </h1>
+            <p className="mt-1 text-sm leading-6 text-white/90">
+              这里陪你看见每次进步、查看导师鼓励与随时发起求助。
+            </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/85">
               <StatusBadge label={displayStageLabel(me.stage, "teacher")} tone="brand" />
               <ProjectBadge project={me.project} size="sm" />
@@ -972,8 +933,8 @@ function MyGrowthContent() {
             )}
             {isPreServiceStage ? (
               <div className="rounded-2xl border border-(--border-subtle) bg-(--surface-card) px-4 py-3 text-(--page-text) shadow-xs">
-                <div className="text-xs font-medium text-secondary">本轮职前记分（可能含预填）</div>
-                <div className="text-base font-extrabold tabular-nums">{scores?.points==null?"待核对":scores.points+" 分"}</div>
+                <div className="text-xs font-medium text-secondary">当前阶段</div>
+                <div className="text-base font-extrabold">{displayStageLabel(me.stage, "teacher")}</div>
               </div>
             ) : tab === "today" && me.selfCheckin?.canCheckin && (
               <button type="button" className="inline-flex items-center gap-2 rounded-xl bg-(--surface-card) px-4 py-3 text-sm font-bold text-brand shadow-xs hover:underline"
@@ -1000,6 +961,8 @@ function MyGrowthContent() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <PublicGrowthJourneyCard publicGrowth={me.publicGrowth ?? null} />
+
         <BentoCard as="section" ariaLabel="我的成长徽章墙" className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-sm font-bold">
@@ -1061,126 +1024,9 @@ function MyGrowthContent() {
             })}
           </div>
         </BentoCard>
-
-        <BentoCard as="section" ariaLabel="成长进步阶梯曲线与最近亮点" className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="flex items-center gap-2 text-sm font-bold">
-                <Sparkles className="size-4 text-brand" aria-hidden="true" />
-                成长进步阶梯曲线
-              </h2>
-              <p className="mt-0.5 text-xs leading-5 text-secondary">
-                按时间记录课堂观察的每一步，有起伏也没关系。
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => switchTab("archive", true)}
-              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
-            >
-              查看完整成长档案 →
-            </button>
-          </div>
-          {growthSeries.points.length === 0 ? (
-            <EmptyState
-              illustration="garden"
-              compact
-              title="成长阶梯正在绘制"
-              description="导师记录课堂观察后，这里会按时间显示你的成长步伐。"
-            />
-          ) : (
-            <div className="h-56 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
-                  data={growthSeries.points}
-                  margin={{ top: 8, right: 12, bottom: 4, left: 8 }}
-                >
-                  <defs>
-                    <linearGradient id="growthStepFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--chart-primary)" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="var(--chart-primary)" stopOpacity={0.04} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
-                    tickLine={false}
-                    axisLine={{ stroke: "var(--chart-grid)" }}
-                  />
-                  <YAxis
-                    domain={[1, 3]}
-                    ticks={[1, 2, 3]}
-                    width={78}
-                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(value) => stepAxisLabels[Number(value)] ?? ""}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: "var(--surface-card)",
-                      border: "1px solid var(--border-subtle)",
-                      borderRadius: "0.65rem",
-                      boxShadow: "var(--card-shadow)",
-                      color: "var(--page-text)",
-                      fontSize: "12px",
-                    }}
-                    labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
-                    itemStyle={{ color: "var(--brand-text)" }}
-                    formatter={(value, _name, item) => {
-                      const payload = (item as { payload?: GrowthStepPoint } | undefined)?.payload;
-                      const label = payload
-                        ? `${payload.stepLabel}${payload.badge ? " · " + payload.badge : ""}`
-                        : String(value);
-                      return [label, "课堂观察"];
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="step"
-                    name="成长阶梯"
-                    stroke="var(--chart-primary)"
-                    strokeWidth={2.5}
-                    fill="url(#growthStepFill)"
-                    dot={{ r: 4, fill: "var(--chart-primary)", stroke: "var(--surface-card)", strokeWidth: 2 }}
-                    activeDot={{ r: 6 }}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-          {growthSeries.highlights.length > 0 && (
-            <div className="space-y-2 border-t border-(--border-subtle) pt-3">
-              <h3 className="text-xs font-bold text-secondary">最近磨课亮点</h3>
-              <ul className="space-y-2">
-                {growthSeries.highlights.map((highlight, idx) => (
-                  <li
-                    key={`${highlight.date}-${idx}`}
-                    className="surface-subtle rounded-xl border border-(--border-subtle) p-2.5 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <strong className="text-(--page-text)">
-                        {highlight.courseLevel}
-                        {highlight.unitTopic ? ` · ${highlight.unitTopic}` : ""}
-                      </strong>
-                      <span className="text-muted tabular-nums">{highlight.date}</span>
-                    </div>
-                    {highlight.strengths && (
-                      <p className="mt-1 text-(--growth-text)">亮点：{highlight.strengths}</p>
-                    )}
-                    {highlight.studyReflection && (
-                      <p className="mt-1 whitespace-pre-wrap text-secondary">
-                        复盘：{highlight.studyReflection}
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </BentoCard>
       </div>
+
+      <CapabilityFocusCards publicGrowth={me.publicGrowth ?? null} />
 
       {/* 已入职阶段：3 Tab 置顶紧贴 Hero 下方，避免切 Tab 弹飞 */}
       {!isPreServiceStage && (
@@ -1629,12 +1475,12 @@ function MyGrowthContent() {
                   <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
                 </h2>
                 <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-                  <Shield className="size-3" /> 可匿名求助
+                  <Shield className="size-3" /> 可保密 · 可匿名
                 </span>
               </div>
 
               <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-                备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交，在「我的求助记录」里查看支持团队的回复。
+                备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交；不勾选保密时，带教导师可以看到你的求助。回复都会出现在「我的求助记录」里。
               </div>
 
               <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
@@ -1704,9 +1550,11 @@ function MyGrowthContent() {
                     {ticketSubmitting
                       ? "发送中..."
                       : ticketUncertain ? "重试同一次发送"
-                      : ticketForm.hideFromMentor || ticketForm.isAnonymous
-                        ? "发给支持团队（对导师保密）"
-                        : "发送给支持团队"}
+                      : ticketForm.isAnonymous
+                        ? "匿名发给支持团队（导师保密）"
+                        : ticketForm.hideFromMentor
+                          ? "发给支持团队（对导师保密）"
+                          : "发送给支持团队（导师可见）"}
                   </button>
                 </div>
               </form>
@@ -1842,66 +1690,17 @@ function MyGrowthContent() {
         </div>
       </BentoCard>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="card-surface p-6">
-          <h2 className="font-bold mb-2">个人教学能力雷达</h2>
-          {realDimensions.length >= 3 ? (
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={realDimensions} outerRadius="62%">
-                  <PolarGrid stroke="var(--chart-grid)" />
-                  <PolarAngleAxis dataKey="dim" tick={{ fontSize: 12, fill: "var(--text-secondary)", fontWeight: 600 }} />
-                  <PolarRadiusAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "var(--text-muted)" }} />
-                  <Radar
-                    name="当前评分"
-                    dataKey="value"
-                    stroke="var(--chart-primary)"
-                    strokeWidth={2}
-                    fill="var(--chart-primary)"
-                    fillOpacity={0.32}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: "var(--surface-card)",
-                      border: "1px solid var(--border-subtle)",
-                      borderRadius: "0.65rem",
-                      boxShadow: "var(--card-shadow)",
-                      color: "var(--page-text)",
-                      fontSize: "12px",
-                      padding: "8px 12px",
-                    }}
-                    labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
-                    itemStyle={{ color: "var(--brand-text)" }}
-                  />
-                </RadarChart>
-              </ResponsiveContainer>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <EmptyState
-                illustration="compass"
-                title="能力雷达待生成"
-                description="功底测、带教和完整月份的出勤记录齐全后，会自动生成个人能力雷达。"
-              />
-              {realDimensions.length > 0 && (
-                <div className="flex flex-wrap justify-center gap-2">
-                  {realDimensions.map((d) => (
-                    <span
-                      key={d.dim}
-                      className="surface-subtle rounded-lg border px-3 py-1 text-xs text-secondary"
-                    >
-                      {d.dim}：<strong className="text-(--page-text)">{d.value}</strong>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+      <div className="card-surface p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-bold">导师鼓励与练习建议</h2>
+          <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold">
+            <Shield className="size-3" aria-hidden="true" /> 你和导师可见
+          </span>
         </div>
-
-        <div className="card-surface p-6 space-y-3">
-          <h2 className="font-bold">导师反馈与打卡记录</h2>
-          <div className="max-h-72 divide-y divide-(--border-subtle) overflow-y-auto pr-1">
+        <p className="text-xs leading-5 text-secondary">
+          这里记录你与导师互相留下的文字鼓励与练习建议，不展示单次评分。
+        </p>
+        <div className="max-h-72 divide-y divide-(--border-subtle) overflow-y-auto pr-1">
             {me.mentorshipLogs.length === 0 ? (
               <EmptyState
                 illustration="garden"
@@ -1939,7 +1738,6 @@ function MyGrowthContent() {
             )}
           </div>
         </div>
-      </div>
       </>
       )}
 
@@ -2011,21 +1809,13 @@ function MyGrowthContent() {
           <div className="flex items-center justify-between">
             <h2 className="font-bold flex items-center gap-2">
               <Sparkles className="size-4 text-(--warm-color)" />
-              职前成绩与首月聚焦清单
+              职前成长与首月聚焦清单
             </h2>
           </div>
 
-          <p className="text-xs text-secondary">积分可能含模板预置值，不代表每项都已实评，不计入能力雷达。</p>
-          <div className="grid grid-cols-2 gap-2 text-center text-xs">
-            <div className="surface-subtle rounded-xl border p-2.5">
-              <div className="text-muted">本轮职前记分</div>
-              <div className="font-extrabold mt-0.5">{scores?.points==null?"待核对":scores.points+" 分"}</div>
-            </div>
-            <div className="surface-brand-soft rounded-xl border p-2.5">
-              <div>功底测</div>
-              <div className="font-extrabold mt-0.5">{scores?.subject==null?"待核对":scores.subject+" 分"}</div>
-            </div>
-          </div>
+          <p className="surface-subtle rounded-xl border p-3 text-xs leading-5 text-secondary">
+            培训期间的练习、心得与导师建议会陆续同步在这里，帮助你从容开启第一阶段。
+          </p>
 
           {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
             <div className="surface-warm-soft rounded-xl p-4 space-y-2 text-xs">
@@ -2069,19 +1859,19 @@ function MyGrowthContent() {
 
       {/* Confidential Support Channel：职前阶段常驻底部；已入职阶段移入「备课与求助」Tab */}
       {isPreServiceStage && showSupportDesk && (
-        <div className="card-surface p-6 space-y-4">
+        <BentoCard as="section" ariaLabel="成长小树洞 · 适应与求助" tone="warm" className="space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-bold flex items-center gap-2">
               <MessageCircleHeart className="size-4 text-(--warm-color)" />
               <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
             </h2>
             <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-              <Shield className="size-3" /> 可匿名求助
+              <Shield className="size-3" /> 可保密 · 可匿名
             </span>
           </div>
 
           <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-            备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交，在「我的求助记录」里查看支持团队的回复。
+            备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交；不勾选保密时，带教导师可以看到你的求助。回复都会出现在「我的求助记录」里。
           </div>
 
           <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
@@ -2151,15 +1941,17 @@ function MyGrowthContent() {
                 {ticketSubmitting
                   ? "发送中..."
                       : ticketUncertain ? "重试同一次发送"
-                  : ticketForm.hideFromMentor || ticketForm.isAnonymous
-                    ? "发给支持团队（对导师保密）"
-                    : "发送给支持团队"}
+                  : ticketForm.isAnonymous
+                    ? "匿名发给支持团队（导师保密）"
+                    : ticketForm.hideFromMentor
+                      ? "发给支持团队（对导师保密）"
+                      : "发送给支持团队（导师可见）"}
               </button>
             </div>
           </form>
 
           {supportHistory()}
-        </div>
+        </BentoCard>
       )}
 
       <ModalPortal
