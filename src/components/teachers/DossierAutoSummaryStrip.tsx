@@ -1,7 +1,7 @@
 import React from "react";
 import type { CapabilityProfileItem } from "@/components/charts";
 import type { QualityInspectionRecordView } from "@/components/teachers/CapabilityInspectionPanel";
-import { StatusBadge } from "@/components/ui/Primitives";
+import { InfoTip, StatusBadge } from "@/components/ui/Primitives";
 import { displayInspectionConclusionLabel } from "@/lib/ui-copy";
 
 export type DossierAutoSummaryStripProps = {
@@ -172,36 +172,41 @@ export function DossierAutoSummaryStrip({
   return (
     <section
       aria-label="三段成长自动汇总"
-      className={`card-surface min-w-0 space-y-3 p-4 sm:p-5 ${className}`}
+      className={`card-surface min-w-0 space-y-2.5 p-3 sm:p-4 ${className}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="text-base font-bold text-(--page-text)">前序三段自动汇总</h2>
-          <p className="mt-1 text-xs leading-5 text-secondary">
-            由职前培训、岗前活动与日常带教自动归集，无需手工重复填报。
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h2 className="text-sm font-bold text-(--page-text)">前序三段自动汇总</h2>
+          <InfoTip
+            label="汇总说明"
+            content="由职前培训、岗前活动与日常带教自动归集，无需手工重复填报。"
+          />
         </div>
-        <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
+        <StatusBadge
+          tone="warm"
+          label="仅内部可见，新师不可见"
+          className="px-2 py-0.5 text-[11px]"
+        />
       </div>
 
-      <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
-        <div className="surface-subtle min-w-0 rounded-xl border p-3.5 space-y-2">
-          <h3 className="text-sm font-bold text-(--page-text)">职前与终试</h3>
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+      <div className="grid min-w-0 grid-cols-1 divide-y divide-(--border-subtle) md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="min-w-0 space-y-2 py-2.5 md:px-3 md:py-0 md:first:pl-0">
+          <h3 className="text-xs font-bold text-(--page-text)">职前与终试</h3>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
             <div className="min-w-0">
-              <dt className="text-muted">职前积分</dt>
+              <dt className="text-muted">积分</dt>
               <dd className="mt-0.5 break-words font-bold tabular-nums text-(--page-text)">
                 {hasPreservicePoints ? `${preservicePoints} 分` : "待补充"}
               </dd>
             </div>
             <div className="min-w-0">
-              <dt className="text-muted">学科功底测</dt>
+              <dt className="text-muted">功底测</dt>
               <dd className="mt-0.5 break-words font-bold tabular-nums text-(--page-text)">
                 {hasSubjectTestScore ? `${subjectTestScore} 分` : "待补充"}
               </dd>
             </div>
             <div className="col-span-2 min-w-0">
-              <dt className="text-muted">终试结论</dt>
+              <dt className="text-muted">终试</dt>
               <dd className="mt-0.5 break-words font-bold text-(--page-text)">
                 {decisionLabel}
               </dd>
@@ -209,7 +214,7 @@ export function DossierAutoSummaryStrip({
           </dl>
           {focusText && (
             <div className="min-w-0 border-t border-(--border-subtle) pt-2">
-              <p className="text-[11px] font-semibold text-muted">前 4 周带教重点</p>
+              <p className="text-[11px] font-semibold text-muted">前4周重点</p>
               <p className="mt-0.5 line-clamp-3 break-words text-xs leading-relaxed text-secondary">
                 {focusText}
               </p>
@@ -217,35 +222,39 @@ export function DossierAutoSummaryStrip({
           )}
         </div>
 
-        <div className="surface-subtle min-w-0 rounded-xl border p-3.5 space-y-2">
+        <div className="min-w-0 space-y-2 py-2.5 md:px-3 md:py-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-(--page-text)">岗前活动（选配）</h3>
+            <h3 className="text-xs font-bold text-(--page-text)">岗前营</h3>
             {onboardingSummary?.hasPassCard && (
-              <StatusBadge tone="success" label="已获 PASS 卡" />
+              <StatusBadge
+                tone="success"
+                label="已获 PASS 卡"
+                className="px-2 py-0.5 text-[11px]"
+              />
             )}
           </div>
           {hasOnboarding ? (
-            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
               <div className="col-span-2 min-w-0">
-                <dt className="text-muted">营期 / 战队</dt>
+                <dt className="text-muted">营期</dt>
                 <dd className="mt-0.5 break-words font-bold text-(--page-text)">
                   {campLine}
                 </dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-muted">累计积分</dt>
+                <dt className="text-muted">积分</dt>
                 <dd className="mt-0.5 font-bold tabular-nums text-(--page-text)">
                   {totalEarnedValue === null ? "待补充" : `${totalEarnedValue} 分`}
                 </dd>
               </div>
               <div className="min-w-0">
-                <dt className="text-muted">已确认听课</dt>
+                <dt className="text-muted">听课</dt>
                 <dd className="mt-0.5 font-bold tabular-nums text-(--page-text)">
                   {confirmedValue === null ? "待补充" : `${confirmedValue} 次`}
                 </dd>
               </div>
               <div className="col-span-2 min-w-0">
-                <dt className="text-muted">结营赛课均分</dt>
+                <dt className="text-muted">赛课</dt>
                 <dd className="mt-0.5 font-bold tabular-nums text-(--page-text)">
                   {contestAvgValue === null ? "—" : contestAvgValue}
                 </dd>
@@ -253,34 +262,35 @@ export function DossierAutoSummaryStrip({
             </dl>
           ) : (
             <p className="break-words text-xs leading-relaxed text-secondary">
-              未参加岗前集中营（选配环节，不影响成长记录）
+              未参加岗前集中营（选配）
             </p>
           )}
         </div>
 
-        <div className="surface-subtle min-w-0 rounded-xl border p-3.5 space-y-2">
-          <h3 className="text-sm font-bold text-(--page-text)">带教与课检</h3>
-          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+        <div className="min-w-0 space-y-2 py-2.5 md:px-3 md:py-0 md:last:pr-0">
+          <h3 className="text-xs font-bold text-(--page-text)">带教与课检</h3>
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs">
             <div className="min-w-0">
-              <dt className="text-muted">带教记录</dt>
+              <dt className="text-muted">带教</dt>
               <dd className="mt-0.5 font-bold tabular-nums text-(--page-text)">
                 {mentorLogs.length} 次
               </dd>
             </div>
             <div className="min-w-0">
-              <dt className="text-muted">最近一次</dt>
+              <dt className="text-muted">最近</dt>
               <dd className="mt-0.5 break-words font-bold tabular-nums text-(--page-text)">
                 {latestMentorLogDate ?? "—"}
               </dd>
             </div>
           </dl>
           <div className="min-w-0 space-y-1 border-t border-(--border-subtle) pt-2">
-            <p className="text-[11px] font-semibold text-muted">最新课检结论</p>
+            <p className="text-[11px] font-semibold text-muted">课检</p>
             {latestInspection ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 <StatusBadge
                   tone={inspectionConclusionTone(latestConclusionLabel)}
                   label={latestConclusionLabel}
+                  className="px-2 py-0.5 text-[11px]"
                 />
                 {isPotentialModel && (
                   <span className="surface-warm-soft inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">

@@ -92,7 +92,7 @@ import { primaryLabel, useTrainerRead, type PrimaryContact } from "@/app/preserv
 import { DossierReturn } from "@/components/dashboard/ListVisit";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
-import { BentoCard, SegmentedTabs, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, InfoTip, SegmentedTabs, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 const approvalSteps: Record<string, string> = {
   admin_unlock: "重新开放转正审批",
@@ -1753,21 +1753,22 @@ export default function TeacherDossierPage() {
   const keyDateSectionNode = (
     <section
       aria-label="关键时间节点"
-      className="card-surface min-w-0 space-y-3 p-4 sm:p-5"
+      className="card-surface min-w-0 space-y-2.5 p-3 sm:p-4"
     >
-      <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-1.5">
         <h2 className="text-base font-bold text-(--page-text)">
           关键时间节点
         </h2>
-        <p className="mt-1 text-xs leading-5 text-secondary">
-          分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。
-        </p>
+        <InfoTip
+          label="节点说明"
+          content="分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。"
+        />
       </div>
-      <dl className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <dl className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {keyDateNodes.map((node) => (
           <div
             key={node.label}
-            className="surface-subtle min-w-0 rounded-xl border p-3"
+            className="surface-subtle min-w-0 rounded-xl border p-2.5"
           >
             <dt className="text-xs font-semibold text-secondary">
               {node.label}
@@ -1922,9 +1923,6 @@ export default function TeacherDossierPage() {
               <span className="border-l border-(--border-strong) pl-2 sm:pl-3">导师：{teacher.dossierInteraction ? teacher.dossierInteraction.mentor || "待核对" : teacher.mentorName || "待分配"}</span>
               <span className="border-l border-(--border-strong) pl-2 sm:pl-3">{dossierStartLabel(teacher, today)}</span>
             </p>
-            <p className="mt-1.5 text-xs text-secondary sm:text-sm">
-              {brief ? "先看进展和下一步，点下方链接核对原记录。" : "选择分区，查看培训和带教记录。"}
-            </p>
             {teacher.pendingTransferProject && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5 text-sm text-secondary">
                 待接收
@@ -1989,22 +1987,28 @@ export default function TeacherDossierPage() {
       </header>
 
       {!ownProfile && growthInsightState !== "hidden" && growthInsightState !== "idle" && (
-        <section aria-label="成长分析与带教建议" className="card-surface space-y-3 p-4 sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="flex items-center gap-1.5 text-base font-bold text-(--page-text)">
+        <section aria-label="成长分析与带教建议" className="card-surface space-y-2.5 p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-(--page-text)">
                 <Sparkles className="size-4 shrink-0 text-brand" aria-hidden="true" />
                 成长分析与带教建议
               </h2>
-              <p className="mt-1 text-xs leading-relaxed text-secondary">
-                依据当前授权记录自动汇总，供导师与项目负责人安排下一步支持。
-              </p>
+              <InfoTip
+                label="分析说明"
+                content="依据当前授权记录自动汇总，供导师与项目负责人安排下一步支持。"
+              />
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
+              <StatusBadge
+                tone="warm"
+                label="仅内部可见，新师不可见"
+                className="px-2 py-0.5 text-[11px]"
+              />
               <StatusBadge
                 tone="brand"
                 label={growthInsight?.modeLabel || "基于系统记录自动汇总"}
+                className="px-2 py-0.5 text-[11px]"
               />
             </div>
           </div>
@@ -2170,7 +2174,7 @@ export default function TeacherDossierPage() {
                             <tr className="grid grid-cols-1 sm:table-row">
                               <td className="report-k">档案编号</td>
                               <td>{teacher.candidateCode}</td>
-                              <td className="report-k">教师资格证</td>
+                              <td className="report-k">教资</td>
                               <td>{teacher.certStatus}</td>
                             </tr>
                             <tr className="grid grid-cols-1 sm:table-row">
@@ -2181,7 +2185,7 @@ export default function TeacherDossierPage() {
                               </td>
                             </tr>
                             <tr className="grid grid-cols-1 sm:table-row">
-                              <td className="report-k">合同与培训师</td>
+                              <td className="report-k">合同培训</td>
                               <td id="dossier-trainer" tabIndex={-1}>
                                 {teacher.contractType}
                                 {currentTrainer.data && (
@@ -2192,13 +2196,13 @@ export default function TeacherDossierPage() {
                                   </span>
                                 )}
                               </td>
-                              <td className="report-k">意向校区 / 分组</td>
+                              <td className="report-k">校区分组</td>
                               <td>{teacher.targetCampus || "不限"} · {teacher.drawGroup || "默认组"}</td>
                             </tr>
                             <tr className="grid grid-cols-1 sm:table-row">
-                              <td className="report-k">户籍 / 现居住</td>
+                              <td className="report-k">户籍居住</td>
                               <td>{teacher.hometown} / {teacher.residenceArea || "-"}</td>
-                              <td className="report-k">手机 / 邮箱</td>
+                              <td className="report-k">联系</td>
                               <td className="tabular-nums">{teacher.phone || "-"} / {teacher.email || "-"}</td>
                             </tr>
                           </tbody>
@@ -2210,34 +2214,22 @@ export default function TeacherDossierPage() {
                 </>
               ) : (
                 <>
-                  {canViewInternalDossier && (
-                    <DossierAutoSummaryStrip
-                      preservicePoints={autoSummaryPreservicePoints}
-                      subjectTestScore={autoSummarySubjectTestScore}
-                      finalDecision={autoSummaryFinalDecision}
-                      first4WeeksFocus={teacher.preService?.first4WeeksFocus ?? null}
-                      onboardingSummary={teacher.onboardingSummary ?? null}
-                      mentorshipLogs={teacher.mentorshipLogs}
-                      capabilityProfile={teacher.capabilityProfile}
-                      qualityInspectionRecords={teacher.qualityInspectionRecords}
-                    />
-                  )}
-
                   {isMentorFocusedViewer ? (
                     <>
-                      <BentoCard padding="md" className="min-w-0 space-y-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h2 className="text-base font-bold text-(--page-text)">
+                      <BentoCard padding="md" className="min-w-0 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <h2 className="text-sm font-bold text-(--page-text)">
                               带教视角速览
                             </h2>
-                            <p className="mt-1 text-xs leading-5 text-secondary">
-                              先看带教重点与最近一次磨课反馈，再按需展开完整资料。
-                            </p>
+                            <InfoTip
+                              label="视图说明"
+                              content="先看带教重点与最近一次磨课反馈，再按需展开完整资料。"
+                            />
                           </div>
                           <StatusBadge tone="brand" label="带教优先视图" />
                         </div>
-                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-3">
+                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-2.5">
                           <p className="text-xs font-semibold text-secondary">
                             前 4 周带教重点
                           </p>
@@ -2246,7 +2238,7 @@ export default function TeacherDossierPage() {
                               "暂无特别重点，按常规带教节奏推进"}
                           </p>
                         </div>
-                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-3">
+                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-2.5">
                           <p className="text-xs font-semibold text-secondary">
                             最近一次磨课 / 带教记录
                           </p>
@@ -2306,7 +2298,7 @@ export default function TeacherDossierPage() {
                       {keyDateSectionNode}
 
                       <SmoothDisclosure
-                        summary="展开完整招聘与背景资料（按需查看）"
+                        summary="完整招聘与背景资料"
                         className="min-w-0"
                       >
                         {teacherDossierReportNode}
@@ -2314,6 +2306,19 @@ export default function TeacherDossierPage() {
                     </>
                   ) : (
                     <>
+                      {canViewInternalDossier && (
+                        <DossierAutoSummaryStrip
+                          preservicePoints={autoSummaryPreservicePoints}
+                          subjectTestScore={autoSummarySubjectTestScore}
+                          finalDecision={autoSummaryFinalDecision}
+                          first4WeeksFocus={teacher.preService?.first4WeeksFocus ?? null}
+                          onboardingSummary={teacher.onboardingSummary ?? null}
+                          mentorshipLogs={teacher.mentorshipLogs}
+                          capabilityProfile={teacher.capabilityProfile}
+                          qualityInspectionRecords={teacher.qualityInspectionRecords}
+                        />
+                      )}
+
                       {canViewInternalDossier && (
                         <CapabilityInspectionPanel
                           capabilityProfile={teacher.capabilityProfile}
@@ -2425,7 +2430,7 @@ export default function TeacherDossierPage() {
                 <section aria-labelledby="terminal-dossier-title" className="card-surface px-4 pt-4 sm:px-6 sm:pt-5">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-1">
                     <h2 id="terminal-dossier-title" tabIndex={-1} className="scroll-mt-24 text-base font-bold">本期终试小结</h2>
-                    <p className="inline-flex items-center gap-1 text-xs text-secondary"><Lock className="size-3" aria-hidden="true" />仅内部可见，新师不可见</p>
+                    <StatusBadge tone="warm" label="仅内部可见，新师不可见" className="px-2 py-0.5 text-[11px]" />
                   </div>
                   {currentTerminal ? (
                     <>
@@ -2844,11 +2849,20 @@ export default function TeacherDossierPage() {
                 )}
               </div>
 
-              <div className="lg:col-span-2 card-surface p-6 space-y-3">
-                <h2 id="dossier-mentoring" tabIndex={-1} className="scroll-mt-24 font-bold text-(--page-text) flex items-center gap-2">
-                  <HeartHandshake className="w-4 h-4 text-(--warm-color)" /> 带教与打卡记录
-                </h2>
-                <p className="text-xs text-secondary">反馈正文新师可在成长页看到；内部协同提醒仅管理团队可见</p>
+              <div className="lg:col-span-2 card-surface p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="dossier-mentoring" tabIndex={-1} className="scroll-mt-24 font-bold text-(--page-text) flex items-center gap-2">
+                    <HeartHandshake className="w-4 h-4 text-(--warm-color)" /> 带教与打卡记录
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge tone="success" label="反馈新师可见" className="px-2 py-0.5 text-[11px]" />
+                    <StatusBadge tone="warm" label="协同提醒仅内部" className="px-2 py-0.5 text-[11px]" />
+                    <InfoTip
+                      label="可见范围"
+                      content="反馈正文新师可在成长页看到；内部协同提醒仅管理团队可见。"
+                    />
+                  </div>
+                </div>
                 {teacher.mentorshipLogs.length === 0 ? (
                   <div className="py-8 text-center text-sm text-muted">暂无记录</div>
                 ) : (
@@ -2933,8 +2947,15 @@ export default function TeacherDossierPage() {
                         if (!scores) return null;
                         return (
                           <div className="surface-subtle rounded-lg border p-2.5">
-                            <div className="font-semibold text-secondary">
-                              5 维磨课评分（仅内部可见，新师不可见）
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-secondary">
+                                5 维磨课评分
+                              </span>
+                              <StatusBadge
+                                tone="warm"
+                                label="仅内部可见"
+                                className="px-2 py-0.5 text-[11px]"
+                              />
                             </div>
                             <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-5">
                               {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
@@ -3015,7 +3036,14 @@ export default function TeacherDossierPage() {
                     还没有本项目、本岗位的真实授课确认。请先核实是否有授课机会，结合课堂观察作出判断。缺少记录不代表能力不足。
                   </p>
                 )}
-                <p className="text-xs leading-5 text-secondary">新师可见评估进度和已确认的观察日期。以下评分、建议和审批意见仅内部可见，新师不可见。</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <StatusBadge tone="success" label="评估进度新师可见" className="px-2 py-0.5 text-[11px]" />
+                  <StatusBadge tone="warm" label="评分与审批仅内部可见" className="px-2 py-0.5 text-[11px]" />
+                  <InfoTip
+                    label="可见范围"
+                    content="新师可见评估进度和已确认的观察日期。以下评分、建议和审批意见仅内部可见，新师不可见。"
+                  />
+                </div>
                 {/* Status Banner */}
                 <div id="dossier-review" tabIndex={-1} className="scroll-mt-24 card-surface p-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2.5 text-sm font-bold text-(--page-text)">
@@ -3057,7 +3085,13 @@ export default function TeacherDossierPage() {
                 </div>
 
                 {probStatus === "待主管审批" && canMentorEdit && (
-                  <p className="surface-subtle rounded-xl p-3 text-sm">评估已提交，下一步由项目主管审批。仅在需要更正时更新。</p>
+                  <div className="flex items-center gap-1.5 text-xs text-secondary">
+                    <span>评估已提交，下一步由项目主管审批，仅在需要更正时更新。</span>
+                    <InfoTip
+                      label="提交说明"
+                      content="评估已提交后仍可在需要更正时重新保存，保存后由项目主管审批。"
+                    />
+                  </div>
                 )}
                 {probStatus === "延期观察中" && (
                   <div role="status" className="p-3.5 rounded-xl surface-warm-soft border text-sm leading-relaxed">
@@ -3084,9 +3118,13 @@ export default function TeacherDossierPage() {
 
                 {/* Step 1: Mentor Section */}
                 <form onSubmit={handleMentorSubmit} className="card-surface p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-bold text-(--page-text) text-sm">
-                      第一步：带教导师提交评估（权重 {config.mentorWeight}%）
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-1.5 font-bold text-(--page-text) text-sm">
+                      <span>第一步：带教导师提交评估（权重 {config.mentorWeight}%）</span>
+                      <InfoTip
+                        label="提交说明"
+                        content="评估已提交后由项目主管审批；仅在需要更正时更新。"
+                      />
                     </h2>
                     {teacher.probationReview?.mentorSubmittedAt && (
                       <span className="text-xs text-(--growth-text) font-semibold">
@@ -3098,14 +3136,14 @@ export default function TeacherDossierPage() {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                     <div>
                       <label className="block text-xs font-semibold text-secondary mb-1">
-                        导师带教评分 (0-100)
+                        带教评分
                       </label>
                       <input
                         type="number"
                         min={0}
                         max={100}
                         disabled={!canMentorSubmit}
-                        required placeholder="请填写实际评分" value={mentorForm.mentorScore}
+                        required placeholder="0-100 实际评分" value={mentorForm.mentorScore}
                         onChange={(e) =>
                           setMentorForm({ ...mentorForm, mentorScore: e.target.value })
                         }
@@ -3114,7 +3152,7 @@ export default function TeacherDossierPage() {
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-secondary mb-1">
-                        导师推荐意见
+                        推荐意见
                       </label>
                       <select
                         disabled={!canMentorSubmit}
@@ -3161,8 +3199,13 @@ export default function TeacherDossierPage() {
                 </form>
 
                 <section className="card-surface space-y-3 p-4 text-xs">
-                  <h3 className="text-sm font-bold">转正月报核查 · {quality.period}</h3>
-                  <p className="leading-5 text-secondary">取初审前一个自然月，复核沿用初审月份。后续已登记客诉一并核实。空白项不按零处理。</p>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-sm font-bold">转正月报核查 · {quality.period}</h3>
+                    <InfoTip
+                      label="核查说明"
+                      content="取初审前一个自然月，复核沿用初审月份。后续已登记客诉一并核实。空白项不按零处理。"
+                    />
+                  </div>
                   <p className={quality.needsReview?"font-semibold text-(--warm-text)":"text-(--growth-text)"}>{qualityText(quality)}</p>
                   <div className="grid gap-2 sm:grid-cols-3">
                     {[0,1,2].map(i=>{
@@ -3190,10 +3233,16 @@ export default function TeacherDossierPage() {
                 {/* Step 2: Project Supervisor Approval & Lock */}
                 <form onSubmit={handleSupervisorApprove} className="card-surface p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="font-bold text-(--page-text) text-sm">
-                      {probStatus === "待复核"
-                        ? "第三步：争议 / 延期 / 含客诉转正 · 项目与教管复核确认"
-                        : "第二步：项目主管最终确认结论"}
+                    <h2 className="flex items-center gap-1.5 font-bold text-(--page-text) text-sm">
+                      <span>
+                        {probStatus === "待复核"
+                          ? "第三步：争议 / 延期 / 含客诉转正 · 项目与教管复核确认"
+                          : "第二步：项目主管最终确认结论"}
+                      </span>
+                      <InfoTip
+                        label="审批说明"
+                        content="确认后审批结论即生效，如需调整可由管理者重新开放。"
+                      />
                     </h2>
                     {isLocked && (
                       <span className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-full surface-growth-soft border font-bold">
@@ -3202,7 +3251,6 @@ export default function TeacherDossierPage() {
                     )}
                   </div>
 
-                  <p className="text-xs text-secondary">确认后审批结论即生效，如需调整可由管理者重新开放。</p>
                   {["草稿", "已退回重评", "延期观察中"].includes(probStatus) ? (
                     <div className="text-xs text-muted py-4 text-center">
                       {probStatus === "已退回重评"
@@ -3268,9 +3316,23 @@ export default function TeacherDossierPage() {
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-secondary mb-1">
-                            审批结论
-                          </label>
+                          <div className="mb-1 flex items-center gap-1">
+                            <label className="text-xs font-semibold text-secondary">
+                              审批结论
+                            </label>
+                            <InfoTip
+                              label="结论说明"
+                              content={
+                                !supForm.supervisorDecision
+                                  ? "请结合课堂表现和带教记录独立判断。"
+                                  : supForm.supervisorDecision === "同意转正"
+                                    ? "提交通过后，新师将正式进入「独立阶段」，并在成长页点亮「绽放」里程碑。"
+                                    : supForm.supervisorDecision === "延期"
+                                      ? "延长观察期期间将继续保留导师带教与支持记录。"
+                                      : "终止后档案将归入离职记录并停用日常跟进。"
+                              }
+                            />
+                          </div>
                           <select
                             disabled={!canApproveOrReview}
                             required value={supForm.supervisorDecision}
@@ -3284,26 +3346,20 @@ export default function TeacherDossierPage() {
                             <option value="延期">延期观察</option>
                             <option value="终止试用">终止试用</option>
                           </select>
-                          <p className="mt-1.5 text-[11px] leading-relaxed text-secondary">
-                            {!supForm.supervisorDecision ? "请结合课堂表现和带教记录独立判断。" : supForm.supervisorDecision === "同意转正"
-                              ? "提交通过后，新师将正式进入「独立阶段」，并在成长页点亮「绽放」里程碑"
-                              : supForm.supervisorDecision === "延期"
-                                ? "延长观察期期间将继续保留导师带教与支持记录"
-                                : "终止后档案将归入离职记录并停用日常跟进"}
-                          </p>
                         </div>
                       </div>
 
                       {supForm.supervisorDecision === "延期" && (
                         <div>
                           <label className="block text-xs font-semibold text-secondary mb-1">
-                            延期观察天数（如 14 / 30 天）
+                            观察天数
                           </label>
                           <input
                             type="number"
                             required min={7}
                             max={90}
                             disabled={!canApproveOrReview}
+                            placeholder="如 14 / 30"
                             value={supForm.extendDays}
                             onChange={(e) =>
                               setSupForm({ ...supForm, extendDays: e.target.value === "" ? "" : Number(e.target.value) })
@@ -3314,10 +3370,27 @@ export default function TeacherDossierPage() {
                       )}
 
                       <div>
-                        <label className="block text-xs font-semibold text-secondary mb-1">审批意见（退回重评时必填）{isManagerActor && quality.needsReview && " · 请填写核实依据"}</label>
+                        <div className="mb-1 flex items-center gap-1">
+                          <label className="text-xs font-semibold text-secondary">
+                            审批意见
+                          </label>
+                          <InfoTip
+                            label="意见说明"
+                            content={
+                              isManagerActor && quality.needsReview
+                                ? "退回重评时必填；需填写核实依据。"
+                                : "退回重评时必填。"
+                            }
+                          />
+                        </div>
                         <input
                           disabled={!canApproveOrReview}
                           required={isManagerActor && quality.needsReview}
+                          placeholder={
+                            isManagerActor && quality.needsReview
+                              ? "退回重评时必填，请填写核实依据"
+                              : "退回重评时必填"
+                          }
                           value={supForm.supervisorComment}
                           onChange={(e) =>
                             setSupForm({ ...supForm, supervisorComment: e.target.value })
@@ -3409,10 +3482,13 @@ export default function TeacherDossierPage() {
 
       <ModalPortal open={showUnlockModal} onClose={() => !unlockSubmitting && setShowUnlockModal(false)} maxWidth="max-w-md">
         <form onSubmit={handleAdminUnlock} className="space-y-4" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
-          <h2 id="unlock-title" className="text-lg font-extrabold">重新开放转正审批</h2>
-          <p className="text-sm text-secondary">
-            {teacher.name} 的转正审批将回到待主管审批。请说明需要调整的原因，方便复核人员了解情况。原因将保存在审批记录中。
-          </p>
+          <div className="flex items-center gap-1.5">
+            <h2 id="unlock-title" className="text-lg font-extrabold">重新开放转正审批</h2>
+            <InfoTip
+              label="重新开放说明"
+              content={`${teacher.name} 的转正审批将回到待主管审批。请说明需要调整的原因，方便复核人员了解情况。原因将保存在审批记录中。`}
+            />
+          </div>
           <div>
             <label htmlFor="unlock-reason" className="block text-xs font-semibold text-secondary mb-1">重新开放原因 *</label>
             <textarea id="unlock-reason" required autoFocus rows={3} disabled={unlockSubmitting}
@@ -3456,16 +3532,26 @@ export default function TeacherDossierPage() {
       {/* HR Onboard Modal */}
       <ModalPortal open={showWithdrawal} onClose={() => { if (!withdrawalSaving) setShowWithdrawal(false); }}>
         <form onSubmit={handleWithdrawal} aria-label="放弃入职登记" className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">确认登记放弃入职</h2>
-          <p className="text-sm text-secondary leading-relaxed">
-            仅在 {teacher.name} 本人已明确表示不再办理入职时使用。延期报到或暂未回复都不应登记为放弃。
-          </p>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">确认登记放弃入职</h2>
+            <InfoTip
+              label="登记说明"
+              content={`仅在 ${teacher.name} 本人已明确表示不再办理入职时使用。延期报到或暂未回复都不应登记为放弃。`}
+            />
+          </div>
           <p className="surface-warm-soft rounded-xl border p-3 text-xs leading-relaxed">
             确认后将退出待入职清单，解除未使用的导师与岗前预排，并停用专属候选人账号。
             原录用审批仍保留，本页不能撤销这项登记。
           </p>
           <div className="space-y-1.5">
-            <label htmlFor="withdrawal-reason" className="block text-xs font-semibold">登记说明（仅内部可见，新师不可见）</label>
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="withdrawal-reason" className="text-xs font-semibold">登记说明</label>
+              <StatusBadge
+                tone="warm"
+                label="仅内部可见，新师不可见"
+                className="px-2 py-0.5 text-[11px]"
+              />
+            </div>
             <textarea id="withdrawal-reason" maxLength={300} rows={3} disabled={withdrawalSaving}
               className="input-refined w-full px-3 py-2 text-sm"
               placeholder="请简要记录明确放弃的情况，不要填写无关的个人信息。"
@@ -3491,10 +3577,12 @@ export default function TeacherDossierPage() {
 
       <ModalPortal open={showOnboard} onClose={() => setShowOnboard(false)}>
         <form onSubmit={handleOnboard} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">办理入职：{teacher.name}</h2>
-          <p className="text-xs text-secondary">已排入进行中岗前营的新师将进入岗前培训，其余新师直接进入项目试用期。</p>
-          <div className="surface-brand-soft rounded-xl border p-2.5 text-xs font-medium leading-relaxed">
-            请按实际到岗日期办理。确认后，仍在营的新师进入岗前培训，其他新师进入项目试用期。
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">办理入职：{teacher.name}</h2>
+            <InfoTip
+              label="入职规则"
+              content="已排入进行中岗前营的新师进入岗前培训，其余直接进入项目试用期。请按实际到岗日期办理。"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
@@ -3521,14 +3609,19 @@ export default function TeacherDossierPage() {
             </div>
           </div>
           <div className="space-y-3 rounded-xl surface-subtle border p-3 text-sm">
-            <label className="block font-semibold">入职时毕业身份
-              <select aria-label="入职时毕业身份" value={onboardForm.graduateStatus}
-                onChange={e=>setOnboardForm({...onboardForm,graduateStatus:e.target.value})}
-                className="select-refined mt-1 w-full px-3 py-2">
-                <option value="">暂未核实</option>
-                {graduateStatuses.map(x=><option key={x}>{x}</option>)}
-              </select>
-            </label>
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="onboard-graduate-status" className="font-semibold">入职时毕业身份</label>
+              <InfoTip
+                label="毕业身份说明"
+                content="毕业身份单独记录。未核实的资料可留空，不影响入职。首次入职记录不随后续改档变化。"
+              />
+            </div>
+            <select id="onboard-graduate-status" aria-label="入职时毕业身份" value={onboardForm.graduateStatus}
+              onChange={e=>setOnboardForm({...onboardForm,graduateStatus:e.target.value})}
+              className="select-refined w-full px-3 py-2">
+              <option value="">暂未核实</option>
+              {graduateStatuses.map(x=><option key={x}>{x}</option>)}
+            </select>
             <p>专业类别 · {teacher.majorCategory || "待补录"}　学校标签 · {teacher.schoolTag || "待补录"}　毕业年份 · {teacher.graduationYear || "待补录"}</p>
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={onboardForm.confirmBackground}
@@ -3536,7 +3629,6 @@ export default function TeacherDossierPage() {
                 onChange={e=>setOnboardForm({...onboardForm,confirmBackground:e.target.checked})}/>
               已核实以上档案中有值的项目
             </label>
-            <p className="text-xs leading-5 text-secondary">毕业身份单独记录。未核实的资料可留空，不影响入职。首次入职记录不随后续改档变化。</p>
           </div>
           {err && <p role="alert" className="text-sm text-(--danger-text)">{err}</p>}
           <div className="flex justify-end gap-2 pt-2">
@@ -3560,12 +3652,12 @@ export default function TeacherDossierPage() {
       {/* HR Churn Modal */}
       <ModalPortal open={showChurn} onClose={() => { if (!churnSubmitting) setShowChurn(false); }}>
         <form onSubmit={handleChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">记录离职信息 · 完整留存成长足迹</h2>
-          <p className="text-xs text-secondary">
-            {teacher.name} · 登记后成长档案将完整留存，日常跟进同步停止。
-          </p>
-          <div className="surface-warm-soft rounded-xl border p-2.5 text-xs font-medium leading-relaxed">
-            建议提前与导师和项目做好班级与学员交接沟通，让交接更平稳。
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">登记离职：{teacher.name}</h2>
+            <InfoTip
+              label="登记说明"
+              content="登记后成长档案将完整留存，日常跟进同步停止。建议提前与导师和项目做好班级与学员交接沟通，让交接更平稳。"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
@@ -3592,7 +3684,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-secondary mb-1">一级标准归因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">一级归因</label>
               <select
                 value={churnForm.leaveReasonPrimary}
                 onChange={(e) => {
@@ -3614,7 +3706,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-secondary mb-1">二级标准原因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">二级原因</label>
               <select
                 value={churnForm.leaveReasonSecondary}
                 onChange={(e) =>
@@ -3631,12 +3723,12 @@ export default function TeacherDossierPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-secondary mb-1">补充具体原因（可选，默认取二级标准原因）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">补充原因</label>
             <input
               value={churnForm.rawReason}
               onChange={(e) => setChurnForm({ ...churnForm, rawReason: e.target.value })}
               className="input-refined w-full px-3 py-2 text-sm"
-              placeholder="如：回老家发展 / 通勤超 1.5 小时"
+              placeholder="可选，默认取二级原因；如：回老家发展 / 通勤超 1.5 小时"
             />
           </div>
           <div>
@@ -3918,19 +4010,23 @@ export default function TeacherDossierPage() {
             </div>
             <div className="col-span-2">
               <label className="block font-semibold text-secondary mb-1">
-                过往教学/实践经历与专业特长（交接给导师参考）
+                过往经历与特长
               </label>
               <input
                 value={profileForm.priorBackground}
                 onChange={(e) => setProfileForm({ ...profileForm, priorBackground: e.target.value })}
-                placeholder="如：曾任儿童绘本馆助教1年，擅长肢体互动..."
+                placeholder="交接给导师参考，如：曾任儿童绘本馆助教1年..."
                 className="input-refined w-full px-2.5 py-1.5"
               />
             </div>
             <div className="col-span-2">
-              <label className="block font-semibold text-secondary mb-1">
-                带教沟通参考（仅内部团队可见，新师不可见）
-              </label>
+              <div className="mb-1 flex items-center gap-1">
+                <label className="font-semibold text-secondary">带教沟通参考</label>
+                <InfoTip
+                  label="可见范围"
+                  content="仅内部团队可见，新师不可见。"
+                />
+              </div>
               <input
                 value={profileForm.commStyleSummary}
                 onChange={(e) => setProfileForm({ ...profileForm, commStyleSummary: e.target.value })}
@@ -3966,7 +4062,13 @@ export default function TeacherDossierPage() {
       {/* HR/Training Ops: Update GPI Assessment Modal */}
       <ModalPortal open={showAssessModal} onClose={() => setShowAssessModal(false)} maxWidth="max-w-2xl">
         <form onSubmit={handleSaveAssessment} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">补录/更新 GPI 与测评原件：{teacher.name}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">补录/更新 GPI 与测评原件：{teacher.name}</h2>
+            <InfoTip
+              label="录入说明"
+              content="分值均为 0–10 分制。GPI 报告上传后自动识别填充，未匹配到标准维度时可切换页签手动核对。"
+            />
+          </div>
           <div className="flex flex-wrap gap-1.5 surface-subtle border p-1 rounded-xl text-xs">
             {[
               { key: "core", label: "核心与原件" },
@@ -4005,7 +4107,7 @@ export default function TeacherDossierPage() {
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-semibold text-secondary mb-1">
-                    GPI 报告 PDF（上传后自动识别填充）
+                    GPI 报告 PDF
                   </label>
                   <input
                     type="file"
@@ -4056,7 +4158,10 @@ export default function TeacherDossierPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">适应节奏与承压参考（仅内部评估参考）</label>
+                  <div className="mb-1 flex items-center gap-1">
+                    <label className="font-semibold text-secondary">承压参考</label>
+                    <InfoTip label="可见范围" content="仅内部评估参考。" />
+                  </div>
                   <select
                     value={assessForm.gpiRiskLevel}
                     onChange={(e) => setAssessForm({ ...assessForm, gpiRiskLevel: e.target.value })}
@@ -4069,7 +4174,7 @@ export default function TeacherDossierPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">教师基础分 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">教师基础分</label>
                   <input
                     type="number"
                     step="0.1"
@@ -4082,7 +4187,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">抗压性 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">抗压性</label>
                   <input
                     type="number"
                     step="0.1"
@@ -4095,7 +4200,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">意志力 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">意志力</label>
                   <input
                     type="number"
                     step="0.1"
@@ -4108,7 +4213,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">同理心 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">同理心</label>
                   <input
                     type="number"
                     step="0.1"
@@ -4121,7 +4226,7 @@ export default function TeacherDossierPage() {
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-semibold text-secondary mb-1">敏锐学习 (0-10)</label>
+                  <label className="block font-semibold text-secondary mb-1">敏锐学习</label>
                   <input
                     type="number"
                     step="0.1"
@@ -4227,10 +4332,16 @@ export default function TeacherDossierPage() {
       {/* Supervisor/Mentor: Upsert Teaching Metrics Modal */}
       <ModalPortal open={showMetricsModal} onClose={() => setShowMetricsModal(false)} maxWidth="max-w-lg">
         <form onSubmit={handleSaveMetrics} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">录入/更新月度带班与转化：{teacher.name}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">录入/更新月度带班与转化：{teacher.name}</h2>
+            <InfoTip
+              label="填报说明"
+              content="只能填写本月及以前的实绩，本月数据待结算。空白为未知，机会数填 0 表示无机会。填写人数后自动计算比例。只有百分比时可单填，无法用于跨月研究。切换月份将载入该月已保存的数据。"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="col-span-2">
-              <label className="block font-semibold text-secondary mb-1">统计月份 (YYYY-MM)</label>
+              <label className="block font-semibold text-secondary mb-1">统计月份</label>
               <input
                 required
                 type="month" max={today.slice(0,7)} aria-label="统计月份" value={metricsForm.period}
@@ -4263,7 +4374,6 @@ export default function TeacherDossierPage() {
                 value={metricsForm.shortToLongRate} onChange={e=>setMetricsForm({...metricsForm,shortToLongRate:e.target.value})}/>
             </label>
           </div>
-          <p className="text-xs leading-5 text-secondary">只能填写本月及以前的实绩，本月数据待结算。空白为未知，机会数填 0 表示无机会。填写人数后自动计算比例。只有百分比时可单填，无法用于跨月研究。切换月份将载入该月已保存的数据。</p>
           {measures.map(d=>{
             const hasPair=metricsForm[d.base]!=="" || metricsForm[d.count]!=="";
             const rate=Number(metricsForm[d.base])>0 && metricsForm[d.count]!=="" ? String(Number((100*Number(metricsForm[d.count])/Number(metricsForm[d.base])).toFixed(2))) : "";
@@ -4281,16 +4391,16 @@ export default function TeacherDossierPage() {
           })}
           {err && <p role="alert" className="text-xs text-(--danger-text)">{err}</p>}
           <div>
-            <label className="block text-xs font-semibold text-secondary mb-1">客诉具体情况摘要（有客诉时必填）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">客诉摘要</label>
             <input
               value={metricsForm.complaintSummary}
               onChange={(e) => setMetricsForm({ ...metricsForm, complaintSummary: e.target.value })}
-              placeholder="如：家长反馈课堂节奏偏快/已回访沟通安抚..."
+              placeholder="有客诉时必填，如：家长反馈课堂节奏偏快/已回访沟通安抚..."
               className="input-refined w-full px-3 py-2 text-xs"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-secondary mb-1">家长 / 店长反馈摘要</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">反馈摘要</label>
             <textarea
               rows={2}
               value={metricsForm.parentFeedback}
@@ -4355,10 +4465,15 @@ export default function TeacherDossierPage() {
       <ModalPortal open={Boolean(editLogTarget)} onClose={() => { if (!editLogSubmitting) setEditLogTarget(null); }}>
         {editLogTarget && (
           <form onSubmit={handleEditLogSubmit} className="space-y-4">
-            <h2 className="text-lg font-extrabold text-(--page-text)">修订带教记录：{teacher.name}</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-lg font-extrabold text-(--page-text)">修订带教记录：{teacher.name}</h2>
+              <InfoTip
+                label="修订说明"
+                content="本人提交后 24 小时内可自行修订，超时需总监/教管经理处理。"
+              />
+            </div>
             <div className="text-xs text-secondary">
               {editLogTarget.logType} · 原提交人：{editLogTarget.authorName} · {editLogTarget.logDate}
-              （本人提交后 24 小时内可自行修订，超时需总监/教管经理处理）
             </div>
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div>
@@ -4397,7 +4512,7 @@ export default function TeacherDossierPage() {
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div>
-                <label className="block font-semibold text-secondary mb-1">上次重点问题跟进</label>
+                <label className="block font-semibold text-secondary mb-1">问题跟进</label>
                 <select
                   value={editLogForm.prevIssueImproved}
                   onChange={(e) =>
@@ -4412,7 +4527,7 @@ export default function TeacherDossierPage() {
                 </select>
               </div>
               <div>
-                <label className="block font-semibold text-secondary mb-1">需要跨角色协助？</label>
+                <label className="block font-semibold text-secondary mb-1">协助需求</label>
                 <select
                   value={editLogForm.assistType}
                   onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
@@ -4509,7 +4624,13 @@ export default function TeacherDossierPage() {
       {/* 修改离职原因/日期 Modal */}
       <ModalPortal open={showUpdateChurn} onClose={() => { if (!updateChurnSubmitting) setShowUpdateChurn(false); }}>
         <form onSubmit={handleUpdateChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">修改离职归档：{teacher.name}</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">修改离职归档：{teacher.name}</h2>
+            <InfoTip
+              label="修改说明"
+              content="保存后将按新离职日期重算在职时长、离职窗口并联动更新新师当前阶段。"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <label className="block text-xs font-semibold text-secondary mb-1">离职日期</label>
@@ -4537,7 +4658,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-secondary mb-1">一级标准归因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">一级归因</label>
               <select
                 value={updateChurnForm.leaveReasonPrimary}
                 onChange={(e) => {
@@ -4559,7 +4680,7 @@ export default function TeacherDossierPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-secondary mb-1">二级标准原因</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">二级原因</label>
               <select
                 value={updateChurnForm.leaveReasonSecondary}
                 onChange={(e) =>
@@ -4579,12 +4700,12 @@ export default function TeacherDossierPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-secondary mb-1">补充具体原因（可选）</label>
+            <label className="block text-xs font-semibold text-secondary mb-1">补充原因</label>
             <input
               value={updateChurnForm.rawReason}
               onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, rawReason: e.target.value })}
               className="input-refined w-full px-3 py-2 text-sm"
-              placeholder="如：回老家发展 / 通勤超 1.5 小时"
+              placeholder="可选，如：回老家发展 / 通勤超 1.5 小时"
             />
           </div>
           <div>
@@ -4595,9 +4716,6 @@ export default function TeacherDossierPage() {
               onChange={(e) => setUpdateChurnForm({ ...updateChurnForm, notes: e.target.value })}
               className="input-refined w-full px-3 py-2 text-sm"
             />
-          </div>
-          <div className="p-2.5 rounded-xl surface-warm-soft border text-xs">
-            保存后将按新离职日期重算在职时长、离职窗口并联动更新新师当前阶段（如 短期离职 / 常规离职 / 试用期未通过）。
           </div>
           {updateChurnErr && (
             <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
@@ -4627,12 +4745,16 @@ export default function TeacherDossierPage() {
       {/* 撤销离职并恢复账号 Modal */}
       <ModalPortal open={showRevertChurn} onClose={() => { if (!revertingChurn) setShowRevertChurn(false); }} maxWidth="max-w-md">
         <form onSubmit={handleRevertChurn} className="space-y-4">
-          <h2 className="text-lg font-extrabold text-(--page-text)">撤销离职并恢复账号：{teacher.name}</h2>
-          <div className="p-3 rounded-xl surface-warm-soft border text-xs">
-            撤销将移除这条离职记录，并启用已关联的新师账号。请确认恢复阶段。
-            {revertChurnForm.restoreStage !== "独立阶段" && (
-              <p className="mt-1">原导师能继续带教时保留原安排。若已满员或暂时无法带教，新师先恢复在岗，再由导师主管安排。原有带教记录保留。</p>
-            )}
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-lg font-extrabold text-(--page-text)">撤销离职并恢复账号：{teacher.name}</h2>
+            <InfoTip
+              label="撤销说明"
+              content={
+                revertChurnForm.restoreStage !== "独立阶段"
+                  ? "撤销将移除这条离职记录，并启用已关联的新师账号。请确认恢复阶段。原导师能继续带教时保留原安排；若已满员或暂时无法带教，新师先恢复在岗，再由导师主管安排。原有带教记录保留。"
+                  : "撤销将移除这条离职记录，并启用已关联的新师账号。请确认恢复阶段。"
+              }
+            />
           </div>
           <div>
             <label className="block text-xs font-semibold text-secondary mb-1">恢复至阶段 *</label>
