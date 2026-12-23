@@ -6,6 +6,8 @@ import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
 import { BentoCard } from "@/components/ui/Primitives";
+import { PageHeaderBar } from "@/components/ui/StandardListPage";
+import { displayRoleLabel } from "@/lib/ui-copy";
 
 export default function SettingsIndexPage() {
   const { user, loading, can } = useAuth();
@@ -24,7 +26,7 @@ export default function SettingsIndexPage() {
             href: "/settings/users",
             icon: Users,
             title: "员工账号与权限",
-            description: "管理账号和负责项目、配置岗位权限范围，并为新师生成激活邀请。",
+            description: "账号、项目与岗位权限",
           },
         ]
       : []),
@@ -34,7 +36,7 @@ export default function SettingsIndexPage() {
             href: "/settings/rules",
             icon: Sliders,
             title: "业务规则与提醒",
-            description: "设置转正评估、带教提醒和项目选项。",
+            description: "评分占比、带教提醒与选项",
           },
         ]
       : []),
@@ -44,7 +46,7 @@ export default function SettingsIndexPage() {
             href: "/settings/rubrics",
             icon: ClipboardList,
             title: "评分模板与分档",
-            description: "维护磨课与课检评分模板版本、分档线、提醒线及项目默认绑定。",
+            description: "模板版本、分档线与默认绑定",
           },
         ]
       : []),
@@ -54,7 +56,7 @@ export default function SettingsIndexPage() {
             href: "/settings/audit",
             icon: FileSearch,
             title: "隐私查看记录",
-            description: "查询谁查看了测评资料或导出了报表。",
+            description: "查看与导出记录"
           },
         ]
       : []),
@@ -64,7 +66,7 @@ export default function SettingsIndexPage() {
             href: "/settings/import",
             icon: FileSpreadsheet,
             title: "历史数据批量导入",
-            description: "仅系统维护使用；日常导入请直接在对应业务页面右上角点击导入按钮。",
+            description: "系统维护专用导入",
           },
         ]
       : []),
@@ -73,12 +75,13 @@ export default function SettingsIndexPage() {
   if (!available.length) return <SettingsNoAccess />;
 
   return (
-    <PageWrapper className="space-y-6 text-(--page-text)">
-      <header>
-        <h1 className="text-2xl font-extrabold tracking-tight">设置中心</h1>
-        <p className="mt-1 text-sm text-secondary">根据你的岗位权限，可以管理以下系统配置。</p>
-      </header>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <PageWrapper className="space-y-3 text-(--page-text)">
+      <PageHeaderBar
+        title="设置中心"
+        count={available.length}
+        infoTip={`当前身份：${user.name}（${displayRoleLabel(user.role)}），仅展示你有权访问的配置项。`}
+      />
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {available.map(({ href, title, description, icon: Icon }) => (
           <Link key={href} href={href} className="group rounded-2xl">
             <BentoCard interactive className="h-full">
