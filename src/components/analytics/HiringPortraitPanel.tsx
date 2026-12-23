@@ -22,10 +22,12 @@ import {
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SegmentedTabs,
   SelectField,
   StatusBadge,
 } from "@/components/ui/Primitives";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
 import type {
   BackgroundContrastItem,
   ChurnBreakdownItem,
@@ -192,8 +194,7 @@ function GpiComparisonCard({
         <EmptyState
           compact
           illustration="compass"
-          title="当前账号仅展示个人背景维度"
-          description="具备测评查看权限的岗位可在此同步查看两类人群在教师基础分、抗压性、意志力、同理心、敏锐学习及价值观上的共性差异。"
+          title="仅展示背景维度"
         />
       </BentoCard>
     );
@@ -203,20 +204,21 @@ function GpiComparisonCard({
     return (
       <BentoCard className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
-            <Sparkles className="h-4 w-4 shrink-0 text-brand" />
-            GPI 性格与测评共性对照
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
+              <Sparkles className="h-4 w-4 shrink-0 text-brand" />
+              GPI 性格与测评共性对照
+            </h3>
+            <InfoTip
+              label="GPI 对照说明"
+              content={`导入北森报告或补录关键维度分值后，这里会自动生成双线雷达图与性格差异对照。某一组有效测评少于 ${MIN_GROUP_SIZE} 人时，暂不显示该组均值线。`}
+            />
+          </div>
           <span className="rounded-full border border-(--border-subtle) px-2 py-0.5 text-[10px] font-medium text-secondary">
             仅内部可见，新师不可见
           </span>
         </div>
-        <EmptyState
-          compact
-          illustration="compass"
-          title="当前可对比人群暂无 GPI 分值"
-          description="导入北森报告或补录关键维度分值后，这里会自动生成双线雷达图与性格差异对照。"
-        />
+        <EmptyState compact illustration="compass" title="暂无 GPI 分值" />
       </BentoCard>
     );
   }
@@ -244,15 +246,25 @@ function GpiComparisonCard({
   return (
     <BentoCard className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+        <div className="flex flex-wrap items-center gap-1.5">
           <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
             <Sparkles className="h-4 w-4 shrink-0 text-brand" />
             GPI 性格与测评共性对照
           </h3>
-          <p className="mt-0.5 text-xs text-secondary tabular-nums">
-            可对比人群有分值 {gpi.scoredPoolCount} 人（{posShort} {gpi.scoredPositiveCount} 人 ·{" "}
-            {negShort} {gpi.scoredNegativeCount} 人）
-          </p>
+          <InfoTip
+            label="GPI 对照说明"
+            content={
+              <>
+                <span className="block tabular-nums">
+                  可对比人群有分值 {gpi.scoredPoolCount} 人（{posShort} {gpi.scoredPositiveCount}{" "}
+                  人 · {negShort} {gpi.scoredNegativeCount} 人）
+                </span>
+                <span className="mt-1 block text-secondary">
+                  某一组有效测评少于 {MIN_GROUP_SIZE} 人时，暂不显示该组均值线，避免少数个案干扰判断。
+                </span>
+              </>
+            }
+          />
         </div>
         <span className="rounded-full border border-(--border-subtle) px-2 py-0.5 text-[10px] font-medium text-secondary">
           仅内部可见，新师不可见
@@ -397,11 +409,6 @@ function GpiComparisonCard({
                 </div>
               );
             })}
-            {!hasPosLine || !hasNegLine ? (
-              <p className="pt-1 text-[11px] leading-relaxed text-muted">
-                某一组有效测评少于 {MIN_GROUP_SIZE} 人时，暂不显示该组均值线，避免少数个案干扰判断。
-              </p>
-            ) : null}
           </div>
         </div>
       ) : (
@@ -517,12 +524,7 @@ function CrossPatternTable({
       <EmptyState
         compact
         illustration="compass"
-        title={
-          kind === "risk"
-            ? "暂未发现明显高于均值的风险组合"
-            : "暂未发现明显高于均值的优势组合"
-        }
-        description={`可待更多满 ${MIN_GROUP_SIZE} 人的背景与测评记录积累后自动识别。`}
+        title={kind === "risk" ? "暂无集中风险组合" : "暂无集中优势组合"}
       />
     );
   }
@@ -624,8 +626,7 @@ function LegacyPatternList({
       <EmptyState
         compact
         illustration="compass"
-        title={kind === "risk" ? "暂未发现集中的离职特征组合" : "暂未发现集中的稳定留任特征组合"}
-        description="可以先积累更多入职后的结果，再回来看看。"
+        title={kind === "risk" ? "暂无集中离职特征" : "暂无集中留任特征"}
       />
     );
   }
@@ -815,16 +816,6 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
 
   return (
     <div className="min-w-0 space-y-4">
-      <div>
-        <h2 className="text-lg font-extrabold tracking-tight text-(--page-text) flex items-center gap-2">
-          <Users className="w-5 h-5 shrink-0 text-brand" />
-          人才共性与招人画像
-        </h2>
-        <p className="mt-1 text-sm leading-relaxed text-secondary">
-          自动对比两类人群在个人背景与 GPI 测评上的共性差异，帮助招人与面试提前发现规律；结果仅作群体参考，请勿据此给个人贴标签。
-        </p>
-      </div>
-
       {loading && (
         <BentoCard>
           <p className="text-sm text-secondary">正在整理人才共性与招人画像...</p>
@@ -882,29 +873,24 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
             return (
               <>
                 {/* 第 1 层：紧凑分析范围与底盘 */}
-                <section
-                  className="hero-aurora min-w-0 space-y-3 p-4 text-white sm:p-5"
-                  aria-label="人才共性分析范围"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="flex items-center gap-1.5 text-sm font-bold">
-                        <Users className="w-4 h-4" />
-                        当前分析底盘
-                      </span>
-                      <span className="rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold">
-                        {summary.maturityLabel}
-                      </span>
-                      <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/90">
-                        {data.showSensitiveGpi
-                          ? "含测评维度 · 仅内部可见"
-                          : "当前仅展示背景维度"}
-                      </span>
+                <section className="min-w-0 space-y-3" aria-label="人才共性分析范围">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <StatusBadge tone="brand" label={summary.maturityLabel} />
+                      <StatusBadge
+                        tone="warm"
+                        label={
+                          data.showSensitiveGpi ? "仅内部可见，新师不可见" : "仅展示背景维度"
+                        }
+                      />
+                      <InfoTip label="当前分析范围说明" content={verdictLine} />
                     </div>
 
                     {(batch || data.batchOptions.length > 0) && (
-                      <div className="flex items-center gap-2 text-xs text-white/90">
-                        <span className="shrink-0 font-medium">档案批次</span>
+                      <div className="flex items-center gap-2">
+                        <span className="shrink-0 text-xs font-medium text-secondary">
+                          档案批次
+                        </span>
                         <SelectField
                           aria-label="按档案编号批次筛选"
                           value={batch}
@@ -929,38 +915,44 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums lg:grid-cols-4">
-                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2">
-                      <div className="text-white/80">已建档</div>
-                      <div className="mt-0.5 text-lg font-extrabold">{summary.totalTeachers} 份</div>
-                    </div>
-                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2">
-                      <div className="text-white/80">
-                        {data.showSensitiveGpi ? "GPI 测评覆盖" : "终试有评分"}
-                      </div>
-                      <div className="mt-0.5 text-lg font-extrabold">
-                        {data.showSensitiveGpi
-                          ? `${summary.gpiScoredCount} 人（${summary.gpiCoveragePct}%）`
-                          : `${data.evaluatedCount} 份`}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2">
-                      <div className="text-white/80">终试可对比</div>
-                      <div className="mt-0.5 text-lg font-extrabold">
-                        {examPoolCount ? `${examPoolCount} 人` : "暂不足"}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-white/20 bg-white/10 px-3 py-2">
-                      <div className="text-white/80">满 {days} 天可核对</div>
-                      <div className="mt-0.5 text-lg font-extrabold">
-                        {summary.observedCount ? `${summary.observedCount} 人` : "待补入职"}
-                      </div>
-                    </div>
-                  </div>
-
-                  <p className="text-xs leading-relaxed text-white/95" role="status">
-                    {verdictLine}
-                  </p>
+                  <CompactStatStrip
+                    ariaLabel="人才共性分析指标"
+                    items={[
+                      {
+                        key: "total",
+                        label: "已建档",
+                        value: summary.totalTeachers,
+                        unit: "份",
+                        tone: "brand" as const,
+                      },
+                      {
+                        key: "gpi",
+                        label: data.showSensitiveGpi ? "GPI 测评覆盖" : "终试有评分",
+                        value: data.showSensitiveGpi
+                          ? summary.gpiScoredCount
+                          : data.evaluatedCount,
+                        unit: data.showSensitiveGpi ? "人" : "份",
+                        delta: data.showSensitiveGpi
+                          ? `覆盖 ${summary.gpiCoveragePct}%`
+                          : undefined,
+                        tone: "default" as const,
+                      },
+                      {
+                        key: "exam",
+                        label: "终试可对比",
+                        value: examPoolCount ? examPoolCount : "暂不足",
+                        unit: examPoolCount ? "人" : undefined,
+                        tone: "success" as const,
+                      },
+                      {
+                        key: "observed",
+                        label: `满 ${days} 天可核对`,
+                        value: summary.observedCount ? summary.observedCount : "待补入职",
+                        unit: summary.observedCount ? "人" : undefined,
+                        tone: "brand" as const,
+                      },
+                    ]}
+                  />
                 </section>
 
                 <SegmentedTabs
@@ -1009,30 +1001,26 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                     {/* 第 2 层：两类人群共性对照（一屏双栏主角） */}
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       <BentoCard className="min-w-0 space-y-3">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
-                              <Users className="h-4 w-4 shrink-0 text-brand" />
-                              个人信息共性差异
-                            </h3>
-                            <p className="mt-0.5 text-xs text-secondary">
-                              {portrait.canCompareGroups
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
+                            <Users className="h-4 w-4 shrink-0 text-brand" />
+                            个人信息共性差异
+                          </h3>
+                          <InfoTip
+                            label="个人信息共性差异说明"
+                            content={
+                              portrait.canCompareGroups
                                 ? `已按「${shortLabel(portrait.positiveLabel)}」与「${shortLabel(portrait.negativeLabel)}」占比差距自动排序，差异越靠前越值得留意。`
-                                : "任一对比组人数少于 5 人时，暂不展开两组占比差，可先查看已有组内比率。"}
-                            </p>
-                          </div>
+                                : "任一对比组人数少于 5 人时，暂不展开两组占比差，可先查看已有组内比率。"
+                            }
+                          />
                         </div>
 
                         {portrait.backgroundContrast.length === 0 ? (
                           <EmptyState
                             compact
                             illustration="compass"
-                            title="当前对比组人数不足 5 人"
-                            description={
-                              outcomeMode === "retention"
-                                ? "补齐入职与离职日期后，这里会自动展示两类人群在专业、学历、教资、渠道等维度上的共性差异。"
-                                : "补充终试结论后，这里会自动对比通过组与未通过组的背景特征。"
-                            }
+                            title="对比人数不足"
                           />
                         ) : (
                           <div className="space-y-2">
@@ -1061,18 +1049,21 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                     {/* 第 3 层：「个人背景 × GPI」交叉共性 Top 榜 */}
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                       <BentoCard className="min-w-0 space-y-3">
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
                             <AlertTriangle className="w-4 h-4 shrink-0 text-(--danger-text)" />
                             {useLegacyFallback
                               ? "需重点留意的背景与性格组合"
                               : "需提前关注与支持组合（背景 × GPI）"}
                           </h3>
-                          <p className="mt-1 text-xs text-secondary">
-                            {outcomeMode === "exam"
-                              ? "这些组合中终试未通过或进入二培的比例高于整体均值，面试与备考辅导可多提前留意。"
-                              : `这些组合中入职后 ${days} 天内流失比例高于整体均值，面试与入职初期可多了解对方的支持需求。`}
-                          </p>
+                          <InfoTip
+                            label="需提前关注组合说明"
+                            content={
+                              outcomeMode === "exam"
+                                ? "这些组合中终试未通过或进入二培的比例高于整体均值，面试与备考辅导可多提前留意。"
+                                : `这些组合中入职后 ${days} 天内流失比例高于整体均值，面试与入职初期可多了解对方的支持需求。`
+                            }
+                          />
                         </div>
                         {useLegacyFallback ? (
                           <LegacyPatternList rows={data.churnSignals} kind="risk" days={days} />
@@ -1087,18 +1078,21 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                       </BentoCard>
 
                       <BentoCard className="min-w-0 space-y-3">
-                        <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
                             <TrendingUp className="w-4 h-4 shrink-0 text-(--growth-text)" />
                             {useLegacyFallback
                               ? "更容易稳定留任与转正的特征"
                               : "高留任 / 高通过共性组合（背景 × GPI）"}
                           </h3>
-                          <p className="mt-1 text-xs text-secondary">
-                            {outcomeMode === "exam"
-                              ? "这些组合的终试通过率高于整体均值，可作为简历初筛和渠道投入的参考方向。"
-                              : "这些组合的顺利转正率高于整体均值，可作为筛选候选人时的参考方向。"}
-                          </p>
+                          <InfoTip
+                            label="高留任与高通过组合说明"
+                            content={
+                              outcomeMode === "exam"
+                                ? "这些组合的终试通过率高于整体均值，可作为简历初筛和渠道投入的参考方向。"
+                                : "这些组合的顺利转正率高于整体均值，可作为筛选候选人时的参考方向。"
+                            }
+                          />
                         </div>
                         {useLegacyFallback ? (
                           <LegacyPatternList
@@ -1159,16 +1153,19 @@ export function HiringPortraitPanel({ projectFilter }: { projectFilter: string }
                       {unlinked.total > 0 && (
                         <div className="min-w-0 space-y-2.5 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-2">
-                            <h4 className="font-bold text-(--page-text)">
-                              历史离职记录（尚未关联到具体档案）
-                            </h4>
+                            <div className="flex items-center gap-1.5">
+                              <h4 className="font-bold text-(--page-text)">
+                                历史离职记录（尚未关联到具体档案）
+                              </h4>
+                              <InfoTip
+                                label="历史离职记录说明"
+                                content="这些历史记录只用于观察招聘来源的整体分布，不用于评价任何个人。"
+                              />
+                            </div>
                             <span className="text-secondary tabular-nums">
                               共 {unlinked.total} 条
                             </span>
                           </div>
-                          <p className="leading-relaxed text-secondary">
-                            这些历史记录只用于观察招聘来源的整体分布，不用于评价任何个人。
-                          </p>
                           {unlinkedHasVisibleItems ? (
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                               <BreakdownGroup title="院校层次" items={unlinked.schoolTags} />

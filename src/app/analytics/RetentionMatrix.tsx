@@ -17,17 +17,16 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
   const window = row?.windows.find(w => w.days === selection?.days);
 
   return (
-    <section className="card-surface min-w-0 p-5 space-y-4">
+    <section className="card-surface min-w-0 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1"><h2 className="text-base font-bold text-(--page-text)">各入职月份留存率</h2>
           <InfoTip label="留存统计说明" content={
-            <p>单元格内显示「留存比例（留存人数 / 已满观察期人数）」。入职当天算第 1 天，次日更新。仅统计去向可核实的新师，各列参考人数可能不同。</p>
+            <p>单元格内显示「留存比例（留存人数 / 已满观察期人数）」。点击任意单元格可查看人数构成与离职情况。入职当天算第 1 天，次日更新。仅统计去向可核实的新师，各列参考人数可能不同。</p>
           } />
         </div>
         <span className="text-xs text-muted">数据统计截至 {asOf} 零点</span>
       </div>
-      <p className="text-sm text-secondary">看看不同月份入职的新师留下来多少；点击表格中的任意比例，可在下方查看人数构成与离职情况。</p>
-      {!rows.length ? <EmptyState illustration="compass" title="暂无已确认入职的档案" /> : (
+      {!rows.length ? <EmptyState compact illustration="compass" title="暂无留存数据" /> : (
         <div className="max-h-96 overflow-auto rounded-xl border border-(--border-subtle)">
           <table className="w-full min-w-[620px] text-center text-xs tabular-nums">
             <thead className="sticky top-0 z-10 bg-(--surface-subtle) text-secondary">
@@ -48,7 +47,7 @@ export function RetentionMatrix({ rows, asOf }: { rows: RetentionRows; asOf: str
                         aria-label={`${r.month} 入职，${w.days} 天留存 ${w.retention == null ? (w.unknown ? "待核对" : "观察中") : `${w.retention}%（${w.retained}/${w.sample}）`}`}
                         aria-pressed={row === r && w === window}
                         onClick={() => select({ month: r.month, days: w.days })}
-                        className="min-h-14 w-full rounded-lg px-2 py-1 font-semibold text-(--page-text) cursor-pointer transition-shadow hover:ring-1 hover:ring-(--brand-color) aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+                        className="min-h-11 w-full rounded-lg px-2 py-1 font-semibold text-(--page-text) cursor-pointer transition-shadow hover:ring-1 hover:ring-(--brand-color) aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
                         style={{ backgroundColor: heatColor(w.retention) }}>
                         {w.retention == null ? (w.unknown ? "待核对" : "观察中") : `${w.retention}%`}
                         {w.sample > 0 && <span className="mt-0.5 block text-[11px] font-normal">{w.retained} / {w.sample}</span>}

@@ -14,6 +14,7 @@ import {
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SegmentedTabs,
   SlideDrawer,
   StatusBadge,
@@ -260,10 +261,26 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
 
   return (
     <BentoCard className="min-w-0 space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-(--border-subtle) pb-2.5">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <h3 className="text-sm font-extrabold text-(--page-text)">{radar.project}</h3>
-          <p className="mt-0.5 text-[11px] text-muted">{radar.segment}</p>
+          <span className="text-[11px] text-muted">{radar.segment}</span>
+          <InfoTip
+            label="项目能力对比说明"
+            content={
+              <>
+                <span className="block">
+                  对比仅用于回顾项目情况，请结合原始记录判断个人表现。
+                </span>
+                {radar.dimensions.some((d) => d.key === "stability") && (
+                  <span className="mt-1 block text-secondary">
+                    稳定性按实际入职满 90 天后的留任情况估算。日期不明或观察期未满的记录不计入，可统计人数不足 5
+                    人时留空。
+                  </span>
+                )}
+              </>
+            }
+          />
         </div>
         <StatusBadge tone="brand" label={radar.summaryOneLiner} />
       </div>
@@ -323,11 +340,6 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
         </div>
       )}
 
-      <p className="text-xs leading-relaxed text-secondary">
-        对比仅用于回顾项目情况，请结合原始记录判断个人表现。
-        {radar.dimensions.some(d => d.key === "stability") &&
-          "稳定性按实际入职满 90 天后的留任情况估算。日期不明或观察期未满的记录不计入，可统计人数不足 5 人时留空。"}
-      </p>
       {radar.insufficientSample ? (
         <div className="report-callout report-callout-brand flex items-start gap-2 text-xs">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" />
@@ -421,14 +433,15 @@ const boundaryTone: Record<EvidenceBoundaryRow["tone"], "neutral" | "warm" | "br
 function EvidenceBoundaryBlock() {
   return (
     <BentoCard className="min-w-0 space-y-3">
-      <div>
+      <div className="flex flex-wrap items-center gap-1.5">
         <h3 className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
           <ShieldCheck className="h-4 w-4 shrink-0 text-brand" />
           筛选与面试参考边界表
         </h3>
-        <p className="mt-1 text-xs leading-relaxed text-secondary">
-          明确哪些信息用于设卡、哪些只进入带教参考，避免单一证据替人做决定。
-        </p>
+        <InfoTip
+          label="筛选与面试参考边界说明"
+          content="明确哪些信息用于设卡、哪些只进入带教参考，避免单一证据替人做决定。"
+        />
       </div>
       <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
         <table className="report-table">
@@ -471,22 +484,19 @@ export function ProjectRadarCompareSection({
 }) {
   return (
     <div className="min-w-0 space-y-4">
-      <div>
+      <div className="flex flex-wrap items-center gap-1.5">
         <h3 className="flex items-center gap-2 text-base font-extrabold text-(--page-text)">
           <Target className="h-5 w-5 shrink-0 text-brand" />
           分项目能力对比与流失前因
         </h3>
-        <p className="mt-1 text-sm leading-relaxed text-secondary">
-          虚线为各项目理想选人模型，实线为当前已观察到的估算现状；缺少考察记录的维度留空，不折算低分。
-        </p>
+        <InfoTip
+          label="分项目能力对比说明"
+          content="虚线为各项目理想选人模型，实线为当前已观察到的估算现状；缺少考察记录的维度留空，不折算低分。"
+        />
       </div>
 
       {radars.length === 0 ? (
-        <EmptyState
-          illustration="compass"
-          title="当前项目范围暂无可展示的对比"
-          description="调整项目筛选或等待更多评估记录后再来查看。"
-        />
+        <EmptyState illustration="compass" title="暂无可对比项目" />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {radars.map((radar) => (
@@ -586,11 +596,7 @@ export function HiringStandardsSection({
 
   if (!selected) {
     return (
-      <EmptyState
-        illustration="compass"
-        title="暂无可展示的选人标准"
-        description="请稍后重试或联系管理者补齐配置。"
-      />
+      <EmptyState illustration="compass" title="暂无选人标准" />
     );
   }
 
@@ -676,14 +682,15 @@ export function HiringStandardsSection({
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <h3 className="flex items-center gap-2 text-base font-extrabold text-(--page-text)">
             <Target className="h-5 w-5 shrink-0 text-brand" />
             四项目选人标准与面试尺子
           </h3>
-          <p className="mt-1 text-sm leading-relaxed text-secondary">
-            每个项目都有一句话关注点、硬性背景参考和 5 道行为面试题，面试时对照「建议通过」和「需追问核实」逐题观察。
-          </p>
+          <InfoTip
+            label="选人标准与面试尺子说明"
+            content="每个项目都有一句话关注点、硬性背景参考和 5 道行为面试题，面试时对照「建议通过」和「需追问核实」逐题观察。"
+          />
         </div>
         {canEdit && (
           <button
@@ -776,13 +783,14 @@ export function HiringStandardsSection({
         </div>
 
         <div className="min-w-0 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <h4 className="text-sm font-bold text-(--page-text)">
               行为面试题（{selected.interviewQuestions.length} 道）
             </h4>
-            <span className="text-[11px] text-muted">
-              建议边问边记录具体动作与证据
-            </span>
+            <InfoTip
+              label="行为面试题说明"
+              content="建议边问边记录具体动作与证据。"
+            />
           </div>
           {selected.interviewQuestions.map((question, index) => (
             <StandardQuestionCard
@@ -803,7 +811,6 @@ export function HiringStandardsSection({
           }
         }}
         title={`调整「${selected.project}」选人标准`}
-        subtitle="修改后对全员生效，建议只调整表达更清晰的判定说明"
         footer={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button

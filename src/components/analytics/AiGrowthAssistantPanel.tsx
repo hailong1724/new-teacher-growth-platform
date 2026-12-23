@@ -2,7 +2,12 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Search, Sparkles } from "lucide-react";
-import { BentoCard, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
+import {
+  BentoCard,
+  InfoTip,
+  SegmentedTabs,
+  StatusBadge,
+} from "@/components/ui/Primitives";
 
 type PersonScope = "全部档案" | "在职新师" | "已离职新师";
 
@@ -49,6 +54,7 @@ export interface AiGrowthAssistantPanelProps {
   startDate?: string;
   endDate?: string;
   scope?: string;
+  embedded?: boolean;
 }
 
 const PERSON_SCOPES: ReadonlyArray<PersonScope> = [
@@ -104,6 +110,7 @@ export function AiGrowthAssistantPanel({
   startDate = "",
   endDate = "",
   scope = "all_onboarded",
+  embedded = false,
 }: AiGrowthAssistantPanelProps) {
   const [personScope, setPersonScope] = useState<PersonScope>("全部档案");
   const [question, setQuestion] = useState("");
@@ -213,55 +220,39 @@ export function AiGrowthAssistantPanel({
       hasSuppressedGroup ||
       (populationCount !== null && populationCount < minGroupSize * 2));
 
-  return (
-    <BentoCard className="min-w-0 space-y-4" ariaLabel="成长分析助手">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="flex items-center gap-1.5 text-base font-bold text-(--page-text)">
-            <Sparkles className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-            成长分析助手
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-secondary">
-            按当前项目、职前培训批次、日期与统计范围汇总带教、授课和离职记录，选取快捷问题或输入中文问题即可查看分析。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
-          {result?.mode === "ai_enhanced" ? (
-            <StatusBadge
-              tone="success"
-              label={modeLabel}
-              className="surface-growth-soft font-bold"
-            />
-          ) : (
-            <StatusBadge tone="brand" label={modeLabel} />
-          )}
-        </div>
-      </div>
+  const filterTip = (
+    <>
+      <span className="block tabular-nums">
+        项目：{projectLabel} · 批次：{cohortLabel} · 日期：{dateLabel} · 统计范围：{scopeLabel}{" "}
+        · 人员范围：{personScope}
+      </span>
+      <span className="mt-1 block text-secondary">
+        筛选条件变化后请重新提问，分析结论只对应当前条件。
+      </span>
+    </>
+  );
 
-      <div
-        className="surface-subtle flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-3 py-2 text-xs text-secondary"
-        aria-label="当前生效筛选条件"
-      >
-        <span className="font-bold text-(--page-text)">当前生效筛选</span>
-        <span>
-          项目：<strong className="text-(--page-text)">{projectLabel}</strong>
-        </span>
-        <span>
-          职前培训批次：<strong className="text-(--page-text)">{cohortLabel}</strong>
-        </span>
-        <span>
-          日期：<strong className="text-(--page-text)">{dateLabel}</strong>
-        </span>
-        <span>
-          统计范围：<strong className="text-(--page-text)">{scopeLabel}</strong>
-        </span>
-        <span>
-          人员范围：<strong className="text-(--page-text)">{personScope}</strong>
-        </span>
-      </div>
+  const body = (
+    <>
+      {!embedded && (
+        <h2 className="flex items-center gap-1.5 text-sm font-bold text-(--page-text)">
+          <Sparkles className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+          成长分析助手
+        </h2>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
+        {result?.mode === "ai_enhanced" ? (
+          <StatusBadge
+            tone="success"
+            label={modeLabel}
+            className="surface-growth-soft font-bold"
+          />
+        ) : (
+          <StatusBadge tone="brand" label={modeLabel} />
+        )}
+        <InfoTip label="当前生效筛选条件" content={filterTip} />
         <SegmentedTabs<PersonScope>
           size="sm"
           ariaLabel="人员范围切换"
@@ -269,19 +260,16 @@ export function AiGrowthAssistantPanel({
           onChange={setPersonScope}
           options={PERSON_SCOPES.map((item) => ({ value: item, label: item }))}
         />
-        <span className="text-xs text-secondary">
-          筛选条件变化后请重新提问，分析结论只对应当前条件。
-        </span>
       </div>
 
-      <div className="flex flex-wrap gap-2" role="group" aria-label="高频快捷问题">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="高频快捷问题">
         {QUICK_QUESTIONS.map((item) => (
           <button
             key={item.label}
             type="button"
             disabled={loading}
             onClick={() => void runInsight(item.label, item.intent)}
-            className="btn-secondary max-w-full rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50"
+            className="btn-secondary max-w-full rounded-full px-2.5 py-1 text-left text-xs font-medium disabled:opacity-50"
           >
             {item.label}
           </button>
@@ -297,7 +285,7 @@ export function AiGrowthAssistantPanel({
           <input
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
-            placeholder="直接输入中文问题，例如：哪类新师近期更需要带教支持？"
+            placeholder="输入问题，如：哪类新师近期更需要带教支持？"
             aria-label="输入想了解的问题"
             className="input-refined w-full py-2 pl-9 pr-3 text-sm"
           />
@@ -361,7 +349,13 @@ export function AiGrowthAssistantPanel({
           )}
 
           {metricEntries.length > 0 && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            <div
+              className={
+                embedded
+                  ? "grid grid-cols-2 gap-2 sm:grid-cols-3"
+                  : "grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5"
+              }
+            >
               {metricEntries.map(([key, value]) => {
                 const meta = METRIC_META[key];
                 const display =
@@ -422,6 +416,20 @@ export function AiGrowthAssistantPanel({
           )}
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="min-w-0 space-y-3" aria-label="成长分析助手">
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <BentoCard className="min-w-0 space-y-3" ariaLabel="成长分析助手">
+      {body}
     </BentoCard>
   );
 }

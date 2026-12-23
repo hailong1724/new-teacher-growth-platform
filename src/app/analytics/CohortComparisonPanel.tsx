@@ -16,18 +16,15 @@ export function CohortComparisonPanel({data}:{data:CohortComparison}) {
   const outcome=data[target];
   const group=outcome.axes[axis];
   const exits=target==="exits";
-  return <section aria-label="入职背景与结果对照" className="card-surface min-w-0 space-y-4 p-5">
+  return <section aria-label="入职背景与结果对照" className="card-surface min-w-0 space-y-3 p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <div className="flex items-center gap-1">
-          <h2 className="font-bold">入职背景与结果对照</h2>
-          <InfoTip label="结果统计说明" content={<p>
-            {exits ? "统计入职已满 90 天且去向可核对的新师，含主动离开和试用期未通过。"
-              : "统计已确认转正的新师，按转正时是否获评优秀分组。后来离职的也计入，结果仅反映转正当时的表现。"}
-            沿用上方日期、期次和项目筛选。选择项目时，入职和当前项目都要符合条件，另有 {data.unmatched} 人未计入。只使用入职时确认的资料。
-          </p>} />
-        </div>
-        <p className="mt-1 text-sm text-secondary">对比不同背景新师的转正与留存表现，仅供带教与招聘参考。</p>
+      <div className="flex items-center gap-1">
+        <h2 className="font-bold">入职背景与结果对照</h2>
+        <InfoTip label="结果统计说明" content={<p>
+          {exits ? "统计入职已满 90 天且去向可核对的新师，含主动离开和试用期未通过。"
+            : "统计已确认转正的新师，按转正时是否获评优秀分组。后来离职的也计入，结果仅反映转正当时的表现。"}
+          沿用上方日期、期次和项目筛选。选择项目时，入职和当前项目都要符合条件，另有 {data.unmatched} 人未计入。只使用入职时确认的资料。
+        </p>} />
       </div>
       <SegmentedTabs<"exits" | "awards"> ariaLabel="对照结果" size="sm" value={target} onChange={setTarget}
         options={[{ value: "exits", label: "90 天内离开" }, { value: "awards", label: "转正时获评优秀" }]} />
@@ -75,6 +72,6 @@ export function CohortComparisonPanel({data}:{data:CohortComparison}) {
           <td className="p-3">{r.gap>0?"+":""}{r.gap} 个百分点</td>
         </tr>)}</tbody>
       </table>
-    </div></> : <EmptyState illustration="compass" title="当前条件与对比对象记录较少" description={`本组和其他对照新师各满 ${data.minimum} 人才显示结果，可尝试其他分组。`} />}
+    </div></> : <EmptyState compact illustration="compass" title="暂无可对比记录" />}
   </section>;
 }

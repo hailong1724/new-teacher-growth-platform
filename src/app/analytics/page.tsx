@@ -1,6 +1,5 @@
 "use client";
-import { RecordQuality } from "@/components/RecordQuality";
-import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SlideDrawer, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { CohortPicker } from "@/components/ui/CohortPicker";
 import { FilterToolbar, PageHeaderBar } from "@/components/ui/StandardListPage";
@@ -24,10 +23,8 @@ import { downloadSheetsAsXlsx, type DownloadSheetSpec } from "@/lib/excel-downlo
 import {
   AlertTriangle,
   ArrowUpRight,
-  BarChart3,
   Bookmark,
   Brain,
-  Database,
   Download,
   Lightbulb,
   Pencil,
@@ -51,12 +48,10 @@ import {
   YAxis,
 } from "recharts";
 import {
-  AnimatedNumber,
   ModalPortal,
   PageWrapper,
-  StaggerGrid,
-  StaggerItem,
 } from "@/components/ui/MotionPrimitives";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
 import { useAuth } from "@/components/AuthContext";
 
 // 旧指标名称和统计说明也会单独使用阶段中的结果词。
@@ -312,20 +307,26 @@ const GROUP_ORDER: Array<{ key: DimensionCatalogItem["group"]; label: string }> 
 export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
-  type ViewKey = "overview" | "research" | "explore" | "hiring";
+  type ViewKey = "overview" | "risk" | "structure" | "hiring" | "explore" | "research";
   const viewTabs: ReadonlyArray<{ value: ViewKey; label: string }> = [
     { value: "overview", label: "经营总览" },
-    { value: "hiring", label: "人才共性与招人画像" },
+    { value: "risk", label: "离职风控" },
+    { value: "structure", label: "渠道结构" },
+    { value: "hiring", label: "招人画像" },
   ];
   const [view, setView] = useState<ViewKey>(() => {
     if (typeof window === "undefined") return "overview";
     const param = new URLSearchParams(window.location.search).get("view");
-    return param === "research" || param === "explore" || param === "overview" || param === "hiring"
+    return param === "research" || param === "explore" || param === "overview" || param === "risk"
+      || param === "structure" || param === "hiring"
       ? param
       : "overview";
   });
   const selectView = (next: ViewKey) => {
     setView(next);
+    if (next === "research" || next === "hiring") {
+      setAiDrawerOpen(false);
+    }
     try {
       const url = new URL(window.location.href);
       url.searchParams.set("view", next);
@@ -355,6 +356,8 @@ export default function AnalyticsPage() {
   } = useProjectScope();
   const projectFilter = selectedProject;
   const [missingFilter, setMissingFilter] = useState("全部");
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [incompleteDrawerOpen, setIncompleteDrawerOpen] = useState(false);
 
   useEffect(() => {
     if (cohortFilter === "全部" || !data?.filters?.cohorts?.length) return;
@@ -403,7 +406,7 @@ export default function AnalyticsPage() {
       force = false
     ) => {
       const filterKey = [nextDim1, nextDim2, nextScope, nextCohort, nextProject, nextStart, nextEnd].join("|");
-      const wantFollowup = view === "overview";
+      const wantFollowup = view === "overview" || view === "risk";
       const prev = lastFetchedRef.current;
 
       // 筛选条件变化时立即递增请求序号，防止旧请求回写覆盖新状态
@@ -874,27 +877,21 @@ export default function AnalyticsPage() {
   const roleOrder =
     user?.role === "director" || user?.role === "principal" || user?.role === "teaching_center_mgr"
       ? {
-          execRows: "order-1",
-          tracking: "order-2",
-          pivot: "order-3",
-          gpi: "order-4",
-          history: "order-5",
+          tracking: "order-1",
+          pivot: "order-2",
+          gpi: "order-3",
         }
       : user?.role === "mentor_supervisor"
         ? {
-            execRows: "order-1",
-            pivot: "order-2",
-            tracking: "order-3",
-            gpi: "order-4",
-            history: "order-5",
+            pivot: "order-1",
+            tracking: "order-2",
+            gpi: "order-3",
           }
         : {
             pivot: "order-1",
             tracking: "order-2",
             gpi: "order-3",
-            execRows: "order-4",
-          history: "order-5",
-        };
+          };
 
   const incompleteTeachers = data.dataMaturity.incompleteTeachers;
   const missingCounts: Array<[string, number]> = Array.from(
@@ -920,18 +917,48 @@ export default function AnalyticsPage() {
       <PageHeaderBar
         title="人才分析"
         count={data.summary.totalTeachers}
-        meta={<RecordQuality project={projectFilter} compact />}
         infoTip={`当前范围共 ${data.summary.totalTeachers} 份档案，已离职 ${data.summary.totalChurnRecords} 人，随项目与筛选动态更新。导出工作簿含多个分析页，各表保留各自的统计范围。`}
+        meta={
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full border border-(--border-subtle) bg-(--surface-subtle) px-2 py-0.5 text-xs font-semibold text-secondary">
+              完整经历 {data.dataMaturity.closedLoopCount}/{data.dataMaturity.recommendedBenchmark}
+              <InfoTip
+                label="数据成熟度说明"
+                content={<>已入职 {data.dataMaturity.onboardedCount} 人{data.showSensitiveGpi && <> · GPI 建档 {data.gpiDeepAnalysis.assessedCount} 人（含职前）</>} · 进度 {data.dataMaturity.progressPct}%</>}
+              />
+            </span>
+            {incompleteTeachers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIncompleteDrawerOpen(true)}
+                className="surface-warm-soft inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors hover:opacity-85"
+              >
+                待补资料 {incompleteTeachers.length}
+              </button>
+            )}
+          </span>
+        }
         actions={
-          can("export_reports") && (view === "overview" || view === "explore") ? (
-            <button
-              type="button"
-              disabled={refreshing || exporting}
-              onClick={() => void handleExportReport()}
-              className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5" aria-hidden /> {exporting ? "准备中…" : "导出工作簿"}
-            </button>
+          view !== "research" && view !== "hiring" ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setAiDrawerOpen(true)}
+                className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" aria-hidden /> AI 问数
+              </button>
+              {can("export_reports") && (
+                <button
+                  type="button"
+                  disabled={refreshing || exporting}
+                  onClick={() => void handleExportReport()}
+                  className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden /> {exporting ? "准备中…" : "导出工作簿"}
+                </button>
+              )}
+            </>
           ) : null
         }
       />
@@ -1021,281 +1048,185 @@ export default function AnalyticsPage() {
         <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">{exportError}</p>
       )}
 
-      <AiGrowthAssistantPanel
-        project={projectFilter}
-        cohortId={cohortFilter}
-        cohortName={data.filters?.cohorts.find((c) => c.id === cohortFilter)?.name ?? ""}
-        startDate={startDate}
-        endDate={endDate}
-        scope={scope}
-      />
-
       {view === "hiring" && <HiringPortraitPanel key={projectFilter} projectFilter={projectFilter} />}
 
       {view === "overview" && <>
 
-      {/* 负责项目与全线平均水平对比 */}
-      {data.filters?.isProjectScoped && data.orgBenchmarks && (
-        <div className="p-4 rounded-2xl bg-(--brand-soft) border border-(--brand-soft-border) flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div>
-            <div className="font-extrabold text-brand">
-              负责项目与全线平均水平对比
-            </div>
-            <div className="text-brand mt-1 flex flex-wrap items-center gap-1.5">
-              {data.filters.scopedProjects.map((p) => <ProjectBadge key={p} project={p} size="xs" />)}
-              <span>可查看这些项目的明细，并与同期全线平均值对比。</span>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
-              <span className="text-muted">全线累计终审通过 / 建档</span>{" "}
-              <strong className="text-brand">{data.orgBenchmarks.orgPassRate == null ? "—" : data.orgBenchmarks.orgPassRate + "%"}</strong>
-            </div>
-            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
-              <span className="text-muted">全线当前独立 / 已入职</span>{" "}
-              <strong className="text-(--growth-text)">{data.orgBenchmarks.orgRegRate == null ? "—" : data.orgBenchmarks.orgRegRate + "%"}</strong>
-            </div>
-            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
-              <span className="text-muted">全线{exitLabel}率</span>{" "}
-              <strong className="text-(--danger-text)">{data.orgBenchmarks.orgShortChurnRate == null ? "—" : `${data.orgBenchmarks.orgShortChurnRate}%`}</strong>
-            </div>
-            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
-              <span className="text-muted">全线平均体验转化</span>{" "}
-              <strong className="text-brand">{data.orgBenchmarks.orgAvgConversion == null ? "—" : `${data.orgBenchmarks.orgAvgConversion}%`}</strong>
-            </div>
-            {data.orgBenchmarks.orgAvgDaysToRegularize !== null && (
-              <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
-                <span className="text-muted">全线平均转正周期</span>{" "}
-                <strong className="text-(--page-text)">
-                  {data.orgBenchmarks.orgAvgDaysToRegularize}天
-                </strong>
-              </div>
-            )}
-          </div>
-        </div>
+
+      {/* 首屏紧凑 KPI */}
+      <CompactStatStrip
+        items={[
+          { key: "onboarded", label: "累计入职", value: data.summary.onboardedCount, unit: "人", tone: "brand" },
+          {
+            key: "shortChurn",
+            label: `${exitLabel}率`,
+            value: data.summary.overallTrueShortRate == null ? "—" : data.summary.overallTrueShortRate.toFixed(1),
+            unit: data.summary.overallTrueShortRate == null ? undefined : "%",
+            tone: "danger",
+            infoTip: <>期内离开 {data.summary.shortChurnObserved} / 参考人数 {data.summary.shortChurnSample} 人 · 观察中 {data.summary.shortChurnPending} 人 · 日期待核对 {data.summary.shortChurnUnknown} 人</>,
+          },
+          data.showSensitiveGpi
+            ? { key: "gpi", label: "GPI 建档", value: data.gpiDeepAnalysis.assessedCount, unit: "人", tone: "brand", infoTip: "含职前已完成测评人员" }
+            : { key: "regularized", label: "独立阶段", value: data.funnel.find((f) => f.stage === "当前独立阶段")?.count ?? 0, unit: "人", tone: "success" },
+          {
+            key: "churnTotal",
+            label: "离职归档",
+            value: data.summary.totalChurnRecords,
+            unit: "条",
+            tone: "default",
+            infoTip: <>其中 {data.summary.unlinkedChurnRecords} 条未关联档案，仅计入历史分析。另有 {data.summary.invalidChurnRecords} 条日期异常，未计入。</>,
+          },
+        ]}
+      />
+
+      {/* 关键解读（默认收起） */}
+      {data.dynamicInsights.length > 0 && (
+        <SmoothDisclosure
+          summary={
+            <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
+              <Lightbulb className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden />
+              <span className="shrink-0 font-bold">关键解读</span>
+              <span className="shrink-0 rounded-full bg-(--brand-soft) px-1.5 py-0.5 text-[10px] font-semibold text-brand">
+                {data.dynamicInsights.length} 条
+              </span>
+              <span className="truncate min-w-0 flex-1 font-normal text-secondary">
+                {displayText(data.dynamicInsights[0])}
+              </span>
+              {data.summary.sampleSizeWarning && (
+                <span className="shrink-0">
+                  <StatusBadge tone="warm" label="分组差异仅供参考" />
+                </span>
+              )}
+            </span>
+          }
+        >
+          <ul className="list-inside list-disc space-y-1 text-xs leading-relaxed text-secondary">
+            {data.dynamicInsights.map((line, idx) => (
+              <li key={idx}>{displayText(line)}</li>
+            ))}
+          </ul>
+        </SmoothDisclosure>
       )}
 
-      {/* 数据积累进度 + 待补齐档案提示 */}
-      <BentoCard className="min-w-0 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-(--page-text)">
-            <Database className="w-4 h-4 text-brand" />
-            <span>
-              完整经历人数：{data.dataMaturity.closedLoopCount} / {data.dataMaturity.recommendedBenchmark} 人（已有转正或离职结果）
-            </span>
-          </div>
-          <span className="text-xs text-muted">
-            已入职 {data.dataMaturity.onboardedCount} 人
-            {data.showSensitiveGpi && <> · 有 GPI 数据 {data.gpiDeepAnalysis.assessedCount} 人（含职前）</>}
-          </span>
-        </div>
-        <div className="w-full h-2.5 rounded-full bg-(--surface-subtle) overflow-hidden">
-          <div
-            className="h-full rounded-full bg-linear-to-r from-(--brand-color) to-(--chart-primary-light) transition-all duration-500"
-            style={{ width: `${data.dataMaturity.progressPct}%` }}
-          />
-        </div>
-        {incompleteTeachers.length > 0 && (
-          <SmoothDisclosure
-            className="pt-1"
-            summaryClassName="text-xs leading-relaxed"
-            summary={
-              <span className="line-clamp-2 min-w-0 flex-1 text-left">
-                <span className="text-(--warm-text)">待补充关键资料：{incompleteTeachers.length} 人</span>
-                {missingCounts.length > 0 && (
-                  <span className="font-normal text-secondary">
-                    （{missingCounts.slice(0, 4).map(([label, count]) => `缺${label} ${count} 人`).join(" · ")}
-                    {missingCounts.length > 4 ? ` 等 ${missingCounts.length} 项` : ""}）
-                  </span>
-                )}
-              </span>
-            }
-          >
-            <div className="space-y-2 pt-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按待补资料筛选">
-                {["全部", ...missingCounts.map(([label]) => label)].map((label) => {
-                  const active = activeMissingFilter === label;
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => {
-                        setMissingFilter(label);
-                        setShowAllIncomplete(false);
-                      }}
-                      className={`rounded-full border px-2.5 py-1 font-semibold transition-colors ${
-                        active
-                          ? "border-(--brand-color) bg-(--brand-soft) text-brand"
-                          : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
-                      }`}
-                    >
-                      {label}
-                      <span className="ml-1 font-normal tabular-nums text-muted">
-                        {label === "全部"
-                          ? incompleteTeachers.length
-                          : missingCounts.find(([itemLabel]) => itemLabel === label)?.[1] ?? 0}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+      {/* 核心图表：录用记录 + 财季离职 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-2 flex items-center gap-1 text-sm">录用记录与当前阶段
+            <InfoTip
+              label="录用统计说明"
+              content={`累计终审通过按本期本轮能核对的通过记录，每人只算一次，含后来放弃的人；已入职含入职后离职；各项可重叠，不要加总。日期按入职日，未入职按建档日，不是终审日。累计终审通过 ${data.admissions.confirmed} 人 · 已放弃入职 ${data.admissions.withdrawn} 人 · 终审待核验 ${data.admissions.unverified} 人${data.admissions.missingEvent > 0 ? `；通过记录中有 ${data.admissions.missingEvent} 人缺对应录用事件。` : ""}`}
+            />
+          </h2>
+          {data.funnel.length ? <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart layout="vertical" data={data.funnel.map(item => ({ ...item, stage: displayStageLabel(item.stage, "staff") }))} margin={{ left: 0, right: 12 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" horizontal={false} />
+                <XAxis type="number" allowDecimals={false} {...chartAxis} />
+                <YAxis type="category" width={102} dataKey="stage" interval={0} {...chartAxis} />
+                <Tooltip {...chartTooltip} />
+                <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[0, 6, 6, 0]} barSize={18} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div> : <EmptyState compact illustration="compass" title="暂无阶段数据" />}
+        </BentoCard>
 
-              <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
-                <table className="report-table">
-                  <thead>
-                    <tr>
-                      <th>姓名 / 编号</th>
-                      <th>项目</th>
-                      <th>当前阶段</th>
-                      <th>待补项</th>
-                      <th className="w-24 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleIncomplete.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-4 text-center text-muted">
-                          这项资料都已补齐。
-                        </td>
-                      </tr>
-                    ) : visibleIncomplete.map((item) => (
-                      <tr key={item.id}>
-                        <td>
-                          <div className="font-semibold text-(--page-text)">{item.name}</div>
-                          {item.candidateCode && (
-                            <div className="text-xs text-muted">{item.candidateCode}</div>
-                          )}
-                        </td>
-                        <td>
-                          <ProjectBadge project={item.project} size="xs" />
-                        </td>
-                        <td className="whitespace-nowrap">{displayStageLabel(item.stage, "staff")}</td>
-                        <td>
-                          <div className="flex flex-wrap gap-1">
-                            {item.missing.map((label) => (
-                              <span
-                                key={`${item.id}-${label}`}
-                                className="rounded-md border border-(--warm-border) bg-(--warm-soft) px-1.5 py-0.5 text-xs text-(--warm-text)"
-                              >
-                                {label}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="text-right">
-                          <Link
-                            href={`/teachers/${item.id}`}
-                            className="font-semibold text-brand hover:underline whitespace-nowrap"
-                          >
-                            去补录 →
-                          </Link>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {filteredIncomplete.length > 10 && (
-                <div className="flex justify-center">
-                  <button
-                    type="button"
-                    onClick={() => setShowAllIncomplete((value) => !value)}
-                    className="rounded-full px-3 py-1 text-xs font-semibold text-secondary transition-colors hover:text-brand"
-                  >
-                    {showAllIncomplete ? "仅看前 10 条" : `查看全部 ${filteredIncomplete.length} 人`}
-                  </button>
-                </div>
-              )}
-            </div>
-          </SmoothDisclosure>
-        )}
-      </BentoCard>
-
-      {/* 实时经营结论 */}
-      <BentoCard tone="brand">
-        <div className="flex items-start gap-3">
-          <Lightbulb className="w-5 h-5 text-brand shrink-0 mt-0.5" />
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold text-sm">关键数据解读</span>
-              {data.summary.sampleSizeWarning && (
-                <StatusBadge tone="warm" label={`已有 ${data.dataMaturity.closedLoopCount} 人转正或离职，分组差异仅供参考`} />
-              )}
-            </div>
-            <ul className="text-xs text-secondary space-y-1 list-disc list-inside leading-relaxed">
-              {!data.dynamicInsights.length && <li className="list-none"><EmptyState compact illustration="compass" title="暂无洞察" /></li>}
-              {data.dynamicInsights.map((line, idx) => (
-                <li key={idx}>{displayText(line)}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </BentoCard>
-
-      {/* KPI Row */}
-      <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StaggerItem>
-          <BentoCard tone="brand" className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">累计已入职新师</div>
-            <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
-              <AnimatedNumber value={data.summary.onboardedCount} suffix=" 人" />
-            </div>
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            <div className="text-secondary flex items-center gap-1 text-xs font-semibold">
-              {exitLabel}率
-              <InfoTip label="离职率统计说明" content={<>期内离开 {data.summary.shortChurnObserved} / 参考人数 {data.summary.shortChurnSample} 人 · 观察中 {data.summary.shortChurnPending} 人 · 日期待核对 {data.summary.shortChurnUnknown} 人</>} />
-            </div>
-            <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-              {data.summary.overallTrueShortRate == null ? "—" : (
-                <AnimatedNumber value={data.summary.overallTrueShortRate} decimals={1} suffix="%" />
-              )}
-            </div>
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            {data.showSensitiveGpi ? (
-              <>
-                <div className="text-xs font-semibold text-muted">有 GPI 数据（含职前）</div>
-                <div className="text-3xl font-extrabold text-brand mt-1.5">
-                  <AnimatedNumber value={data.gpiDeepAnalysis.assessedCount} suffix=" 人" />
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="text-xs font-semibold text-muted">当前独立阶段人数</div>
-                <div className="text-3xl font-extrabold text-(--growth-text) mt-1.5">
-                  <AnimatedNumber value={data.funnel.find((f) => f.stage === "当前独立阶段")?.count ?? 0} suffix=" 人" />
-                </div>
-              </>
-            )}
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            <div className="text-secondary flex items-center gap-1 text-xs font-semibold">
-              历史离职记录
-              <InfoTip label="历史离职记录统计说明" content={<>其中 {data.summary.unlinkedChurnRecords} 条未关联档案，仅计入历史分析。另有 {data.summary.invalidChurnRecords} 条日期异常，未计入。</>} />
-            </div>
-            <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
-              <AnimatedNumber value={data.summary.totalChurnRecords} suffix=" 条" />
-            </div>
-          </BentoCard>
-        </StaggerItem>
-      </StaggerGrid>
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-2 flex items-center gap-1.5 text-sm">
+            各财季离职人数与{exitLabel}占比
+            <InfoTip
+              label="财季趋势统计说明"
+              content={`左轴为该财季全部有效离职人数（整数）；右轴为「${exitLabel}人数 ÷ 该财季全部离职人数」的占比（0–100%），分母不是在岗人数。单季离职人数较少时，占比波动较大，仅供参考。`}
+            />
+          </h2>
+          {data.quarterTrend.length ? <div className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={data.quarterTrend} margin={{ left: -8, right: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis dataKey="quarter" {...chartAxis} />
+                <YAxis yAxisId="count" allowDecimals={false} {...chartAxis} />
+                <YAxis
+                  yAxisId="rate"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tickFormatter={(v) => `${v}%`}
+                  {...chartAxis}
+                />
+                <Tooltip {...chartTooltip} />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Line
+                  yAxisId="count"
+                  type="monotone"
+                  dataKey="totalChurn"
+                  name="总离职人数"
+                  stroke="var(--chart-primary)"
+                  strokeWidth={2}
+                />
+                <Line
+                  yAxisId="rate"
+                  type="monotone"
+                  dataKey="shortRate"
+                  name={`${exitLabel}占比(%)`}
+                  stroke="var(--chart-secondary)"
+                  strokeWidth={2.5}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div> : <EmptyState compact illustration="compass" title="暂无趋势数据" />}
+        </BentoCard>
+      </div>
 
       <RetentionMatrix rows={data.retentionByMonth} asOf={data.summary.asOf} />
 
-      {/* 一线高频关注问题卡（直接响应教培主管与导师最常问的 3 件事） */}
+      {/* 按当前归属项目对比（全宽） */}
+      <BentoCard className="min-w-0 overflow-x-auto">
+        <h2 className="font-bold text-(--page-text) mb-4">按当前归属项目对比</h2>
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
+              <th className="py-2.5 px-3">项目</th>
+              <th className="py-2.5 px-3">建档人数</th>
+              <th className="py-2.5 px-3">累计终审通过 / 建档</th>
+              <th className="py-2.5 px-3">当前独立 / 已入职</th>
+              <th className="py-2.5 px-3">当前独立人员转正周期</th>
+              <th className="py-2.5 px-3">{historicalExitLabel}</th>
+              <th className="py-2.5 px-3">平均体验课转化</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-(--border-subtle)">
+            {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目数据" /></td></tr>}
+            {data.projectComparison.map((p) => (
+              <tr key={p.project}>
+                <td className="py-2.5 px-3"><ProjectBadge project={p.project} size="sm" /></td>
+                <td className="py-2.5 px-3">{p.total}</td>
+                <td className="py-2.5 px-3 font-semibold text-brand">
+                  {p.admissions.confirmed}/{p.total} · {p.passRate == null ? "—" : p.passRate + "%"}
+                  {p.admissions.unverified > 0 && <div className="text-muted">另有 {p.admissions.unverified} 人待核验</div>}
+                </td>
+                <td className="py-2.5 px-3 font-semibold text-(--growth-text)">
+                  {p.regularized}/{p.onboarded} · {p.regRate == null ? "—" : p.regRate + "%"}
+                </td>
+                <td className="py-2.5 px-3 font-semibold text-secondary">
+                  {p.avgDaysToRegularize !== null && p.avgDaysToRegularize !== undefined
+                    ? `${p.avgDaysToRegularize}天`
+                    : "-"}
+                </td>
+                <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{p.shortChurnCount}</td>
+                <td className="py-2.5 px-3 font-bold">
+                  {p.avgConversion != null ? `${p.avgConversion}%` : "-"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </BentoCard>
+      </>}
+
+      {view === "risk" && <>
+      {/* 上排：客诉 / 校区 / 预警求助跟进 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <BentoCard className="min-w-0 space-y-2.5 border-(--danger-border)">
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-(--page-text)">近期教学 / 服务客诉追踪</h3>
+            <h3 className="text-sm font-bold text-(--page-text)">教学 / 服务客诉</h3>
             {(!data.hasFollowupDetails && refreshing) ? (
               <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-semibold">
                 加载中…
@@ -1345,7 +1276,7 @@ export default function AnalyticsPage() {
             return (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-(--page-text)">各校区留存与离职情况</h3>
+                  <h3 className="text-sm font-bold text-(--page-text)">校区留存与离职</h3>
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-bold shrink-0">
                     {activeCampuses.length} 个活跃校区
                   </span>
@@ -1402,10 +1333,15 @@ export default function AnalyticsPage() {
 
         <BentoCard className="min-w-0 space-y-2.5 border-(--warm-border)">
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <h3 className="text-sm font-bold text-(--page-text)">预警与保密求助跟进完成率</h3>
-            <Link href="/mentors" className="text-[11px] text-brand font-bold hover:underline">
-              去协同工作台 →
-            </Link>
+            <h3 className="text-sm font-bold text-(--page-text)">预警与求助跟进</h3>
+            <div className="flex shrink-0 items-center gap-2">
+              <Link href="/teachers" className="text-[11px] text-brand font-bold hover:underline">
+                档案库 →
+              </Link>
+              <Link href="/mentors" className="text-[11px] text-brand font-bold hover:underline">
+                协同工作台 →
+              </Link>
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border)">
@@ -1431,11 +1367,193 @@ export default function AnalyticsPage() {
               </div>
             </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] pt-1 text-muted">
-            <span>可在新师档案中查看重点关注名单</span>
-            <Link href="/teachers" className="text-brand font-semibold hover:underline">
-              档案库 →
-            </Link>
+        </BentoCard>
+      </div>
+
+      {/* 下排：历史离职分析 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">离职在职时长</h2>
+          {formattedWindows.length ? <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={formattedWindows} margin={{ bottom: 8, left: -16, right: 12 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+                <XAxis dataKey="shortLabel" interval={0} {...chartAxis} />
+                <YAxis allowDecimals={false} {...chartAxis} />
+                <Tooltip {...chartTooltip} />
+                <Bar dataKey="count" name="离职人数" fill="var(--chart-primary)" radius={[8, 8, 0, 0]} barSize={40} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div> : <EmptyState illustration="compass" title="暂无时长数据" />}
+        </BentoCard>
+
+        <BentoCard className="min-w-0 overflow-x-auto space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-(--page-text) flex items-center gap-1.5 text-sm">
+              <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
+              离职学校分布
+            </h2>
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--warm-soft) text-(--warm-text) border border-(--warm-border) font-semibold">
+              仅统计已离职人员
+            </span>
+          </div>
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
+                <th className="py-2 px-2">学校标签</th>
+                <th className="py-2 px-2">离职</th>
+                <th className="py-2 px-2">{exitLabel}</th>
+                <th className="py-2 px-2">占比</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--border-subtle)">
+              {!data.crossBySchool.length && <tr><td colSpan={4}><EmptyState compact illustration="compass" title="暂无学校数据" /></td></tr>}
+              {data.crossBySchool.map((row) => (
+                <tr key={row.schoolTag}>
+                  <td className="py-2 px-2 font-bold text-(--page-text)">{row.schoolTag}</td>
+                  <td className="py-2 px-2">{row.totalChurn}</td>
+                  <td className="py-2 px-2 font-bold text-(--danger-text)">{row.shortChurn}</td>
+                  <td className="py-2 px-2 font-bold">{row.shortShareWithinChurn}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </BentoCard>
+
+        <BentoCard>
+          <h2 className="font-bold text-(--page-text) mb-4">离职原因排行</h2>
+          <div className="space-y-3">
+            {!data.topReasons.length && <EmptyState compact illustration="compass" title="暂无原因数据" />}
+            {data.topReasons.map((r, idx) => (
+              <div key={r.reason} className="space-y-1 text-xs">
+                <div className="flex justify-between">
+                  <span className="font-semibold text-secondary">
+                    0{idx + 1} {displayText(r.reason)}
+                  </span>
+                  <span className="font-bold text-(--page-text)">{r.count} 人</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-(--brand-color)"
+                    style={{ width: `${Math.round((r.count / maxReason) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </BentoCard>
+      </div>
+      </>}
+
+      {view === "structure" && <>
+      {/* 全线基准对比条 */}
+      {data.filters?.isProjectScoped && data.orgBenchmarks && (
+        <div className="p-4 rounded-2xl bg-(--brand-soft) border border-(--brand-soft-border) flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 text-brand font-extrabold">
+            {data.filters.scopedProjects.map((p) => <ProjectBadge key={p} project={p} size="xs" />)}
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线累计终审通过 / 建档</span>{" "}
+              <strong className="text-brand">{data.orgBenchmarks.orgPassRate == null ? "—" : data.orgBenchmarks.orgPassRate + "%"}</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线当前独立 / 已入职</span>{" "}
+              <strong className="text-(--growth-text)">{data.orgBenchmarks.orgRegRate == null ? "—" : data.orgBenchmarks.orgRegRate + "%"}</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线{exitLabel}率</span>{" "}
+              <strong className="text-(--danger-text)">{data.orgBenchmarks.orgShortChurnRate == null ? "—" : `${data.orgBenchmarks.orgShortChurnRate}%`}</strong>
+            </div>
+            <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+              <span className="text-muted">全线平均体验转化</span>{" "}
+              <strong className="text-brand">{data.orgBenchmarks.orgAvgConversion == null ? "—" : `${data.orgBenchmarks.orgAvgConversion}%`}</strong>
+            </div>
+            {data.orgBenchmarks.orgAvgDaysToRegularize !== null && (
+              <div className="px-3 py-1.5 rounded-xl bg-(--surface-card) border border-(--brand-soft-border)">
+                <span className="text-muted">全线平均转正周期</span>{" "}
+                <strong className="text-(--page-text)">
+                  {data.orgBenchmarks.orgAvgDaysToRegularize}天
+                </strong>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 渠道表 + 导师概况 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <BentoCard className="min-w-0 space-y-3 overflow-x-auto lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-(--page-text)">
+              各招聘渠道入职与当前阶段
+              <InfoTip
+                label="渠道统计说明"
+                content={`按建档人数计算当前独立阶段占比，项目表按已入职人数计算，不能直接对比。当前独立阶段人员从入职到获批转正平均用时 ${data.avgDaysToRegularize == null ? "暂无数据" : `${data.avgDaysToRegularize} 天`}${data.orgBenchmarks?.orgAvgDaysToRegularize != null ? `（全线平均 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）` : ""}。`}
+              />
+            </h2>
+          </div>
+          <table className="w-full min-w-[720px] text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
+                <th className="py-2.5 px-3">招聘渠道</th>
+                <th className="py-2.5 px-3">建档</th>
+                <th className="py-2.5 px-3">本轮有入营记录</th>
+                <th className="py-2.5 px-3">已入职</th>
+                <th className="py-2.5 px-3">当前独立</th>
+                <th className="py-2.5 px-3">当前独立 / 建档</th>
+                <th className="py-2.5 px-3">{observedExitLabel}</th>
+                <th className="py-2.5 px-3">平均转化率</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--border-subtle)">
+              {!(data.channelPerformance || []).length && <tr><td colSpan={8}><EmptyState compact illustration="compass" title="暂无渠道数据" /></td></tr>}
+              {(data.channelPerformance || []).map((c) => (
+                <tr key={c.channel}>
+                  <td className="py-2.5 px-3 font-bold text-(--page-text)">{c.channel}</td>
+                  <td className="py-2.5 px-3">{c.total}</td>
+                  <td className="py-2.5 px-3">{c.enrolled}</td>
+                  <td className="py-2.5 px-3">{c.onboarded}</td>
+                  <td className="py-2.5 px-3 font-semibold text-(--growth-text)">{c.regularized}</td>
+                  <td className="py-2.5 px-3 font-extrabold text-brand">
+                    {c.effectiveRegRate}%
+                  </td>
+                  <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{c.shortChurn}</td>
+                  <td className="py-2.5 px-3">
+                    {c.avgConversion != null ? `${c.avgConversion}%` : "-"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </BentoCard>
+
+        <BentoCard className="min-w-0 space-y-3 lg:col-span-1">
+          <h2 className="font-bold text-(--page-text)">导师团队带教概况</h2>
+          <div className="space-y-2.5 text-xs">
+            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师数据" />}
+            {data.mentorSummary.map((m) => (
+              <div key={m.name} className="space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-(--page-text)">
+                    {m.name} <ProjectBadge project={m.project} size="xs" />
+                  </span>
+                  <span className="text-muted">
+                    在带 {m.active}/{m.maxCapacity} · 当前独立 {m.regularized}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      m.active >= m.maxCapacity ? "bg-(--danger-color)" : "bg-(--brand-color)"
+                    }`}
+                    style={{
+                      width: `${Math.min(100, Math.round((m.active / m.maxCapacity) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
         </BentoCard>
       </div>
@@ -2283,273 +2401,6 @@ export default function AnalyticsPage() {
       </div>
       </>}
 
-      {view === "overview" && <>
-      <div className="flex flex-col gap-6">
-      {/* Executive Row 1 + Row 2 */}
-      <div className={`space-y-6 ${roleOrder.execRows}`}>
-      {/* Executive Row 1: Funnel + Quarter Trend */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <BentoCard>
-          <h2 className="font-bold text-(--page-text) mb-2">录用记录与当前阶段
-            <InfoTip
-              label="录用统计说明"
-              content={`累计终审通过按本期本轮能核对的通过记录，每人只算一次，含后来放弃的人；已入职含入职后离职；各项可重叠，不要加总。日期按入职日，未入职按建档日，不是终审日。累计终审通过 ${data.admissions.confirmed} 人 · 已放弃入职 ${data.admissions.withdrawn} 人 · 终审待核验 ${data.admissions.unverified} 人${data.admissions.missingEvent > 0 ? `；通过记录中有 ${data.admissions.missingEvent} 人缺对应录用事件。` : ""}`}
-            />
-          </h2>
-          {data.funnel.length ? <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart layout="vertical" data={data.funnel.map(item => ({ ...item, stage: displayStageLabel(item.stage, "staff") }))} margin={{ left: 0, right: 12 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" horizontal={false} />
-                <XAxis type="number" allowDecimals={false} {...chartAxis} />
-                <YAxis type="category" width={102} dataKey="stage" interval={0} {...chartAxis} />
-                <Tooltip {...chartTooltip} />
-                <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[0, 6, 6, 0]} barSize={18} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无阶段数据" />}
-        </BentoCard>
-
-        <BentoCard>
-          <h2 className="font-bold text-(--page-text) mb-4 flex items-center gap-1.5">
-            各财季离职人数与{exitLabel}占比
-            <InfoTip
-              label="财季趋势统计说明"
-              content={`左轴为该财季全部有效离职人数（整数）；右轴为「${exitLabel}人数 ÷ 该财季全部离职人数」的占比（0–100%），分母不是在岗人数。单季离职人数较少时，占比波动较大，仅供参考。`}
-            />
-          </h2>
-          {data.quarterTrend.length ? <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={data.quarterTrend} margin={{ left: -8, right: 4 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
-                <XAxis dataKey="quarter" {...chartAxis} />
-                <YAxis yAxisId="count" allowDecimals={false} {...chartAxis} />
-                <YAxis
-                  yAxisId="rate"
-                  orientation="right"
-                  domain={[0, 100]}
-                  tickFormatter={(v) => `${v}%`}
-                  {...chartAxis}
-                />
-                <Tooltip {...chartTooltip} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Line
-                  yAxisId="count"
-                  type="monotone"
-                  dataKey="totalChurn"
-                  name="总离职人数"
-                  stroke="var(--chart-primary)"
-                  strokeWidth={2}
-                />
-                <Line
-                  yAxisId="rate"
-                  type="monotone"
-                  dataKey="shortRate"
-                  name={`${exitLabel}占比(%)`}
-                  stroke="var(--chart-secondary)"
-                  strokeWidth={2.5}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无趋势数据" />}
-        </BentoCard>
-      </div>
-
-      {/* Executive Row 2: Cross-Project Comparison + Mentor Team Load */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <BentoCard className="min-w-0 lg:col-span-2 overflow-x-auto">
-          <h2 className="font-bold text-(--page-text) mb-4">按当前归属项目对比</h2>
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
-                <th className="py-2.5 px-3">项目</th>
-                <th className="py-2.5 px-3">建档人数</th>
-                <th className="py-2.5 px-3">累计终审通过 / 建档</th>
-                <th className="py-2.5 px-3">当前独立 / 已入职</th>
-                <th className="py-2.5 px-3">当前独立人员转正周期</th>
-                <th className="py-2.5 px-3">{historicalExitLabel}</th>
-                <th className="py-2.5 px-3">平均体验课转化</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-(--border-subtle)">
-              {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目数据" /></td></tr>}
-              {data.projectComparison.map((p) => (
-                <tr key={p.project}>
-                  <td className="py-2.5 px-3"><ProjectBadge project={p.project} size="sm" /></td>
-                  <td className="py-2.5 px-3">{p.total}</td>
-                  <td className="py-2.5 px-3 font-semibold text-brand">
-                    {p.admissions.confirmed}/{p.total} · {p.passRate == null ? "—" : p.passRate + "%"}
-                    {p.admissions.unverified > 0 && <div className="text-muted">另有 {p.admissions.unverified} 人待核验</div>}
-                  </td>
-                  <td className="py-2.5 px-3 font-semibold text-(--growth-text)">
-                    {p.regularized}/{p.onboarded} · {p.regRate == null ? "—" : p.regRate + "%"}
-                  </td>
-                  <td className="py-2.5 px-3 font-semibold text-secondary">
-                    {p.avgDaysToRegularize !== null && p.avgDaysToRegularize !== undefined
-                      ? `${p.avgDaysToRegularize}天`
-                      : "-"}
-                  </td>
-                  <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{p.shortChurnCount}</td>
-                  <td className="py-2.5 px-3 font-bold">
-                    {p.avgConversion != null ? `${p.avgConversion}%` : "-"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </BentoCard>
-
-        <BentoCard className="min-w-0 space-y-3">
-          <h2 className="font-bold text-(--page-text)">导师团队带教概况</h2>
-          <div className="space-y-2.5 text-xs">
-            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师数据" />}
-            {data.mentorSummary.map((m) => (
-              <div key={m.name} className="space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="font-semibold text-(--page-text)">
-                    {m.name} <ProjectBadge project={m.project} size="xs" />
-                  </span>
-                  <span className="text-muted">
-                    在带 {m.active}/{m.maxCapacity} · 当前独立 {m.regularized}
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
-                  <div
-                    className={`h-full rounded-full ${
-                      m.active >= m.maxCapacity ? "bg-(--danger-color)" : "bg-(--brand-color)"
-                    }`}
-                    style={{
-                      width: `${Math.min(100, Math.round((m.active / m.maxCapacity) * 100))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </BentoCard>
-      </div>
-
-      {/* 招聘渠道与转正周期 */}
-      <BentoCard className="min-w-0 space-y-3 overflow-x-auto">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-bold text-(--page-text)">
-            各招聘渠道入职与当前阶段
-            <InfoTip
-              label="渠道统计说明"
-              content={`按建档人数计算当前独立阶段占比，项目表按已入职人数计算，不能直接对比。当前独立阶段人员从入职到获批转正平均用时 ${data.avgDaysToRegularize == null ? "暂无数据" : `${data.avgDaysToRegularize} 天`}${data.orgBenchmarks?.orgAvgDaysToRegularize != null ? `（全线平均 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）` : ""}。`}
-            />
-          </h2>
-        </div>
-        <table className="w-full min-w-[720px] text-left text-xs border-collapse">
-          <thead>
-            <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
-              <th className="py-2.5 px-3">招聘渠道</th>
-              <th className="py-2.5 px-3">建档</th>
-              <th className="py-2.5 px-3">本轮有入营记录</th>
-              <th className="py-2.5 px-3">已入职</th>
-              <th className="py-2.5 px-3">当前独立</th>
-              <th className="py-2.5 px-3">当前独立 / 建档</th>
-              <th className="py-2.5 px-3">{observedExitLabel}</th>
-              <th className="py-2.5 px-3">平均转化率</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-(--border-subtle)">
-            {!(data.channelPerformance || []).length && <tr><td colSpan={8}><EmptyState compact illustration="compass" title="暂无渠道数据" /></td></tr>}
-            {(data.channelPerformance || []).map((c) => (
-              <tr key={c.channel}>
-                <td className="py-2.5 px-3 font-bold text-(--page-text)">{c.channel}</td>
-                <td className="py-2.5 px-3">{c.total}</td>
-                <td className="py-2.5 px-3">{c.enrolled}</td>
-                <td className="py-2.5 px-3">{c.onboarded}</td>
-                <td className="py-2.5 px-3 font-semibold text-(--growth-text)">{c.regularized}</td>
-                <td className="py-2.5 px-3 font-extrabold text-brand">
-                  {c.effectiveRegRate}%
-                </td>
-                <td className="py-2.5 px-3 font-semibold text-(--danger-text)">{c.shortChurn}</td>
-                <td className="py-2.5 px-3">
-                  {c.avgConversion != null ? `${c.avgConversion}%` : "-"}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </BentoCard>
-      </div>
-
-      {/* 历史离职分析与原因排行 */}
-      <div className={`grid grid-cols-1 lg:grid-cols-3 gap-6 ${roleOrder.history}`}>
-        <BentoCard>
-          <h2 className="font-bold text-(--page-text) mb-4">历史离职在职时长分布</h2>
-          {formattedWindows.length ? <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={formattedWindows} margin={{ bottom: 8, left: -16, right: 12 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
-                <XAxis dataKey="shortLabel" interval={0} {...chartAxis} />
-                <YAxis allowDecimals={false} {...chartAxis} />
-                <Tooltip {...chartTooltip} />
-                <Bar dataKey="count" name="离职人数" fill="var(--chart-primary)" radius={[8, 8, 0, 0]} barSize={40} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无时长数据" />}
-        </BentoCard>
-
-        <BentoCard className="min-w-0 overflow-x-auto space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold text-(--page-text) flex items-center gap-1.5 text-sm">
-              <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
-              历史离职人员分布
-            </h2>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--warm-soft) text-(--warm-text) border border-(--warm-border) font-semibold">
-              仅统计已离职人员
-            </span>
-          </div>
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
-                <th className="py-2 px-2">学校标签</th>
-                <th className="py-2 px-2">离职</th>
-                <th className="py-2 px-2">{exitLabel}</th>
-                <th className="py-2 px-2">占比</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-(--border-subtle)">
-              {!data.crossBySchool.length && <tr><td colSpan={4}><EmptyState compact illustration="compass" title="暂无学校数据" /></td></tr>}
-              {data.crossBySchool.map((row) => (
-                <tr key={row.schoolTag}>
-                  <td className="py-2 px-2 font-bold text-(--page-text)">{row.schoolTag}</td>
-                  <td className="py-2 px-2">{row.totalChurn}</td>
-                  <td className="py-2 px-2 font-bold text-(--danger-text)">{row.shortChurn}</td>
-                  <td className="py-2 px-2 font-bold">{row.shortShareWithinChurn}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </BentoCard>
-
-        <BentoCard>
-          <h2 className="font-bold text-(--page-text) mb-4">离职原因排行</h2>
-          <div className="space-y-3">
-            {!data.topReasons.length && <EmptyState compact illustration="compass" title="暂无原因数据" />}
-            {data.topReasons.map((r, idx) => (
-              <div key={r.reason} className="space-y-1 text-xs">
-                <div className="flex justify-between">
-                  <span className="font-semibold text-secondary">
-                    0{idx + 1} {displayText(r.reason)}
-                  </span>
-                  <span className="font-bold text-(--page-text)">{r.count} 人</span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-(--brand-color)"
-                    style={{ width: `${Math.round((r.count / maxReason) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </BentoCard>
-      </div>
-      </div>
-      </>}
 
       <ModalPortal open={Boolean(removeMetricTarget)} onClose={closeRemoveMetric} maxWidth="max-w-md">
         {removeMetricTarget && (
@@ -2921,6 +2772,129 @@ export default function AnalyticsPage() {
           );
         })()}
       </ModalPortal>
+
+      <SlideDrawer
+        open={aiDrawerOpen && view !== "research" && view !== "hiring"}
+        onClose={() => setAiDrawerOpen(false)}
+        title="成长分析助手"
+        maxWidth="max-w-2xl"
+      >
+        <AiGrowthAssistantPanel
+          embedded
+          project={projectFilter}
+          cohortId={cohortFilter}
+          cohortName={data.filters?.cohorts.find((c) => c.id === cohortFilter)?.name ?? ""}
+          startDate={startDate}
+          endDate={endDate}
+          scope={scope}
+        />
+      </SlideDrawer>
+
+      <SlideDrawer
+        open={incompleteDrawerOpen}
+        onClose={() => setIncompleteDrawerOpen(false)}
+        title="待补资料"
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按待补资料筛选">
+            {["全部", ...missingCounts.map(([label]) => label)].map((label) => {
+              const active = activeMissingFilter === label;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setMissingFilter(label);
+                    setShowAllIncomplete(false);
+                  }}
+                  className={`rounded-full border px-2.5 py-1 font-semibold transition-colors ${
+                    active
+                      ? "border-(--brand-color) bg-(--brand-soft) text-brand"
+                      : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  {label}
+                  <span className="ml-1 font-normal tabular-nums text-muted">
+                    {label === "全部"
+                      ? incompleteTeachers.length
+                      : missingCounts.find(([itemLabel]) => itemLabel === label)?.[1] ?? 0}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
+            <table className="report-table">
+              <thead>
+                <tr>
+                  <th>姓名 / 编号</th>
+                  <th>项目</th>
+                  <th>当前阶段</th>
+                  <th>待补项</th>
+                  <th className="w-24 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleIncomplete.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-4 text-center text-muted">
+                      这项资料都已补齐。
+                    </td>
+                  </tr>
+                ) : visibleIncomplete.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <div className="font-semibold text-(--page-text)">{item.name}</div>
+                      {item.candidateCode && (
+                        <div className="text-xs text-muted">{item.candidateCode}</div>
+                      )}
+                    </td>
+                    <td>
+                      <ProjectBadge project={item.project} size="xs" />
+                    </td>
+                    <td className="whitespace-nowrap">{displayStageLabel(item.stage, "staff")}</td>
+                    <td>
+                      <div className="flex flex-wrap gap-1">
+                        {item.missing.map((label) => (
+                          <span
+                            key={`${item.id}-${label}`}
+                            className="rounded-md border border-(--warm-border) bg-(--warm-soft) px-1.5 py-0.5 text-xs text-(--warm-text)"
+                          >
+                            {label}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="text-right">
+                      <Link
+                        href={`/teachers/${item.id}`}
+                        className="font-semibold text-brand hover:underline whitespace-nowrap"
+                      >
+                        去补录 →
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {filteredIncomplete.length > 10 && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAllIncomplete((value) => !value)}
+                className="rounded-full px-3 py-1 text-xs font-semibold text-secondary transition-colors hover:text-brand"
+              >
+                {showAllIncomplete ? "仅看前 10 条" : `查看全部 ${filteredIncomplete.length} 人`}
+              </button>
+            </div>
+          )}
+        </div>
+      </SlideDrawer>
     </PageWrapper>
   );
 }
