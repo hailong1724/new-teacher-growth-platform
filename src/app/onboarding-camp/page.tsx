@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CohortBadge, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, ProjectBadge, useScopedFilters } from "@/components/ui/ScopeBadges";
 import Link from "next/link";
 import {
   Award,
@@ -37,6 +37,7 @@ import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   ScoreStepper,
   SegmentedTabs,
   SelectField,
@@ -44,6 +45,13 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
+import {
+  CompactScopeInline,
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 import {
   PROJECTS,
   DEFAULT_ONBOARDING_SCHEDULE,
@@ -933,170 +941,121 @@ export default function OnboardingCampPage() {
   };
 
   return (
-    <PageWrapper className="space-y-5">
-      <div
-        role="note"
-        className="surface-brand-soft flex min-w-0 items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
-      >
-        <Info className="mt-0.5 size-3.5 shrink-0 text-brand" aria-hidden="true" />
-        <p className="min-w-0 break-words">
-          岗前训练营为可选专题活动，不作为入职与项目带教的前置条件；进行中与历史营期数据完整保留。
-        </p>
-      </div>
-
-      {/* Hero + Camp Selector + 4-Day Journey */}
-      <div className="hero-aurora p-6 lg:p-7 text-white">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-extrabold tracking-tight flex items-center gap-2">
-              <Flame className="w-6 h-6" aria-hidden="true" /> 岗前成长训练营
-            </h1>
-            <p className="text-sm text-white/85 mt-1">
-              {camp && !openCamp ? "本期已结营。可以查看记录，不再安排新活动、提交听课、加分或兑换。" :
-                "选择岗前营期，查看课表、签到、兑换和赛课成绩。入营和参训不会代办入职。"}
-            </p>
-          </div>
-          {camp && (
-            <div className="bg-(--surface-card)/12 border border-white/20 rounded-2xl px-4 py-3 text-xs space-y-1.5">
-              {campBadge}
-              <div className="text-white/85">
-                {camp.startDate} ~ {camp.endDate} · 运营负责人：{camp.opsOwnerName || "待指定"}
-              </div>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
-                  camp.status === "进行中"
-                    ? "bg-(--surface-card) text-brand"
-                    : "bg-(--surface-card)/20 border border-white/25 text-white"
-                }`}
-              >
-                {camp.status === "进行中" ? "✓" : "◦"} {camp.status}
+    <StandardListPage
+      bare
+      className="space-y-3"
+      header={{
+        title: "岗前训练营",
+        icon: <Flame className="w-5 h-5 text-brand" aria-hidden="true" />,
+        infoTip:
+          "岗前训练营为可选专题活动，不作为入职与项目带教的前置条件；进行中与历史营期数据完整保留。" +
+          (camp && !openCamp
+            ? "本期已结营，可查看记录，不再安排新活动、提交听课、加分或兑换。"
+            : "选择岗前营期查看课表、签到、积分与赛课成绩。") +
+          (ownOnly ? "当前仅显示你自己的记录，积分与赛课成绩不作全营排名。" : ""),
+        meta: camp ? (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            {campBadge}
+            <span className="text-[11px] text-muted tabular-nums">
+              {camp.startDate} ~ {camp.endDate} · 运营：{camp.opsOwnerName || "待指定"}
+            </span>
+          </span>
+        ) : undefined,
+        actions: (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <CohortPicker
+              cohorts={campCohortOptions}
+              value={campId}
+              onChange={(nextId) => load(nextId)}
+              allowAll={false}
+              projectFilter="全部"
+              ariaLabel="切换岗前营期"
+              placeholder="搜营期名称（如 秋季二期）或日期"
+              emptyText="未找到匹配的岗前营期，可尝试输入营期名称或开营日期。"
+              selectLabel="请选择岗前营期"
+            />
+            {refreshing && (
+              <span role="status" className="text-[11px] font-semibold text-secondary">
+                正在更新…
               </span>
-            </div>
-          )}
-        </div>
-
-        <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {[
-            ownOnly ? { icon: Users, label: "我的战队", value: myEnrollment?.teamName || "待安排" }
-              : { icon: Users, label: "可见营员", value: `${enrollments.length} 人` },
-            { icon: Coins, label: "累计获得", value: `${totalEarnedAll} 分` },
-            ownOnly ? { icon: Ticket, label: "我的 PASS 卡", value: myEnrollment?.hasPassCard ? "已持有" : "暂无" }
-              : { icon: Ticket, label: "PASS 卡持有", value: `${passCardHolders} 人` },
-            { icon: CheckCircle2, label: "已确认听课", value: `${confirmedObservations} 次` },
-          ].map((m) => (
-            <div key={m.label} className="rounded-xl border border-white/20 bg-(--surface-card)/10 px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/75">
-                <m.icon className="w-3.5 h-3.5" aria-hidden="true" /> {m.label}
-              </div>
-              <div className="mt-0.5 text-lg font-extrabold tabular-nums">{m.value}</div>
-            </div>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 mt-5">
-          <CohortPicker
-            cohorts={campCohortOptions}
-            value={campId}
-            onChange={(nextId) => load(nextId)}
-            allowAll={false}
-            projectFilter="全部"
-            ariaLabel="切换岗前营期"
-            placeholder="搜营期名称（如 秋季二期）或日期"
-            emptyText="未找到匹配的岗前营期，可尝试输入营期名称或开营日期。"
-            selectLabel="请选择岗前营期"
+            )}
+            {(data?.camps || []).length === 0 && (
+              <span className="text-xs font-semibold text-secondary">
+                暂无岗前营期
+              </span>
+            )}
+            {canManage && (
+              <>
+                <button
+                  type="button"
+                  onClick={openCreateCamp}
+                  className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 新建营期
+                </button>
+                {camp && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErr("");
+                        setCampEditMode("edit");
+                        setCampForm({
+                          name: camp.name,
+                          startDate: camp.startDate,
+                          endDate: camp.endDate,
+                          status: camp.status,
+                          opsOwnerName: camp.opsOwnerName,
+                        });
+                        setShowCampModal(true);
+                      }}
+                      className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> 编辑
+                    </button>
+                    <button
+                      type="button"
+                      disabled={camp.status === "已结营"}
+                      onClick={() => { setErr(""); setShowEnroll(true); }}
+                      className="btn-primary-glow inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" /> {camp.status === "已结营" ? "已结营" : "添加营员"}
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        ),
+      }}
+      tabs={
+        camp ? (
+          <SegmentedTabs
+            id="onboarding-camp-tabs"
+            size="sm"
+            ariaLabel="岗前训练营模块"
+            value={tab}
+            onChange={setTab}
+            options={TABS.filter(t => !ownOnly || (t.key !== "overview" && t.key !== "roster")).map((t) => ({
+              value: t.key,
+              label: t.label,
+              icon: <t.icon className="w-3.5 h-3.5" aria-hidden="true" />,
+            }))}
           />
-          {refreshing && (
-            <span role="status" className="text-[11px] font-semibold text-white/85">
-              正在更新…
-            </span>
-          )}
-          {(data?.camps || []).length === 0 && (
-            <span className="text-xs font-semibold text-white/85">
-              暂无岗前营期，可先新建一个营期。
-            </span>
-          )}
-          {canManage && (
-            <>
-              <button
-                type="button"
-                onClick={openCreateCamp}
-                className="px-3 py-2 rounded-xl bg-(--surface-card) text-brand text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--surface-card)/85"
-              >
-                <Plus className="w-3.5 h-3.5" /> 新建岗前营期
-              </button>
-              {camp && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setErr("");
-                      setCampEditMode("edit");
-                      setCampForm({
-                        name: camp.name,
-                        startDate: camp.startDate,
-                        endDate: camp.endDate,
-                        status: camp.status,
-                        opsOwnerName: camp.opsOwnerName,
-                      });
-                      setShowCampModal(true);
-                    }}
-                    className="px-3 py-2 rounded-xl bg-(--surface-card)/15 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--surface-card)/25"
-                  >
-                    <Pencil className="w-3.5 h-3.5" /> 编辑岗前营期
-                  </button>
-                  <button
-                    type="button"
-                    disabled={camp.status === "已结营"}
-                    onClick={() => { setErr(""); setShowEnroll(true); }}
-                    className="px-3 py-2 rounded-xl bg-(--warm-color) text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-(--warm-color)/85 disabled:opacity-50"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" /> {camp.status === "已结营" ? "已结营" : "添加新师入营"}
-                  </button>
-                </>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Dynamic Journey stepper matched to current camp schedule */}
-        {schedule.length > 0 && (
-          <ol className="snap-strip gap-2.5 mt-5 lg:gap-3 lg:overflow-x-visible" aria-label={`共 ${schedule.length} 天营期旅程`}>
-            {schedule.map((day, idx) => {
-              const style = JOURNEY_STEPS[idx % JOURNEY_STEPS.length];
-              const Icon = style.icon;
-              return (
-                <React.Fragment key={day.dayKey}>
-                  {idx > 0 && (
-                    <li
-                      aria-hidden="true"
-                      className="mt-[1.85rem] hidden w-3 -mx-1.5 self-start border-t-2 border-dashed border-white/40 lg:block"
-                    />
-                  )}
-                  <li className="min-w-[13.5rem] max-w-[80vw] rounded-2xl border border-white/20 bg-(--surface-card)/10 px-3.5 py-3 lg:min-w-0 lg:flex-1 lg:text-center">
-                    <div className="flex items-center gap-2.5 lg:flex-col lg:gap-2">
-                      <span className="grid size-9 shrink-0 place-items-center rounded-full border border-white/35 bg-[color-mix(in_oklab,white_22%,var(--brand-color))] shadow-sm lg:mx-auto">
-                        <Icon className="w-4 h-4" aria-hidden="true" />
-                      </span>
-                      <div className="min-w-0 lg:w-full">
-                        <div className="text-sm font-extrabold leading-tight">
-                          {day.title || `第 ${idx + 1} 天`}
-                          <span className="ml-1.5 text-[10px] font-semibold text-white/70">
-                            {day.dateLabel ? `${day.dateLabel}` : `第 ${idx + 1} 天`}
-                          </span>
-                        </div>
-                        <div className="text-[11px] leading-snug text-white/85 mt-0.5">
-                          {day.theme || style.hint}
-                        </div>
-                      </div>
-                    </div>
-                  </li>
-                </React.Fragment>
-              );
-            })}
-          </ol>
-        )}
-      </div>
-
+        ) : undefined
+      }
+      toolbar={
+        camp && !ownOnly ? (
+          <FilterToolbar onReset={resetScope} resetActive={project !== "全部"}>
+            <CompactScopeInline
+              projects={availableProjects}
+              projectValue={project}
+              onProjectChange={setProject}
+            />
+          </FilterToolbar>
+        ) : undefined
+      }
+    >
       {err && !confirmModal && !showBatchCheckin && (
         <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
           {err}
@@ -1112,16 +1071,11 @@ export default function OnboardingCampPage() {
         <BentoCard padding="none">
           <EmptyState
             illustration="garden"
-            title="还没有岗前营期"
-            description={
-              canManage
-                ? "点击「新建岗前营期」，系统将自动载入 4 天课表与三次兑换窗口。"
-                : "请等待师训运营团队开营并入营后，再来查看课表、积分与赛课信息。"
-            }
+            title="暂无营期"
             action={
               canManage ? (
                 <button type="button" onClick={openCreateCamp} className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold cursor-pointer">
-                  <Plus className="w-3.5 h-3.5 inline mr-1" /> 新建岗前营期
+                  <Plus className="w-3.5 h-3.5 inline mr-1" /> 新建营期
                 </button>
               ) : undefined
             }
@@ -1129,41 +1083,18 @@ export default function OnboardingCampPage() {
         </BentoCard>
       ) : (
         <>
-          {ownOnly ? (
-            <p className="text-sm text-secondary">这里仅显示你自己的记录，积分和赛课成绩不作全营排名。</p>
-          ) : (
-            <div className="space-y-2.5">
-              {project !== "全部" && (
-                <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs">
-                  <span className="font-semibold">
-                    当前按「{project}」项目筛选营员、积分与赛课记录
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setProject("全部")}
-                    className="btn-secondary px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    切回全部项目
-                  </button>
-                </div>
-              )}
-              <ScopeFilterBar
-                projects={availableProjects} projectValue={project} projectCounts={projectCounts}
-                onProjectChange={setProject} onResetAll={resetScope} allowCohortGroup={false}
-              />
-            </div>
-          )}
-          {/* Tabs */}
-          <SegmentedTabs
-            id="onboarding-camp-tabs"
-            ariaLabel="岗前训练营模块"
-            value={tab}
-            onChange={setTab}
-            options={TABS.filter(t => !ownOnly || (t.key !== "overview" && t.key !== "roster")).map((t) => ({
-              value: t.key,
-              label: t.label,
-              icon: <t.icon className="w-3.5 h-3.5" aria-hidden="true" />,
-            }))}
+          <CompactStatStrip
+            ariaLabel="岗前训练营概览"
+            items={[
+              ownOnly
+                ? { key: "team", label: "我的战队", value: myEnrollment?.teamName || "待安排", tone: "brand" }
+                : { key: "enrolled", label: "在营人数", value: enrollments.length, unit: "人", tone: "brand" },
+              { key: "earned", label: "累计积分", value: totalEarnedAll, unit: "分", tone: "success" },
+              ownOnly
+                ? { key: "pass", label: "PASS 卡", value: myEnrollment?.hasPassCard ? "已持有" : "暂无", tone: "warm" }
+                : { key: "pass", label: "PASS 卡", value: passCardHolders, unit: "人", tone: "warm" },
+              { key: "obs", label: "已确认听课", value: confirmedObservations, unit: "次" },
+            ]}
           />
 
           {/* 全员参训总表 */}
@@ -1174,8 +1105,8 @@ export default function OnboardingCampPage() {
                   <Users className="h-4 w-4 text-brand" aria-hidden="true" />
                   全员参训总表
                 </h2>
-                <span className="text-[11px] text-muted">
-                  共 {filteredRoster.length} / {enrollments.length} 位营员 · 出勤列按当前营期日程动态生成
+                <span className="text-[11px] tabular-nums text-muted">
+                  共 {filteredRoster.length} / {enrollments.length} 位
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1207,27 +1138,12 @@ export default function OnboardingCampPage() {
                     </option>
                   ))}
                 </SelectField>
-                <SelectField
-                  aria-label="按项目筛选营员"
-                  value={project}
-                  onChange={(e) => setProject(e.target.value)}
-                  wrapperClassName="max-w-full"
-                  className="!w-auto max-w-full !py-1.5 text-xs font-medium"
-                >
-                  <option value="全部">全部项目</option>
-                  {availableProjects.map((item) => (
-                    <option key={item} value={item}>
-                      {item}
-                    </option>
-                  ))}
-                </SelectField>
               </div>
               {enrollments.length === 0 ? (
                 <EmptyState
                   compact
                   illustration="caught-up"
                   title="暂无营员"
-                  description={canManage ? "点击「添加新师入营」批量入营" : "等待运营批量入营"}
                 />
               ) : filteredRoster.length === 0 ? (
                 <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
@@ -1379,12 +1295,20 @@ export default function OnboardingCampPage() {
 
               <BentoCard className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                  <h2 className="flex items-center gap-1.5 text-sm font-bold">
                     <CalendarCheck className="w-4 h-4 text-brand" aria-hidden="true" /> 每日出勤
+                    <InfoTip
+                      label="出勤说明"
+                      content={
+                        openCamp
+                          ? "北京时间当天可自签，每天计 5 分。补签或更正请找营期统筹。"
+                          : "本期已结营，原出勤有误请找营期统筹核对。"
+                      }
+                    />
                   </h2>
-                  <span className="text-[11px] text-muted">
-                    {!ownOnly && `共 ${enrollments.length} 位学员 · `}{openCamp ? "北京时间当天可自签，每天计 5 分。补签或更正请找营期统筹。" : "已结营。原出勤有误请找营期统筹核对。"}
-                  </span>
+                  {!ownOnly && (
+                    <span className="text-[11px] tabular-nums text-muted">共 {enrollments.length} 位学员</span>
+                  )}
                 </div>
                 {enrollments.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -1420,7 +1344,6 @@ export default function OnboardingCampPage() {
                     compact
                     illustration="caught-up"
                     title="暂无营员"
-                    description={canManage ? "点击「添加新师入营」批量入营" : "等待运营批量入营"}
                   />
                 ) : filteredAttendance.length === 0 ? (
                   <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
@@ -1505,33 +1428,14 @@ export default function OnboardingCampPage() {
                         </tbody>
                       </table>
                     </div>
-                    {attendanceTotalPages > 1 && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-secondary">
-                        <span className="tabular-nums">
-                          第 {(safeAttendancePage - 1) * PAGE_SIZE + 1}–{Math.min(safeAttendancePage * PAGE_SIZE, filteredAttendance.length)} 位 / 共 {filteredAttendance.length} 位
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={safeAttendancePage <= 1}
-                            onClick={() => setAttendancePage((p) => Math.max(1, p - 1))}
-                            className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
-                          >
-                            上一页
-                          </button>
-                          <span className="font-semibold tabular-nums">
-                            {safeAttendancePage} / {attendanceTotalPages}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={safeAttendancePage >= attendanceTotalPages}
-                            onClick={() => setAttendancePage((p) => Math.min(attendanceTotalPages, p + 1))}
-                            className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
-                          >
-                            下一页
-                          </button>
-                        </div>
-                      </div>
+                    {filteredAttendance.length > 0 && (
+                      <TablePaginationFooter
+                        total={filteredAttendance.length}
+                        page={safeAttendancePage}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setAttendancePage}
+                        unitLabel="位"
+                      />
                     )}
                   </>
                 )}
@@ -1560,7 +1464,6 @@ export default function OnboardingCampPage() {
                 <EmptyState
                   illustration="garden"
                   title="暂无听课任务"
-                  description="运营或带教导师创建周末入班听课任务后，将在这里流转心得与确认。"
                 />
               ) : (
                 <div className="space-y-2.5">
@@ -1660,8 +1563,7 @@ export default function OnboardingCampPage() {
                   <BentoCard padding="none" className="col-span-full">
                     <EmptyState
                       illustration="caught-up"
-                      title="暂无战队积分数据"
-                      description="营员入营并获得积分后，战队榜将在这里点亮。"
+                      title="暂无战队榜"
                     />
                   </BentoCard>
                 ) : (
@@ -1728,8 +1630,7 @@ export default function OnboardingCampPage() {
                   <EmptyState
                     compact
                     illustration="caught-up"
-                    title="暂无个人积分数据"
-                    description="签到与作业加分后将在此汇总。"
+                    title="暂无个人积分"
                   />
                 ) : filteredLeaderboard.length === 0 ? (
                   <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
@@ -1785,33 +1686,14 @@ export default function OnboardingCampPage() {
                         </tbody>
                       </table>
                     </div>
-                    {leaderboardTotalPages > 1 && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-secondary">
-                        <span className="tabular-nums">
-                          第 {(safeLeaderboardPage - 1) * PAGE_SIZE + 1}–{Math.min(safeLeaderboardPage * PAGE_SIZE, filteredLeaderboard.length)} 位 / 共 {filteredLeaderboard.length} 位
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={safeLeaderboardPage <= 1}
-                            onClick={() => setLeaderboardPage((p) => Math.max(1, p - 1))}
-                            className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
-                          >
-                            上一页
-                          </button>
-                          <span className="font-semibold tabular-nums">
-                            {safeLeaderboardPage} / {leaderboardTotalPages}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={safeLeaderboardPage >= leaderboardTotalPages}
-                            onClick={() => setLeaderboardPage((p) => Math.min(leaderboardTotalPages, p + 1))}
-                            className="btn-secondary !px-3 !py-1 text-xs font-semibold disabled:opacity-40"
-                          >
-                            下一页
-                          </button>
-                        </div>
-                      </div>
+                    {filteredLeaderboard.length > 0 && (
+                      <TablePaginationFooter
+                        total={filteredLeaderboard.length}
+                        page={safeLeaderboardPage}
+                        pageSize={PAGE_SIZE}
+                        onPageChange={setLeaderboardPage}
+                        unitLabel="位"
+                      />
                     )}
                   </>
                 )}
@@ -1833,24 +1715,9 @@ export default function OnboardingCampPage() {
                     { value: "redemptions", label: "兑换记录" },
                   ]}
                 />
-                <span className="text-xs text-secondary">积分兑换为可选活动，按需查看即可。</span>
               </div>
               {rewardsView === "points" && (
                 <div className="space-y-5">
-              {openCamp && (canManage || (isMentorRole && can("record_mentorship"))) && enrollments.length > 0 && (
-                <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs">
-                  <span className="font-semibold">
-                    看到营员表现亮眼？可以直接记一次表扬加分，让成长被看见。
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => { setErr(""); setShowPointForm(true); }}
-                    className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" /> 表扬加分
-                  </button>
-                </div>
-              )}
               {myEnrollment && (
                 <div className="surface-brand-soft p-3.5 rounded-xl border text-xs flex flex-wrap items-center gap-3">
                   <span className="font-bold">我的积分钱包：</span>
@@ -1864,15 +1731,25 @@ export default function OnboardingCampPage() {
                 </div>
               )}
               <BentoCard className="space-y-3">
-                <h2 className="font-bold text-sm flex items-center gap-1.5">
-                  <Coins className="w-4 h-4 text-brand" aria-hidden="true" /> 积分明细
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <Coins className="w-4 h-4 text-brand" aria-hidden="true" /> 积分明细
+                  </h2>
+                  {openCamp && (canManage || (isMentorRole && can("record_mentorship"))) && enrollments.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => { setErr(""); setShowPointForm(true); }}
+                      className="btn-primary-glow inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" /> 表扬加分
+                    </button>
+                  )}
+                </div>
                 {pointLogs.length === 0 ? (
                   <EmptyState
                     compact
                     illustration="caught-up"
                     title="暂无积分明细"
-                    description="出勤、作业与听课确认的积分都会记录在此。"
                   />
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
@@ -2019,7 +1896,6 @@ export default function OnboardingCampPage() {
                     compact
                     illustration="caught-up"
                     title="暂无兑换记录"
-                    description="三次兑换窗口开启后，兑换记录会显示在这里。"
                   />
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
@@ -2102,7 +1978,6 @@ export default function OnboardingCampPage() {
                       compact
                       illustration="garden"
                       title="暂无赛课成绩"
-                      description="评委提交展课与磨课服务评分后，成绩会显示在这里。"
                     />
                   ) : (
                     <div className="overflow-x-auto">
@@ -2445,11 +2320,6 @@ export default function OnboardingCampPage() {
               />
             </div>
           </div>
-          {campEditMode === "create" && (
-            <p className="text-muted text-[11px] leading-relaxed">
-              将自动载入 四天课表（播种→破土→含苞→绽放）与三次积分兑换窗口。
-            </p>
-          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -2486,9 +2356,13 @@ export default function OnboardingCampPage() {
                 </option>
               ))}
             </SelectField>
-            <p className="self-end text-xs leading-5 text-secondary">
-              本轮录用确认后可以提前安排入营，新师仍显示为「{displayStageLabel("待入职")}」。办理入职时，仍在营的新师将进入「{displayStageLabel("岗前培训中")}」。
-            </p>
+            <span className="self-end inline-flex items-center gap-1 text-xs text-secondary">
+              入营说明
+              <InfoTip
+                label="入营说明"
+                content={`本轮录用确认后可以提前安排入营，新师仍显示为「${displayStageLabel("待入职")}」。办理入职时，仍在营的新师将进入「${displayStageLabel("岗前培训中")}」。`}
+              />
+            </span>
           </div>
           <div className="space-y-2">
             <div className="relative">
@@ -2548,8 +2422,7 @@ export default function OnboardingCampPage() {
               <EmptyState
                 compact
                 illustration="caught-up"
-                title="暂无可入营新师"
-                description={`可添加处于${["待入职", "岗前培训中", "项目试用期", "独立阶段"].map((stage) => displayStageLabel(stage)).join("、")}且尚未加入本营的新师。`}
+                title="暂无可入营"
               />
             ) : filteredEligibleTeachers.length === 0 ? (
               <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
@@ -2999,6 +2872,6 @@ export default function OnboardingCampPage() {
           </Link>
         </div>
       )}
-    </PageWrapper>
+    </StandardListPage>
   );
 }
