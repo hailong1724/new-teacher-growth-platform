@@ -43,6 +43,36 @@ function parseEnabledSectionKeys(
   };
 }
 
+const MENTORSHIP_TEMPLATE_SCENES = ["rehearsal", "inspection"] as const;
+
+function validateMentorshipTemplateFamily(
+  family: { scene: string; project: string },
+  teacherProject: string
+): string | null {
+  if (!(MENTORSHIP_TEMPLATE_SCENES as readonly string[]).includes(family.scene)) {
+    return "磨课与督课只能使用磨课或课检场景的评分模板。";
+  }
+  const templateProject = String(family.project ?? "").trim();
+  const targetProject = String(teacherProject ?? "").trim();
+  if (templateProject && templateProject !== targetProject) {
+    return "所选评分模板不适用于该新师所在项目。";
+  }
+  return null;
+}
+
+function normalizedScorePct(
+  scorePct: number | null | undefined,
+  score: number | null | undefined
+): number | null {
+  if (scorePct !== null && scorePct !== undefined && Number.isFinite(scorePct)) {
+    return scorePct;
+  }
+  if (score !== null && score !== undefined && Number.isFinite(score)) {
+    return clampPct(score);
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const user = await getSessionUser();
@@ -219,6 +249,10 @@ export async function POST(req: NextRequest) {
       if (!templateRow.isPublished) {
         return NextResponse.json({ error: "评分模板版本尚未发布" }, { status: 400 });
       }
+      const familyError = validateMentorshipTemplateFamily(templateRow.family, teacher.project);
+      if (familyError) {
+        return NextResponse.json({ error: familyError }, { status: 400 });
+      }
       const hydrated = hydrateTemplateVersionFromRow(templateRow);
       if (!hydrated) {
         return NextResponse.json({ error: "评分模板内容不完整，无法评分" }, { status: 400 });
@@ -283,11 +317,12 @@ export async function POST(req: NextRequest) {
     } else if (numericScore !== null && !Number.isNaN(numericScore) && numericScore < 75) {
       autoReasons.push("督课/磨课评分低于75分");
     }
+    const currentScorePct = normalizedScorePct(scorePct, numericScore);
+    const prevScorePct = normalizedScorePct(prevMentorLog?.scorePct, prevMentorLog?.score);
     if (
-      numericScore !== null &&
-      !Number.isNaN(numericScore) &&
-      prevMentorLog?.score != null &&
-      prevMentorLog.score - numericScore >= 10
+      currentScorePct !== null &&
+      prevScorePct !== null &&
+      prevScorePct - currentScorePct >= 10
     ) {
       autoReasons.push("较上次评分骤降≥10分");
     }
@@ -573,6 +608,27 @@ export async function PATCH(req: NextRequest) {
         body.templateVersionId !== undefined ||
         body.itemScores !== undefined ||
         body.enabledSectionKeys !== undefined;
+      const existingTemplateVersionId = existing.templateVersionId ?? "";
+      if (existingTemplateVersionId) {
+        if (body.templateVersionId !== undefined && !templateVersionIdInput) {
+          return NextResponse.json(
+            { error: "已绑定评分模板的记录不能清除模板绑定。" },
+            { status: 400 }
+          );
+        }
+        if (body.rubricScores !== undefined && body.rubricScores !== null) {
+          return NextResponse.json(
+            { error: "不能同时提交模板分项评分与旧版 5 维分项评分。" },
+            { status: 400 }
+          );
+        }
+        if (body.rubricScores === null && !hasTemplateInput) {
+          return NextResponse.json(
+            { error: "已使用评分模板的记录不能清除模板绑定或回退旧版评分。" },
+            { status: 400 }
+          );
+        }
+      }
       if (hasTemplateInput) {
         const targetTemplateId = templateVersionIdInput || existing.templateVersionId || "";
         if (!targetTemplateId) {
@@ -594,6 +650,13 @@ export async function PATCH(req: NextRequest) {
         if (!templateRow.isPublished) {
           return NextResponse.json({ error: "评分模板版本尚未发布" }, { status: 400 });
         }
+        const familyError = validateMentorshipTemplateFamily(
+          templateRow.family,
+          existing.teacher.project
+        );
+        if (familyError) {
+          return NextResponse.json({ error: familyError }, { status: 400 });
+        }
         const hydrated = hydrateTemplateVersionFromRow(templateRow);
         if (!hydrated) {
           return NextResponse.json({ error: "评分模板内容不完整，无法评分" }, { status: 400 });
@@ -611,7 +674,7 @@ export async function PATCH(req: NextRequest) {
         if (templateAlert) {
           templateAlertReason = `评分低于模板预警线（${hydrated.alertThresholdPct}%）`;
         }
-      } else if (body.rubricScores !== undefined) {
+      } else if (body.rubricScores !== undefined && !existingTemplateVersionId) {
         templateVersionId = null;
         sectionScoresJson = "";
         const rubric = validateRubricScores(
@@ -738,10 +801,12 @@ export async function PATCH(req: NextRequest) {
       } else if (numericScore !== null && numericScore < 75) {
         autoReasons.push("督课/磨课评分低于75分");
       }
+      const currentScorePct = normalizedScorePct(scorePct, numericScore);
+      const prevScorePct = normalizedScorePct(prevMentorLog?.scorePct, prevMentorLog?.score);
       if (
-        numericScore !== null &&
-        prevMentorLog?.score != null &&
-        prevMentorLog.score - numericScore >= 10
+        currentScorePct !== null &&
+        prevScorePct !== null &&
+        prevScorePct - currentScorePct >= 10
       ) {
         autoReasons.push("较上次评分骤降≥10分");
       }

@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
+import {
+  getScopedProjects,
+  getSessionUser,
+  hasGlobalTeacherScope,
+  userHasPermission,
+  userHasRole,
+  type SessionUser,
+} from "@/lib/auth";
 import { normalizeRoles } from "@/lib/domain";
 import { mentorDirectory, mentorRecipient } from "@/lib/formal-mentorship";
 import { prisma } from "@/lib/prisma";
@@ -14,6 +21,33 @@ type Context = { params: Promise<{ id: string }> };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function operatorProjectScope(user: SessionUser): string[] | null {
+  if (hasGlobalTeacherScope(user)) return null;
+  const allowed = user.projects ?? [];
+  if (userHasRole(user, "sys_admin")) return allowed;
+  const scoped = getScopedProjects(user);
+  if (scoped === null) return allowed;
+  return scoped.filter((project) => allowed.includes(project));
+}
+
+function recordsOutsideProjectScope(
+  records: Array<{
+    project?: string | null;
+    teacher?: { project?: string | null } | null;
+  }>,
+  scope: string[] | null
+): boolean {
+  if (scope === null) return false;
+  return records.some((record) => {
+    const recordProject = String(record.project ?? "").trim();
+    const teacherProject = String(record.teacher?.project ?? "").trim();
+    return (
+      (recordProject !== "" && !scope.includes(recordProject)) ||
+      (teacherProject !== "" && !scope.includes(teacherProject))
+    );
+  });
 }
 
 export async function POST(req: NextRequest, context: Context) {
@@ -42,6 +76,11 @@ export async function POST(req: NextRequest, context: Context) {
       return NextResponse.json({ error: "课检场次不存在" }, { status: 404 });
     }
 
+    const scopedProjects = operatorProjectScope(user);
+    if (recordsOutsideProjectScope(session.records, scopedProjects)) {
+      return NextResponse.json({ error: "无权推送非管辖项目的课检反馈" }, { status: 403 });
+    }
+
     const body = await req.json().catch(() => ({}));
     const payload = isRecord(body) ? body : {};
     const requestedTeacherIds: string[] = Array.isArray(payload.teacherIds)
@@ -65,13 +104,32 @@ export async function POST(req: NextRequest, context: Context) {
         ? Array.from(new Set(requestedTeacherIds))
         : Array.from(groups.keys());
 
+    // 先校验全部待推送教师的项目归属，避免部分推送后再返回 403。
+    const extraTeacherIds = targetTeacherIds.filter((teacherId) => !groups.has(teacherId));
+    const extraTeachers = extraTeacherIds.length
+      ? await prisma.teacherProfile.findMany({
+          where: { id: { in: extraTeacherIds } },
+          select: { id: true, name: true, project: true },
+        })
+      : [];
+    const extraTeacherMap = new Map(extraTeachers.map((teacher) => [teacher.id, teacher]));
+    if (scopedProjects !== null) {
+      for (const teacher of extraTeachers) {
+        const project = String(teacher.project ?? "").trim();
+        if (project !== "" && !scopedProjects.includes(project)) {
+          return NextResponse.json(
+            { error: "无权推送非管辖项目教师的课检反馈" },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const pushedAt = businessDate();
     const results: Array<{
       teacherId: string;
       teacherName: string;
-      feedback: string;
       notified: boolean;
-      mentorUserId: string | null;
       reason?: string;
     }> = [];
 
@@ -80,10 +138,8 @@ export async function POST(req: NextRequest, context: Context) {
       if (!records || records.length === 0) {
         results.push({
           teacherId,
-          teacherName: "",
-          feedback: "",
+          teacherName: extraTeacherMap.get(teacherId)?.name ?? "",
           notified: false,
-          mentorUserId: null,
           reason: "该教师不在本次课检场次中",
         });
         continue;
@@ -129,15 +185,16 @@ export async function POST(req: NextRequest, context: Context) {
         skipReason = "新师尚未分配当前在带导师";
       }
 
-      await prisma.$transaction(async (tx) => {
-        await tx.qualityInspectionRecord.updateMany({
-          where: { sessionId: session.id, teacherId },
-          data: {
-            mentorSummaryFeedback: feedback,
-            feedbackPushedAt: pushedAt,
-          },
-        });
-        if (mentorUserId) {
+      // 仅当有效导师账号存在且站内通知创建成功时，才写入 feedbackPushedAt。
+      if (mentorUserId) {
+        await prisma.$transaction(async (tx) => {
+          await tx.qualityInspectionRecord.updateMany({
+            where: { sessionId: session.id, teacherId },
+            data: {
+              mentorSummaryFeedback: feedback,
+              feedbackPushedAt: pushedAt,
+            },
+          });
           await tx.notification.create({
             data: {
               eventType: "inspection_feedback",
@@ -150,32 +207,30 @@ export async function POST(req: NextRequest, context: Context) {
               readByIdsJson: "[]",
             },
           });
-        }
-      });
+        });
+      }
 
       results.push({
         teacherId,
         teacherName,
-        feedback,
         notified: Boolean(mentorUserId),
-        mentorUserId,
         ...(skipReason ? { reason: skipReason } : {}),
       });
     }
 
     const pushedCount = results.filter((item) => item.notified).length;
-    const updatedSession =
-      pushedCount > 0
-        ? await prisma.qualityInspectionSession.update({
-            where: { id: session.id },
-            data: { status: "已汇总推送" },
-          })
-        : session;
+    const skippedCount = results.length - pushedCount;
+    if (pushedCount > 0) {
+      await prisma.qualityInspectionSession.update({
+        where: { id: session.id },
+        data: { status: "已汇总推送" },
+      });
+    }
 
     return NextResponse.json({
-      session: updatedSession,
-      results,
       pushedCount,
+      skippedCount,
+      results,
     });
   } catch (err) {
     console.error("POST /api/quality-inspections/[id]/push-feedback error:", err);

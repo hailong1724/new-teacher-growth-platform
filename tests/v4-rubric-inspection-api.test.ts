@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   aggregateInspectionTeacherFeedback,
@@ -12,6 +13,23 @@ import {
   DEFAULT_RUBRIC_T3_INSPECTION,
   validateRubricTemplateDraft,
 } from "../src/lib/rubric-template";
+
+const mentorshipSource = readFileSync(
+  new URL("../src/app/api/mentorship/route.ts", import.meta.url),
+  "utf8"
+);
+const inspectionListSource = readFileSync(
+  new URL("../src/app/api/quality-inspections/route.ts", import.meta.url),
+  "utf8"
+);
+const inspectionDetailSource = readFileSync(
+  new URL("../src/app/api/quality-inspections/[id]/route.ts", import.meta.url),
+  "utf8"
+);
+const pushFeedbackSource = readFileSync(
+  new URL("../src/app/api/quality-inspections/[id]/push-feedback/route.ts", import.meta.url),
+  "utf8"
+);
 
 test("sanitizeFeedbackForMentor 过滤过激与污名化原词，保留教学事实和改进行动", () => {
   const raw =
@@ -339,4 +357,124 @@ test("评分模板草稿校验拒绝缺分块、重复键、越界满分与非�
     false
   );
   assert.equal(validateRubricTemplateDraft({ ...base, alertThresholdPct: 101 }).ok, false);
+});
+
+test("B2 推送课检反馈校验场次与教师项目范围，响应仅返回摘要统计", () => {
+  assert.ok(pushFeedbackSource.includes("operatorProjectScope"));
+  assert.ok(pushFeedbackSource.includes("const allowed = user.projects ?? []"));
+  assert.ok(
+    pushFeedbackSource.includes("recordsOutsideProjectScope(session.records, scopedProjects)")
+  );
+  assert.ok(pushFeedbackSource.includes("无权推送非管辖项目教师的课检反馈"));
+  assert.ok(
+    pushFeedbackSource.includes("return NextResponse.json({\n      pushedCount,\n      skippedCount,\n      results,\n    });")
+  );
+  assert.equal(pushFeedbackSource.includes("session: updatedSession"), false);
+  assert.equal(pushFeedbackSource.includes("session: session"), false);
+  assert.equal(pushFeedbackSource.includes("feedback,\n        notified"), false);
+  assert.equal(pushFeedbackSource.includes("mentorUserId,\n        ...(skipReason"), false);
+});
+
+test("W2 仅当有效导师账号存在并成功写入站内通知时才标记已推送", () => {
+  assert.match(
+    pushFeedbackSource,
+    /if \(mentorUserId\) \{\s*await prisma\.\$transaction\(async \(tx\) => \{\s*await tx\.qualityInspectionRecord\.updateMany\([\s\S]*?feedbackPushedAt: pushedAt,[\s\S]*?await tx\.notification\.create\(/
+  );
+  assert.equal((pushFeedbackSource.match(/feedbackPushedAt:/g) ?? []).length, 1);
+  assert.ok(pushFeedbackSource.includes("带教导师账号不可用"));
+  assert.ok(pushFeedbackSource.includes("接收账号包含新师身份，已跳过推送"));
+  assert.ok(pushFeedbackSource.includes("未找到当前在带导师"));
+});
+
+test("B3 课检追加/查询/改状态均校验项目归属，记录项目强制取新师档案项目", () => {
+  assert.ok(inspectionListSource.includes("project: teacher.project"));
+  assert.equal(inspectionListSource.includes("recordInput.project"), false);
+  assert.ok(
+    inspectionListSource.includes(
+      "recordsOutsideProjectScope(existingSession.records ?? [], scopedProjects)"
+    )
+  );
+  assert.ok(inspectionDetailSource.includes("scopedProjects.includes(recordProject)"));
+  assert.ok(inspectionDetailSource.includes("scopedProjects.includes(teacherProject)"));
+  assert.ok(
+    inspectionDetailSource.includes("recordsOutsideProjectScope(session.records, scopedProjects)")
+  );
+  assert.ok(inspectionDetailSource.includes("即使只改场次状态"));
+});
+
+test("B6 已有模板版本的磨课记录编辑时禁止回退旧分支清除模板绑定", () => {
+  assert.ok(
+    mentorshipSource.includes(
+      'const existingTemplateVersionId = existing.templateVersionId ?? "";'
+    )
+  );
+  assert.ok(mentorshipSource.includes("已绑定评分模板的记录不能清除模板绑定"));
+  assert.ok(mentorshipSource.includes("已使用评分模板的记录不能清除模板绑定或回退旧版评分"));
+  assert.ok(mentorshipSource.includes("body.rubricScores !== undefined && !existingTemplateVersionId"));
+  const legacyStart = mentorshipSource.indexOf(
+    "body.rubricScores !== undefined && !existingTemplateVersionId"
+  );
+  const legacyEnd = mentorshipSource.indexOf("} else {", legacyStart);
+  assert.ok(legacyStart >= 0 && legacyEnd > legacyStart);
+  const legacyBranch = mentorshipSource.slice(legacyStart, legacyEnd);
+  assert.ok(legacyBranch.includes("templateVersionId = null"));
+  assert.ok(legacyBranch.includes('sectionScoresJson = ""'));
+});
+
+test("W3 分数骤降按归一化 scorePct 比较，70 分制 63 与 100 分制 85 不误判", () => {
+  const t3ClassroomOnly = scoreTemplateItems(
+    DEFAULT_RUBRIC_T3_INSPECTION,
+    {
+      c1_goal: 9,
+      c2_design: 9,
+      c3_flow: 9,
+      c4_language: 9,
+      c5_tools: 9,
+      c6_management: 9,
+      c7_interaction: 9,
+    },
+    ["classroom"]
+  );
+  assert.equal(t3ClassroomOnly.ok, true);
+  if (t3ClassroomOnly.ok) {
+    assert.equal(t3ClassroomOnly.computed.totalScore, 63);
+    assert.equal(t3ClassroomOnly.computed.effectiveMaxScore, 70);
+    assert.equal(t3ClassroomOnly.computed.scorePct, 90);
+  }
+  const t1 = scoreTemplateItems(DEFAULT_RUBRIC_T1_REHEARSAL, {
+    teachingGoal: 17,
+    contentDesign: 17,
+    materialsBoard: 17,
+    languageAccuracy: 17,
+    interactionMgmt: 17,
+  });
+  assert.equal(t1.ok, true);
+  if (t1.ok) {
+    assert.equal(t1.computed.totalScore, 85);
+    assert.equal(t1.computed.scorePct, 85);
+  }
+  // 原始分 85-63=22 看似骤降，但归一化后 90% -> 85% 仅下降 5 个百分点。
+  assert.equal(90 - 85 >= 10, false);
+  assert.ok(mentorshipSource.includes("normalizedScorePct"));
+  assert.ok(mentorshipSource.includes("prevScorePct - currentScorePct >= 10"));
+  assert.equal(mentorshipSource.includes("prevMentorLog.score - numericScore"), false);
+});
+
+test("W4 磨课/课检校验模板场景与项目归属，追加课检强制使用场次模板版本", () => {
+  assert.ok(
+    mentorshipSource.includes(
+      'const MENTORSHIP_TEMPLATE_SCENES = ["rehearsal", "inspection"] as const;'
+    )
+  );
+  assert.ok(mentorshipSource.includes("validateMentorshipTemplateFamily"));
+  assert.ok(mentorshipSource.includes("所选评分模板不适用于该新师所在项目"));
+  assert.ok(
+    inspectionListSource.includes(
+      'const INSPECTION_TEMPLATE_SCENES = ["inspection", "parent_meeting"] as const;'
+    )
+  );
+  assert.ok(inspectionListSource.includes("validateInspectionTemplateFamily"));
+  assert.ok(inspectionListSource.includes("existingSession?.templateVersionId"));
+  assert.ok(inspectionListSource.includes("? existingSession.templateVersionId"));
+  assert.ok(inspectionListSource.includes(": requestedRecordTemplateId"));
 });
