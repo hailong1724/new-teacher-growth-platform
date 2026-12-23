@@ -1,3 +1,4 @@
+import { classHandoffs, isClassHandoff } from "./class-handoff";
 import {observationItems, observationScenes, settingsFor} from "./capabilities";
 import type { PracticeEvent } from "@prisma/client";
 import type { SessionUser } from "./auth";
@@ -17,7 +18,7 @@ export type ObservationRecord = Observation & {
 };
 export type PracticeData = {
   events: PracticeRecord[]; observations: ObservationRecord[]; revision: number;
-  project: string; classRole: string; mentorName: string; assignmentId: string;
+  project: string; classRole: string; mentorName: string; mentorAvailable?: boolean; assignmentId: string;
   today: string; onboardDate: string | null; mentor: boolean; lead: boolean; self: boolean;
 };
 export function projectLead(user: Pick<SessionUser, "projects" | "roles" | "permissions">, project: string) {
@@ -38,7 +39,7 @@ export type EventFields = Pick<PracticeRecord, "id" | "project" | "classRole" | 
   "occurredOn" | "category" | "dueDate" | "owner" | "revision">;
 export function courseState<T extends EventFields>(rows: T[]) {
   const reversed = new Set(rows.filter(e => e.kind === "撤销").map(e => e.relatedId));
-  const live = rows.filter(e => e.kind !== "撤销" && !reversed.has(e.id)).sort((a,b) => b.revision - a.revision);
+  const live = rows.filter(e => !isClassHandoff(e.kind) && e.kind !== "撤销" && !reversed.has(e.id)).sort((a,b) => b.revision - a.revision);
   const facts = live.filter(e => milestones.includes(e.kind));
   const last = live.find(e => !milestones.includes(e.kind));
   const task = last?.owner ? last : undefined;
@@ -59,17 +60,42 @@ export function courseState<T extends EventFields>(rows: T[]) {
   return { facts, task, waiting, visit };
 }
 
-export function practiceQueue(events: EventFields[], project: string, classRole: string, today: string) {
+export function practiceQueue(events: EventFields[], project: string, classRole: string, today: string, mentorAvailable = true) {
   const local = events.filter(e => e.project === project && e.classRole === classRole);
-  return courses.flatMap(course => {
+  const queue: PracticeQueue = courses.flatMap(course => {
     const { task, waiting, visit } = courseState(local.filter(e => e.course === course));
     if (!task && !visit && !waiting) return [];
-    return [{ course, owner: task?.owner || "项目", dueDate: task?.dueDate || "",
+    const fallback = task?.owner === "导师" && !mentorAvailable;
+    return [{ course, owner: fallback ? "项目" : task?.owner || "项目", dueDate: task?.dueDate || "",
       due: !!task && task.dueDate <= today, waiting, visit,
-      label: task ? task.kind === "导师反馈" ? "待项目复核" : task.category : visit ? "待安排回访" : "待安排试教" }];
-  }).sort((a,b) => Number(b.due) - Number(a.due) || a.dueDate.localeCompare(b.dueDate));
+      label: fallback ? "支持复查待接手" : task ? task.kind === "导师反馈" ? "待项目复核" : task.category : visit ? "待安排回访" : "待安排试教" }];
+  });
+  for (const { start, plan, receipt } of classHandoffs(local, project, classRole)) {
+    if (!plan.owner) continue;
+    const fallback = plan.owner === "导师" && !mentorAvailable;
+    queue.push({ course: start.course, handoffId: start.id, handoffNumber: start.revision, owner: fallback ? "项目" : plan.owner, dueDate: plan.dueDate,
+      helpRequested: receipt?.category === "需要帮助", due: plan.dueDate <= today, waiting: false, visit: false,
+      label: fallback ? "班级回访待接手" : plan.kind === "接班反馈" ? "接班待复核" : receipt?.category === "需要帮助" ? "接班需协助" : "班级回访" });
+  }
+  return queue.sort((a,b) => Number(b.due) - Number(a.due) ||
+    Number(!!b.helpRequested) - Number(!!a.helpRequested) || a.dueDate.localeCompare(b.dueDate));
 }
-export type PracticeQueue = ReturnType<typeof practiceQueue>;
+export type PracticeQueue = Array<{
+  course: string; owner: string; dueDate: string; due: boolean; waiting: boolean;
+  visit: boolean; label: string; handoffId?: string; handoffNumber?: number; helpRequested?: boolean;
+}>;
+
+export function practiceTitle(item: PracticeQueue[number]) {
+  const number = item.handoffNumber ? " · 交接单 " + item.handoffNumber : "";
+  const help = item.helpRequested && item.label !== "接班需协助" ? "接班需协助 · " : "";
+  return item.course + number + " · " + help + item.label;
+}
+
+export function practiceHref(teacherId: string, course: string, handoffId?: string) {
+  const path = teacherId ? "/teachers/" + encodeURIComponent(teacherId) + "?tab=mentor" : "/my-growth?view=practice";
+  return path + "&course=" + encodeURIComponent(course) +
+    (handoffId ? "&handoff=" + encodeURIComponent(handoffId) : "") + "#practice";
+}
 
 export function canRecordPractice(stage: string, onboard: string | null, today: string) {
   return ["岗前培训中", "项目试用期", "独立阶段"].includes(stage) &&

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { History, Layers, Plus, Send, Sliders, MessageCircle, X } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
@@ -18,6 +18,22 @@ import {
 } from "@/lib/module-flags";
 
 const TEACHING_RESOURCE_CATEGORIES = ["示范课", "备课包", "家长沟通", "入职指引"] as const;
+
+const BEIJING_MIN_FMT = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatBeijingMinute(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 16).replace("T", " ");
+  return BEIJING_MIN_FMT.format(d).replace(/\//g, "-");
+}
 
 interface AuditLog {
   id: string;
@@ -73,7 +89,7 @@ export default function SettingsRulesPage() {
   const [configAuditTotal, setConfigAuditTotal] = useState(0);
   const [webhookLogsTotal, setWebhookLogsTotal] = useState(0);
   const [testingWebhook, setTestingWebhook] = useState(false);
-  const [testWebhookMsg, setTestWebhookMsg] = useState("");
+  const [testWebhookResult, setTestWebhookResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [cfgMsg, setCfgMsg] = useState("");
   const [cfgErr, setCfgErr] = useState("");
   const [resources, setResources] = useState<TeachingResourceItem[]>([]);
@@ -96,6 +112,8 @@ export default function SettingsRulesPage() {
   const moduleFlagsDirty =
     savedModuleFlags !== null &&
     JSON.stringify(moduleFlags) !== JSON.stringify(savedModuleFlags);
+  const moduleFlagsDirtyRef = useRef(false);
+  moduleFlagsDirtyRef.current = moduleFlagsDirty;
 
   const loadConfig = useCallback((scope: "all" | "config" | "resources" | "logs" = "all") => {
     return fetch("/api/config")
@@ -136,9 +154,12 @@ export default function SettingsRulesPage() {
           };
           setConfig(loaded);
           setSavedConfig(loaded);
-          const loadedFlags = normalizeModuleFlags(d.moduleFlags);
-          setModuleFlags(loadedFlags);
-          setSavedModuleFlags(loadedFlags);
+          // 仅全量加载或模块开关无未保存改动时才同步模块开关，避免覆盖用户草稿
+          if (scope === "all" || !moduleFlagsDirtyRef.current) {
+            const loadedFlags = normalizeModuleFlags(d.moduleFlags);
+            setModuleFlags(loadedFlags);
+            setSavedModuleFlags(loadedFlags);
+          }
         }
         if (scope === "all" || scope === "resources") {
           const list = d.config?.teachingResources ?? d.teachingResources;
@@ -247,6 +268,7 @@ export default function SettingsRulesPage() {
       if (res.ok) {
         setSavedConfig(config);
         setCfgMsg("规则配置已保存并生效。");
+        window.dispatchEvent(new Event("platform-config-changed"));
         await loadConfig("config");
       } else {
         setCfgErr(data.error?.replace(/字典/g, "选项") || "保存失败");
@@ -282,7 +304,8 @@ export default function SettingsRulesPage() {
       const savedFlags = normalizeModuleFlags(data.moduleFlags);
       setModuleFlags(savedFlags);
       setSavedModuleFlags(savedFlags);
-      setModuleFlagsMsg("平台运行模式与模块开关已保存，刷新页面后即可看到导航变化。");
+      setModuleFlagsMsg("平台运行模式与模块开关已保存，导航与入口已同步更新。");
+      window.dispatchEvent(new Event("platform-config-changed"));
       await loadConfig("logs");
     } catch {
       setModuleFlagsErr("暂时无法确认保存结果，请刷新页面核对。");
@@ -301,7 +324,7 @@ export default function SettingsRulesPage() {
   };
 
   const handleTestWebhook = async () => {
-    setTestWebhookMsg("");
+    setTestWebhookResult(null);
     setTestingWebhook(true);
     try {
       const res = await fetch("/api/notifications", {
@@ -314,12 +337,16 @@ export default function SettingsRulesPage() {
         }),
       });
       const data = await res.json();
-      setTestWebhookMsg(res.ok && data.status === "sent"
-        ? "测试消息已发送，请在群聊中查看。"
-        : "测试消息未发送，请检查机器人类型和接收地址。");
+      const ok = res.ok && data.status === "sent";
+      setTestWebhookResult({
+        ok,
+        text: ok
+          ? "测试消息已发送，请在群聊中查看。"
+          : "测试消息未发送，请检查机器人类型和接收地址。",
+      });
       loadConfig("logs");
     } catch {
-      setTestWebhookMsg("暂时无法确认发送结果，请查看群聊。");
+      setTestWebhookResult({ ok: false, text: "暂时无法确认发送结果，请查看群聊或稍后重试。" });
     } finally {
       setTestingWebhook(false);
     }
@@ -381,20 +408,58 @@ export default function SettingsRulesPage() {
   };
 
   const handleSaveResources = async () => {
-    setSavingResources(true);
     setResourceMsg("");
     setResourceErr("");
+    let nextResources = resources;
+    let mergedDraft = false;
+    const draftTitle = resourceDraft.title.trim();
+    const draftUrl = resourceDraft.url.trim();
+    const draftDesc = resourceDraft.desc.trim();
+    if (draftTitle || draftUrl || draftDesc) {
+      if (!draftTitle || draftTitle.length > 60) {
+        setResourceErr("草稿框中还有未添加到列表的内容：资源名称须为 1–60 字，请补全或清空后再保存。");
+        return;
+      }
+      if (!/^https?:\/\//i.test(draftUrl)) {
+        setResourceErr("草稿框中还有未添加到列表的内容：链接必须以 http:// 或 https:// 开头，请补全或清空后再保存。");
+        return;
+      }
+      if (draftDesc.length > 120) {
+        setResourceErr("草稿框中还有未添加到列表的内容：一句话说明最多 120 字，请修改或清空后再保存。");
+        return;
+      }
+      const item: TeachingResourceItem = {
+        id: editingResourceId || `res-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title: draftTitle,
+        category: resourceDraft.category,
+        project: resourceDraft.project || "全部",
+        url: draftUrl,
+        desc: draftDesc,
+      };
+      nextResources = editingResourceId
+        ? resources.map((r) => (r.id === editingResourceId ? item : r))
+        : [...resources, item];
+      mergedDraft = true;
+    }
+
+    setSavingResources(true);
     try {
       const res = await fetch("/api/config", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ teachingResources: resources }),
+        body: JSON.stringify({ teachingResources: nextResources }),
       });
       const data = await res.json();
       if (res.ok) {
         const list = data.config?.teachingResources ?? data.teachingResources;
         if (Array.isArray(list)) setResources(list);
-        setResourceMsg("教学资源链接已保存，新师现在可以查看。");
+        else setResources(nextResources);
+        if (mergedDraft) resetResourceDraft();
+        setResourceMsg(
+          mergedDraft
+            ? "已将草稿框内容合并入列表并保存，新师现在可以查看。"
+            : "教学资源链接已保存，新师现在可以查看。"
+        );
         loadConfig("logs");
       } else {
         setResourceErr(data.error || "保存失败");
@@ -499,8 +564,8 @@ export default function SettingsRulesPage() {
                       hint: "从第 5 周起，天数越短，越早提醒导师补交记录。" },
                     { key: "shortChurnDays", label: "入职稳定期观察天数", min: 7, max: 365,
                       hint: "决定人才分析中统计入职后多少天内的离职情况。" },
-                    { key: "pointsThreshold", label: "标准营达标积分（分）", min: 0, max: 100,
-                      hint: "培训期次未单独设置时，按此分值判断积分是否达标。" },
+                    { key: "pointsThreshold", label: "标准营达标积分（分）", min: 1, max: 55,
+                      hint: "培训期次未单独设置时，按此分值判断积分是否达标（范围 1–55 分，上限 55 分）。" },
                     { key: "maxRetrainRounds", label: "最多可再次培训的次数", min: 0, max: 5,
                       hint: "限制每位新师再次参加培训的次数，填 0 表示不安排。" },
                   ] as const).map(({ key, label, min, max, hint }) => (
@@ -747,9 +812,14 @@ export default function SettingsRulesPage() {
                     </div>
                   </div>
 
-                  {testWebhookMsg && (
-                    <div className="p-2 rounded-lg surface-subtle text-xs font-semibold text-secondary">
-                      {testWebhookMsg}
+                  {testWebhookResult && (
+                    <div
+                      role={testWebhookResult.ok ? "status" : "alert"}
+                      className={`p-2 rounded-lg border text-xs font-semibold ${
+                        testWebhookResult.ok ? "surface-growth-soft" : "surface-danger-soft"
+                      }`}
+                    >
+                      {testWebhookResult.text}
                     </div>
                   )}
 
@@ -830,7 +900,7 @@ export default function SettingsRulesPage() {
                     </div>
                     <div className="text-[10px] text-muted">
                       {wl.platform === "wecom" ? "企业微信" : wl.platform === "dingtalk" ? "钉钉" : "通用群消息"} · {WEBHOOK_EVENT_LABELS[wl.eventType] || "群消息"} ·{" "}
-                      {wl.createdAt.slice(0, 16).replace("T", " ")}
+                      {formatBeijingMinute(wl.createdAt)}
                     </div>
                   </div>
                 ))}
@@ -863,7 +933,7 @@ export default function SettingsRulesPage() {
                       .replace(/短离/g, "入职稳定期").replace(/导师督办/g, "带教跟进提醒")
                       .replace(/签发/g, "生成")}</div>
                     <div className="text-[11px] text-muted mt-1">
-                      {l.createdAt.slice(0, 16).replace("T", " ")}
+                      {formatBeijingMinute(l.createdAt)}
                     </div>
                   </div>
                 ))}
@@ -958,6 +1028,14 @@ export default function SettingsRulesPage() {
             }
             label="新师端聚焦成长看板"
             description="新师首页只保留成长看板，减少无关入口。"
+          />
+          <TactileCheckbox
+            checked={moduleFlags.probationReview}
+            onChange={(checked) =>
+              setModuleFlags((prev) => ({ ...prev, probationReview: checked }))
+            }
+            label="阶段评估与转正审批页签"
+            description="关闭后档案详情页隐藏转正审批页签，仅保留成长与带教记录；历史审批数据完整保留，随时可重新开启。"
           />
         </div>
 

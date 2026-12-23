@@ -1,7 +1,7 @@
 import { growthSummary } from "../src/lib/growth";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildQueue, outcome, previousMonth, supervisionDelay, type DashboardTeacher } from "../src/lib/workbench";
+import { followUpPage, buildQueue, outcome, previousMonth, supervisionDelay, type DashboardTeacher } from "../src/lib/workbench";
 
 const t: DashboardTeacher = {
   id: "1", name: "测试新师", project: "科学素养", stage: "项目试用期", onboardDate: "2026-01-01",
@@ -100,4 +100,68 @@ test("同月客诉覆盖排除当月新入职与离职，漏填可同时有已�
   assert.equal(view.expected.length,3);
   assert.deepEqual(view.complaints.map(x=>x.id),["2"]);
   assert.deepEqual(view.gaps.map(x=>x.id),["1","2"]);
+});
+
+test("导师接收后尚无练习时项目能看到，安排后或已有达成记录时不重复提醒", () => {
+  const plan = {received:true, open:0, completed:0, due:0, pending:0};
+  const has = (status: Partial<typeof plan>) => buildQueue([{...t, growthSummary:{...plan,...status}}],opts)[0].keys.has("firstPractice");
+  assert.equal(has({}),true);
+  assert.equal(has({received:false}),false);
+  assert.equal(has({open:1}),false);
+  assert.equal(has({completed:1}),false);
+  assert.equal(buildQueue([{...t,stage:"待入职",mentorId:null,bookingBlocked:true}],opts).length,0);
+});
+
+test("两班同课型时，项目动作定位到本人负责的交接单，按约定日期排序", () => {
+  const entry = { course: "常规课", owner: "项目", label: "班级回访", waiting: false, due: true, visit: false };
+  const practiceQueue = [
+    { ...entry, owner:"导师", dueDate:"2026-03-29", handoffId:"mentor" },
+    { ...entry, dueDate:"2026-03-30", handoffId:"class/a?x", handoffNumber:9 },
+  ];
+  const [row] = buildQueue([{...t, practiceQueue}], {...opts, managePractice:true});
+  const links = row.actions.filter(a => ["recheck","support"].includes(a.key));
+  assert.equal(links.length,2);
+  assert.equal(new URL(links.find(a => a.mine)!.href,"http://localhost").searchParams.get("handoff"),"class/a?x");
+  assert.match(links.find(a => !a.mine)!.href,/handoff=mentor/);
+  assert.equal(new URL(links[0].href,"http://localhost").hash,"#practice");
+});
+
+test("同为待我处理，今天和已到期的回访按约定日排在未来事项之前", () => {
+  const item = (id:string, date:string) => ({...t, id, practiceQueue:[{
+    course:"常规课", label:"班级回访", owner:"项目", due:date<=opts.today, dueDate:date, visit:false, waiting:false,
+  }]});
+  const rows = buildQueue([item("以后","2026-04-10"),item("今天",opts.today),item("之前","2026-03-29")],
+    {...opts, managePractice:true});
+  assert.deepEqual(rows.map(r => r.teacher.id), ["之前","今天","以后"]);
+});
+
+test("长名单按当前筛选分页，调整项目或关键词回到首页，返回档案列表时恢复原页", () => {
+  const roster = Array.from({length:33}, (_,i) => i + 1);
+  const saved = {scope:"全部", page:3};
+  const third = followUpPage(roster, "全部", saved);
+  assert.deepEqual(third.items,[21,22,23,24,25,26,27,28,29,30]);
+  assert.equal(third.totalPages,4);
+  assert.equal(followUpPage(roster,"另一个项目",saved).page,1);
+  assert.deepEqual(followUpPage(roster.slice(0,12),"全部",saved).items,[11,12]);
+  assert.deepEqual(followUpPage([], "全部",saved).items,[]);
+  assert.equal(followUpPage(roster,"全部",{scope:"全部",page:NaN}).page,1);
+});
+
+test("实际入职日期未核实的新师不标为待首次带教", () => {
+  for (const onboardDate of [null,"2026-02-30","2027-01-01"]) {
+    const row = buildQueue([{...t,onboardDate}],opts)[0];
+    assert.equal(row.keys.has("overdue"),false);
+  }
+  assert.equal(buildQueue([t],opts)[0].keys.has("overdue"),true);
+});
+
+test("项目需协助包含接班求助，同人只列一次，不改变导师负责事项的权限",()=>{
+  const task={course:"常规课",owner:"导师",dueDate:"2026-04-10",due:false,visit:false,waiting:false,
+    label:"接班需协助",handoffId:"one",helpRequested:true};
+  const rows=buildQueue([t,{...t,id:"help",practiceQueue:[task,{...task,handoffId:"two"}]}],{...opts,managePractice:true});
+  assert.equal(rows[0].teacher.id,"help");
+  assert.equal(rows.filter(r=>r.keys.has("assist")).length,1);
+  assert.ok(!rows[0].keys.has("mine"));
+  assert.equal(rows[0].practice.length,2);
+  assert.ok(!rows[0].actions.some(a=>a.label==="处理协助"));
 });

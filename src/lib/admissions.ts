@@ -93,7 +93,8 @@ export async function applyAdmissionGateDecision(
     return { ok: false, status: 403, error: "无权审批此候选人" };
   }
 
-  if (input.gate !== "hr" && !["通过", "不通过", "二培"].includes(input.decision)) {
+  if (input.gate === "hr" ? !["通过", "退回补资料", "核验备注"].includes(input.decision)
+    : !["通过", "不通过", "二培"].includes(input.decision)) {
     return { ok: false, status: 400, error: "此审批环节不支持人力核验操作" };
   }
   const stale = {ok:false, status:409, error:"学员状态已变化，请刷新后重试"} as const;
@@ -418,7 +419,7 @@ export async function applyAdmissionGateDecision(
     }
     const finalNote = review.pendingSupplement
       ? (input.supplementResolution === "仍有疑问" ? hrDisputePrefix : "补件已补齐：") + verifyNote
-      : verifyNote || (review.hrReviewId && teacher.hrVerifyNote) || "入职基础档案、教资与意向校区核验完整";
+      : verifyNote || (review.hrReviewId && teacher.hrVerifyNote) || "";
     const updated = await commitDecision("通过", {
       stage: "待校长终审", admissionGate: "principal",
       hrVerifiedBy: user.name, hrVerifiedAt: nowTime, hrVerifyNote: finalNote,

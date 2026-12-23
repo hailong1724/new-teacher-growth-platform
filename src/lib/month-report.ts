@@ -13,7 +13,13 @@ export const counts=[
 ] as const;
 type Measure=typeof measures[number];
 type Numeric=Measure["count"|"base"|"rate"]|typeof counts[number][0];
-export type MonthData=Pick<TeachingMetrics,Numeric|"complaintSummary"|"parentFeedback"|"period">;
+export type MonthData=Pick<TeachingMetrics,Numeric|"complaintSummary"|"parentFeedback"|"period"> & {
+  classCount?: number | null;
+  campusCount?: number | null;
+  commuteCampuses?: string;
+  longRenewalRate?: number | null;
+  shortToLongRate?: number | null;
+};
 export function validMonth(period:string) {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
 }
@@ -43,7 +49,14 @@ export function monthForm(period:string, m?:MonthData) {
     result[d.count]=String(m?.[d.count]??"");
     result[d.rate]=m?.[d.base]==null ? String(m?.[d.rate]??"") : "";
   }
-  return {...result,period,complaintSummary:m?.complaintSummary??"",parentFeedback:m?.parentFeedback??""} as Record<string,string>;
+  for(const key of ["classCount","campusCount","longRenewalRate","shortToLongRate"] as const) {
+    const value=m?.[key];
+    result[key]=value==null ? "" : String(value);
+  }
+  return {
+    ...result,period,commuteCampuses:m?.commuteCampuses??"",
+    complaintSummary:m?.complaintSummary??"",parentFeedback:m?.parentFeedback??"",
+  } as Record<string,string>;
 }
 const blank=(v:unknown)=>v==null || (typeof v==="string" && !v.trim());
 function read(v:unknown,rate=false) {
@@ -79,6 +92,29 @@ export function parseReport(raw:Record<string,unknown>,sheet=false,today=busines
     data[d.count]=base===0?0:count;
     data[d.base]=base;
     data[d.rate]=base===null?rate:calculated;
+  }
+  for(const [key,label] of [["classCount","课头数"],["campusCount","跨校区数"]] as const) {
+    const value=sheet?raw[label]??raw[key]:raw[key];
+    if(sheet?blank(value):value===undefined) continue;
+    const n=read(value);
+    if(Number.isNaN(n)) return {error:label+"应为非负整数"};
+    data[key]=n;
+  }
+  for(const [key,label] of [["longRenewalRate","长续班率"],["shortToLongRate","短续长率"]] as const) {
+    const value=sheet?raw[label]??raw[key]:raw[key];
+    if(sheet?blank(value):value===undefined) continue;
+    const n=read(value,true);
+    if(Number.isNaN(n)) return {error:label+"应为 0–100 之间的百分比"};
+    data[key]=n;
+  }
+  {
+    const value=sheet?raw["涉及校区"]??raw.commuteCampuses:raw.commuteCampuses;
+    if(!(sheet?blank(value):value===undefined)) {
+      if(value!==null && typeof value==="object") return {error:"涉及校区应为文本"};
+      const text=String(value??"").trim();
+      if(text.length>80) return {error:"涉及校区不能超过 80 字"};
+      data.commuteCampuses=text;
+    }
   }
   for(const [key,label] of [["complaintSummary","客诉摘要"],["parentFeedback","家长反馈"]] as const) {
     const val=sheet?raw[label]??(key==="complaintSummary"?raw["客诉具体情况"]:undefined):raw[key];

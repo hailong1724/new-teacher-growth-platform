@@ -72,11 +72,15 @@ try {
   const training = await session("yundan");
   const hr = await session("wangxinrui");
   const { id } = await db.teacherProfile.findFirstOrThrow({ where: { stage: "待入职" } });
-  await prepareApprovedFixture(id);
   const { id: campId } = await db.onboardingCamp.findFirstOrThrow({ where: { status: "进行中" } });
   const teacher = () => db.teacherProfile.findUniqueOrThrow({ where: { id } });
   const before = await director("analytics");
   const enroll = { action: "enroll_teachers", teacherIds: [id], campId, moveToCampStage: true };
+  assert.ok(!(await training("onboarding-camp")).eligibleTeachers.some(t => t.id === id));
+  await training("onboarding-camp", "POST", enroll, 400);
+  assert.equal(await db.onboardingEnrollment.count({where:{teacherId:id,campId}}),0);
+  await prepareApprovedFixture(id);
+  assert.ok((await training("onboarding-camp")).eligibleTeachers.some(t => t.id === id));
   await training("onboarding-camp", "POST", enroll, 201);
   assert.equal((await teacher()).stage, "待入职");
   const after = await director("analytics");
@@ -259,6 +263,8 @@ try {
   await verifyMentorAttempt({ base, db });
   const { verifyDossierInteraction } = await import("./dossier-interaction-flow.mjs");
   await verifyDossierInteraction({ db, session, director, hr });
+  await verifyHandoffSources(session);
+  await verifyLifecycleTasks({session, hr, supervisor, director});
   if (drill) verifyRollback(drill);
 } finally {
   await stopFixture(server);
@@ -277,6 +283,44 @@ async function prepareApprovedFixture(teacherId) {
     teacherId, round:trainingRound, gate:"principal", decision:"通过", comment:"隔离验收入职正例",
     actorId:principal.id, actorName:principal.name, actorRole:principal.role,
   }});
+}
+
+async function verifyHandoffSources(session) {
+  // 独立组装本项目的导师、学员和报名，避免依赖其他用例中人员的改派或离职状态。
+  const { mentorProfileId:mentorId } = await db.user.findUniqueOrThrow({where:{username:"liujiayi"}});
+  const { password } = await db.user.findUniqueOrThrow({where:{username:"linxiaoqing"}});
+  const { id:cohortId } = await db.cohort.create({data:{
+    name:"交接用新期",startDate:"2026-01-01",endDate:"2026-01-03",status:"已结营"}});
+  const {id:teacherId,trainingRound:round}=await db.teacherProfile.create({data:{
+    candidateCode:"handoff-fixture",name:"合成交接",gender:"-",age:22,hometown:"-",university:"-",schoolTag:"普通本科",
+    education:"本科",major:"-",majorCategory:"艺术其他",graduationYear:2025,certStatus:"已持证",channel:"内推",
+    project:"双语故事",stage:"项目试用期",onboardDate:"2026-01-04",cohortId,mentorId,
+    user:{create:{username:"handoff-learner",name:"合成交接",role:"new_teacher",password,project:"双语故事"}},
+  }});
+  const mentor=await session("liujiayi"), learner=await session("handoff-learner");
+  await db.preServiceEnrollment.create({data:{
+    teacherId, cohortId, round, uniqueKey:teacherId+"-"+cohortId+"-"+round, status:"完成",
+  }});
+  for (const [batch, improvements] of [[cohortId, "本期练习"], ["previous", "调期前的旧练习"]]) {
+    await db.finalExamRecord.create({data:{teacherId, round, cohortId:batch, improvements,
+      judgeName:"合成评委", teachingForm:"合格", teachingContent:"合格", teachingState:"合格", grade:"B+",result:"通过"}});
+  }
+  for (const name of ["练习甲","练习乙","已取消"]) {
+    const {id:campId} = await db.onboardingCamp.create({data:{name,startDate:"2026-01-01",endDate:"2026-01-03"}});
+    await db.onboardingEnrollment.create({data:{teacherId,campId,uniqueKey:campId+"_"+teacherId,
+      status:name==="已取消"?"已取消预排":"已结营"}});
+    await db.contestScore.create({data:{teacherId,campId,judgeName:"合成评委", demoScore:80,
+      serviceScore:80,totalScore:80,improvements:name}});
+  }
+  const path = "teachers/"+teacherId+"/growth";
+  const {handoff} = await mentor(path);
+  assert.ok(handoff.examFocus.includes("本期练习"));
+  assert.deepEqual(handoff.publicExam, {strengths:[],focus:[]});
+  assert.ok(!handoff.examFocus.includes("调期前的旧练习"));
+  const focus=handoff.camps.flatMap(c=>c.focus);
+  assert.ok(focus.includes("练习甲") && focus.includes("练习乙") && !focus.includes("已取消"));
+  assert.equal((await learner(path)).handoff, undefined);
+  console.log("PASS 交接只取本期终试，合并多个岗前营反馈并排除取消预排");
 }
 
 async function verifyGrowth(session, supervisor, director, transfer) {
@@ -306,15 +350,24 @@ async function verifyGrowth(session, supervisor, director, transfer) {
   assert.equal(await db.handoffReceipt.count({ where: { teacherId: lin } }), 1);
   const summary = async () => (await supervisor("teachers")).teachers.find(t => t.id === lin).growthSummary;
   assert.equal((await summary()).received, true);
+  assert.equal((await learner("teachers/" + lin)).teacher.growthEvidence.received,true);
   const create = { action: "create", assignmentId, source: "终试反馈", title: "课堂指令清晰",
     practice: "指令后请学生复述", criterion: "连续三次复述准确", dueDate: today };
   await mentor(path, "POST", { ...create, dueDate: "1999-02-29" }, 400);
   const { id: goalId } = await mentor(path, "POST", create, 201);
+  const myPractice=async()=> (await learner("notifications")).todos.find(t=>t.id==="todo-my-practice");
+  const toReview=async()=> (await mentor("notifications")).todos.find(t=>t.id==="todo-mentor-verify");
+  assert.equal((await myPractice())?.count,1);
+  assert.match((await myPractice()).linkUrl,/my-growth.*growth-plan/);
+  await mentor(path,"POST",create,409);
+  assert.equal((await learner(path)).goals.length,1);
   const submit = { action: "submit", goalId, version: 1, note: "三次复述中有一次遗漏" };
   await learner(path, "POST", { ...submit, note: " " }, 400);
   await mentor(path, "POST", submit, 403);
   await learner(path, "POST", submit);
   await learner(path, "POST", { ...submit, version: 2 }, 409);
+  assert.equal(await myPractice(),undefined);
+  assert.equal((await toReview())?.linkUrl,"/teachers/"+lin+"?tab=mentor#growth-plan");
   assert.equal((await summary()).pending, 1);
   assert.equal((await summary()).due, 1);
   const review = { action: "continue", assignmentId, version: 2, goalId, note: "拆分长句后再试", dueDate: "2099-09-19" };
@@ -326,15 +379,21 @@ async function verifyGrowth(session, supervisor, director, transfer) {
   await mentor(path, "POST", { ...review, logId: log.id });
   assert.equal((await summary()).due, 0);
   assert.equal((await summary()).nextDate, review.dueDate);
+  assert.equal(await toReview(),undefined);
+  assert.equal((await myPractice())?.count,1);
   await learner(path, "POST", { ...submit, version: 3, note: "三次均完整复述" });
   const done = { ...review, version: 4, action: "achieve", note: "听课验证，三次复述准确" };
   await mentor(path, "POST", done);
   await mentor(path, "POST", { ...done, version: 5 }, 409);
+  assert.equal(await myPractice(),undefined);
+  assert.equal(await toReview(),undefined);
   const history = (await learner(path)).goals[0];
   assert.deepEqual(history.events.map(e => e.action), ["制定目标", "提交练习", "继续练习", "提交练习", "已达成"]);
   assert.equal(history.source, undefined);
   assert.equal(history.events[2].logLabel, undefined);
   assert.match((await mentor(path)).goals[0].events[2].logLabel, /磨课记录/);
+  assert.match((await mentor(path)).goals[0].events[2].logLabel, /模拟练习/);
+  assert.equal((await learner("teachers/" + lin)).teacher.growthEvidence.taught,false);
   assert.equal((await summary()).completed, 1);
   assert.equal((await summary()).open, 0);
   const original = await db.teacherProfile.findUniqueOrThrow({ where: { id: lin } });
@@ -368,6 +427,7 @@ async function verifyGrowth(session, supervisor, director, transfer) {
   await mentor(path, "POST", create, 403);
   const next = await assignee(path);
   assert.equal(next.handoff.receipt, null);
+  assert.equal((await learner("teachers")).teachers.find(t=>t.id===lin).growthEvidence.received,false);
   assert.equal(next.goals.length, 2);
   await assignee(path, "POST", { ...ack, assignmentId: next.assignmentId });
   await assign("liujiayi");
@@ -442,11 +502,13 @@ async function verifyPractice(session, supervisor) {
   await put(mentor,{});
   await put(mentor,{ revision:0 },409);
   assert.equal((await person()).practiceQueue[0].waiting, true);
+  assert.equal((await person()).growthEvidence.taught,false);
   const solo = { kind:"首次独立授课", detail:"学生能完成任务，导师未接手" };
   await put(mentor,solo,403);
   await put(supervisor,{ ...solo, occurredOn:"2099-01-01" },400);
   await put(supervisor,{ ...solo, occurredOn:"2000-01-01" },400);
   await put(supervisor,solo);
+  assert.equal((await learner("teachers/"+teacherId)).teacher.growthEvidence.taught,true);
   await put(supervisor,solo,409);
   assert.equal((await person()).practiceQueue[0].visit,true);
   const schedule = { kind:"安排支持", category:"接班回访", owner:"导师", dueDate:today, detail:"陪课观察学生反馈" };
@@ -479,6 +541,66 @@ async function verifyPractice(session, supervisor) {
   assert.equal((await snapshot()).dates.solo, today);
   assert.deepEqual((await snapshot()).support.map(s => s.result), ["已改善"]);
   assert.equal((await person()).stage,"项目试用期");
+  const handoff = { kind:"接班交接", category:"模拟晚班", progress:"第六课", promises:"周五给出学习建议",
+    issues:"待核实作业进度", nextStep:"导师陪课", owner:"导师", dueDate:today };
+  const incoming = async () => (await learner("notifications")).todos.find(t => t.id === "todo-class-handoff");
+  await put(learner,handoff,403);
+  await put(mentor,handoff,403);
+  await put(other,handoff,403);
+  await put(supervisor,{ ...handoff, promises:" " },400);
+  await put(supervisor,{ ...handoff, dueDate:"2000-01-01" },400);
+  await put(supervisor,handoff);
+  await put(supervisor,handoff,409);
+  const start = (await read(learner)).events[0];
+  assert.ok(start.detail.includes(handoff.promises));
+  assert.equal((await incoming()).count,1);
+  assert.ok((await incoming()).linkUrl.endsWith("&handoff="+start.id+"#practice"));
+  const mentorTask = (await mentor("notifications")).todos.find(item => item.id === "todo-mentor-practice");
+  assert.ok(mentorTask.linkUrl.endsWith("&handoff="+start.id+"#practice"));
+  assert.ok(!JSON.stringify(await incoming()).includes(handoff.category));
+  assert.ok(!JSON.stringify(await person()).includes(handoff.promises));
+  assert.equal((await person()).practiceQueue[0].owner,"导师");
+  const projectVisits = async () => (await supervisor("notifications")).todos.find(t => t.id === "todo-project-practice")?.count ?? 0;
+  const beforePause = await projectVisits();
+  const assigned = await db.mentorProfile.findUniqueOrThrow({ where:{id:(await person()).mentorId} });
+  try {
+    await db.mentorProfile.update({ where:{id:assigned.id}, data:{status:"暂停带教"} });
+    assert.equal((await person()).practiceQueue[0].owner,"项目");
+    assert.equal(await projectVisits(),beforePause + 1);
+    const takeover = (await supervisor("notifications")).todos.find(item => item.id === "todo-project-practice");
+    assert.ok(takeover.linkUrl.endsWith("&handoff="+start.id+"#practice"));
+    assert.equal((await read(learner)).mentorAvailable,false);
+    await put(supervisor,{ ...handoff, category:"暂停期间另一个班" },400);
+  } finally {
+    await db.mentorProfile.update({ where:{id:assigned.id}, data:{status:assigned.status} });
+  }
+  assert.equal((await person()).practiceQueue[0].owner,"导师");
+  const reply = { kind:"接班确认", assignmentId:undefined, category:"需要帮助", relatedId:start.id, detail:"能一起备课吗？" };
+  const visit = { kind:"接班回访", category:"已解决", relatedId:start.id, detail:"已陪课，新师反馈可以继续" };
+  await put(supervisor,visit,400);
+  await put(supervisor,reply,403);
+  await put(learner,{ ...reply, course:"S1" },409);
+  await put(learner,{ ...reply, detail:"" },400);
+  await put(learner,reply);
+  await put(learner,reply,409);
+  assert.equal(await incoming(),undefined);
+  await put(learner,visit,403);
+  await put(mentor,visit,403);
+  const helped = { kind:"接班反馈", relatedId:start.id, detail:"已共同备课，请安排听课" };
+  await put(mentor,{ ...helped, assignmentId:"old" },409);
+  await put(mentor,helped);
+  assert.equal((await person()).practiceQueue[0].owner,"项目");
+  await put(mentor,helped,403);
+  await put(supervisor,{ ...visit, category:"继续跟进" },400);
+  await put(supervisor,{ ...visit, category:"继续跟进", detail:"明天听课", owner:"项目", dueDate:"2099-01-01" });
+  assert.equal((await person()).practiceQueue[0].due,false);
+  await put(supervisor,visit);
+  await put(supervisor,visit,409);
+  assert.equal((await person()).practiceQueue.length,0);
+  assert.equal((await read(learner)).events[0].detail,visit.detail);
+  assert.equal((await snapshot()).dates.assigned,undefined);
+  assert.deepEqual((await snapshot()).support.map(s => s.result), ["已改善"]);
+  console.log("PASS 班级交接、本人回复、导师反馈、项目继续跟进与完成回访，班情不进入提醒和名单");
   const service={...observation,dimension:"家长沟通",setting:"家长反馈"};
   await mentor("mentorship","PATCH",{ action:"edit_log", id:created.id, logType:"带教观察", observation:service });
   assert.equal((await read(learner)).observations[0].dimension,"家长沟通");
@@ -620,12 +742,25 @@ async function verifyExamEntry(session, training, director, hr) {
     const current = await db.teacherProfile.findUniqueOrThrow({where:{id:teacherId}, include:{cohort:true}});
     return trainer("final-exam", "POST", {
       teacherId, trainingRound, cohortId:current.cohortId, drawLockedAt:current.cohort.drawLockedAt,
-      teachingContent: "合格", teachingForm: "合格", teachingState: "优秀",
+      result: "通过", grade: "B+", teachingContent: "合格", teachingForm: "合格", teachingState: "优秀",
     }, 201);
   };
   const queued=async id=>(await trainer("admissions")).trainerQueue.some(t=>t.id===id);
   const blocked=await create("低分");
   await enroll(blocked);
+  const partial = {teacherId:blocked, cohortId:cohort.id, trainingRound:1};
+  const marks = async () => JSON.parse((await db.preServiceEnrollment.findFirstOrThrow({where:{teacherId:blocked}})).scoresJson);
+  await training("preservice","PATCH",{...partial,trainerStageEval:"只填写评语"});
+  assert.deepEqual(await marks(),{});
+  const scoringTemplate = await db.cohort.findUniqueOrThrow({where:{id:cohort.id},include:{template:true}});
+  const first = JSON.parse(scoringTemplate.template.itemsJson)[0].code;
+  await training("preservice","PUT",{rows:[{...partial,scores:{[first]:0}}]});
+  assert.deepEqual(await marks(),{[first]:0});
+  await training("preservice","PATCH",{...partial,scores:{[first]:false}},400);
+  await training("preservice","POST",{...partial,action:"eliminate_below_threshold",reason:"缺项不得结案"},409);
+  assert.equal((await profile(blocked)).stage,"职前培训中");
+  await training("preservice","PATCH",{...partial,scores:{[first]:null}});
+  assert.deepEqual(await marks(),{});
   await decide(blocked,400);
   await trainer("final-exam","POST",{teacherId:blocked,cohortId:cohort.id,trainingRound:1,drawLockedAt:cohort.drawLockedAt},400);
   await db.teacherProfile.update({where:{id:blocked},data:{pendingTransferProject:"科学素养"}});
@@ -802,12 +937,27 @@ async function verifyQuality({director,supervisor,mentor}) {
   };
   const report=(t,month,teachingComplaints,serviceComplaints)=>db.teachingMetrics.create({data:{
     teacherId:t.teacherId,period:month,uniqueKey:t.teacherId+"-"+month,teachingComplaints,serviceComplaints}});
+  const approvalCount = async client => (await client("notifications")).todos
+    .find(item => item.id === "todo-probation-pending")?.count ?? 0;
+  const originalCount = await approvalCount(supervisor);
+  const notStarted=await make("preassigned");
+  await db.teacherProfile.update({where:{id:notStarted.teacherId},data:{stage:"待入职",onboardDate:null}});
+  await mentor("probation","POST",{teacherId:notStarted.teacherId,step:"mentor_submit",mentorScore:90},409);
+  await supervisor("probation","POST",notStarted,409);
+  await director("probation","POST",{...notStarted,step:"manager_review"},409);
+  assert.equal((await db.teacherProfile.findUniqueOrThrow({where:{id:notStarted.teacherId}})).stage,"待入职");
+  assert.equal((await db.probationReview.findUniqueOrThrow({where:{teacherId:notStarted.teacherId}})).status,"待主管审批");
+  assert.equal(await approvalCount(supervisor), originalCount);
   const missing=await make("missing");
+  assert.equal(await approvalCount(supervisor), originalCount + 1);
+  const leadershipCount = await approvalCount(director);
   await report(missing,"2025-01",0,0);
   await supervisor("probation","POST",{...missing,businessScore:null},400);
   const pending=await supervisor("probation","POST",missing);
   await mentor("probation","POST",{teacherId:missing.teacherId,step:"mentor_submit",mentorScore:90},400);
   assert.equal(pending.review.status,"待复核");
+  assert.equal(await approvalCount(supervisor), originalCount);
+  assert.equal(await approvalCount(director), leadershipCount);
   const quality=JSON.parse(pending.review.reviewHistoryJson).at(-1).quality;
   assert.equal(quality.period,period);
   assert.equal(quality.label,"缺月报");
@@ -817,6 +967,8 @@ async function verifyQuality({director,supervisor,mentor}) {
   await director("probation","POST",review,400);
   const locked=await director("probation","POST",{...review,supervisorComment:"合成核实依据"});
   assert.equal(locked.review.status,"已锁定");
+  assert.equal(await approvalCount(director), leadershipCount - 1);
+  console.log("PASS 转正待办仅计有效入职的新师，复核只交有权限的人，完成后移出");
   const zero=await make("zero");
   await report(zero,period,0,0);
   await supervisor("probation","POST",{...zero,quality},409);
@@ -894,4 +1046,101 @@ async function verifyActivation({admin,supervisor,base,director,hr}) {
   assert.equal(await activate(third.code),400);
   assert.equal(await activate((await admin("users","PATCH",issue)).code),200);
   console.log("PASS 新师个人激活、权限隔离、补发、并发一次性、重置失效、离职停用及撤销");
+}
+
+// 用同一份新师档案核对提醒从一个岗位转到下一个岗位。只调整隔离库的观察日期。
+async function verifyLifecycleTasks({session, hr, supervisor, director}) {
+  const mentor = await session("liujiayi"), team = await session("mayuwei");
+  const {mentorProfileId:mentorId} = await db.user.findUniqueOrThrow({where:{username:"liujiayi"}});
+  const {password} = await db.user.findUniqueOrThrow({where:{username:"linxiaoqing"}});
+  const today = new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai"}).format(new Date());
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0,10);
+  const task = async (actor,id) => (await actor("notifications")).todos.find(t=>t.id===id);
+  const count = async (actor,id) => (await task(actor,id))?.count ?? 0;
+  const hrCount = () => count(hr,"todo-hr-onboard");
+  const assignCount = () => count(team,"todo-mentor-assignment");
+  const due = () => count(mentor,"todo-mentor-extension");
+  const approvals = () => count(supervisor,"todo-probation-pending");
+  const beforeHire = await hrCount(), beforePair = await assignCount();
+  const {id:teacherId,majorCategory,schoolTag,graduationYear} = await db.teacherProfile.create({data:{
+    candidateCode:"journey-notices",name:"模拟交接新师",gender:"-",age:23,hometown:"-",university:"-",schoolTag:"普通本科",
+    education:"本科",major:"-",majorCategory:"艺术其他",graduationYear:2025,certStatus:"已持证",channel:"内推",
+    project:"双语故事",stage:"待入职",admissionGate:"approved",
+    user:{create:{username:"journey-learner",name:"模拟交接新师",role:"new_teacher",password,project:"双语故事"}},
+  }});
+  const path = "teachers/"+teacherId;
+  assert.equal(await hrCount(),beforeHire);
+  await prepareApprovedFixture(teacherId);
+  assert.equal(await hrCount(),beforeHire+1);
+  assert.equal(await assignCount(),beforePair);
+  assert.equal(await task(supervisor,"todo-hr-onboard"),undefined);
+  await hr(path,"PATCH",{action:"onboard",onboardDate:yesterday,graduateStatus:"往届",
+    verifiedBackground:{majorCategory,schoolTag,graduationYear}});
+  assert.equal(await hrCount(),beforeHire);
+  assert.equal(await assignCount(),beforePair+1);
+  assert.ok((await team("mentors")).unassignedTeachers.find(t=>t.id===teacherId)?.started);
+  assert.equal(await task(hr,"todo-mentor-assignment"),undefined);
+  await db.mentorProfile.update({where:{id:mentorId},data:{maxCapacity:100}});
+  const handoff = await count(mentor,"todo-mentor-handoff");
+  await team("mentors/assign","POST",{teacherId,mentorId,previousMentorId:null,reason:"模拟配对"});
+  assert.equal(await assignCount(),beforePair);
+  assert.equal(await count(mentor,"todo-mentor-handoff"),handoff+1);
+  console.log("PASS 本轮终审有效后提醒人力，实际到岗后提醒配对，配对后转为导师交接");
+
+  const learner = await session("journey-learner");
+  const feedback = "内部评估记录";
+  await db.mentorshipLog.create({data:{teacherId,logType:"带教观察",logDate:yesterday,score:84,
+    authorName:"模拟导师",strengths:"给孩子留了思考时间",alertActionNote:feedback}});
+  const submit = () => mentor("probation","POST",{teacherId,step:"mentor_submit",mentorScore:86,mentorComment:feedback});
+  const decision = async (actor,step,supervisorDecision) => actor("probation","POST",{teacherId,step,
+    decisionVersion:(await actor(path)).teacher.probationDecisionVersion, businessScore:85,dailyScore:82,
+    supervisorDecision,extendDays:7,supervisorComment:feedback});
+  const readOwn = async (status,extendUntil) => {
+    for (const own of [(await learner(path)).teacher,(await learner("teachers")).teachers.find(t=>t.id===teacherId)]) {
+      assert.deepEqual(own.probationReview,{status,extendUntil});
+      assert.equal(own.mentorshipLogs[0].score,null);
+      assert.equal(own.radarMentorAvg,null);
+      assert.equal(own.mentorshipLogs[0].strengths,"给孩子留了思考时间");
+      assert.ok(!JSON.stringify(own).includes(feedback));
+    }
+  };
+  const initial = await due(), pending = await approvals();
+  await submit();
+  assert.equal(await approvals(),pending+1);
+  await decision(supervisor,"supervisor_approve","延期");
+  assert.equal(await approvals(),pending);
+  await readOwn("待复核",null);
+  assert.equal((await director(path)).teacher.probationReview.mentorComment,feedback);
+  const {review} = await decision(director,"manager_review","延期");
+  await readOwn("延期观察中",review.extendUntil);
+  for (const end of [today,"2026-02-30",yesterday]) {
+    await db.probationReview.update({where:{teacherId},data:{extendUntil:end}});
+    assert.equal(await due(),initial + Number(end===yesterday));
+  }
+  await submit();
+  await readOwn("待主管审批",null);
+  assert.equal(await due(),initial);
+  assert.equal(await approvals(),pending+1);
+  await decision(director,"manager_review","同意转正");
+  await readOwn("已锁定",null);
+  assert.equal((await learner(path)).teacher.stage,"独立阶段");
+  assert.equal(await approvals(),pending);
+  console.log("PASS 新师只看生效进度与公开反馈，观察期满次日导师可重报，转正完成后两端待办移出");
+
+  await db.user.update({where:{username:"journey-learner"},data:{role:"director",rolesJson:'["director","new_teacher"]'}});
+  const dual = await session("journey-learner");
+  const ownLog = await db.mentorshipLog.findFirstOrThrow({where:{teacherId}});
+  await db.mentorshipLog.update({where:{id:ownLog.id},data:{isAlert:true,alertStatus:"待处理"}});
+  const ownNotice = await db.notification.create({data:{targetRole:"director",eventType:"probation_pending",
+    linkUrl:"/"+path+"?tab=probation",title:"模拟评估",body:feedback}});
+  assert.ok((await director("notifications")).notifications.some(item=>item.id===ownNotice.id));
+  assert.ok(!(await dual("notifications")).notifications.some(item=>item.id===ownNotice.id));
+  assert.equal((await dual(path)).teacher.mentorshipLogs[0].score,null);
+  assert.deepEqual((await dual(path)).teacher.probationReview,{status:"已锁定",extendUntil:null});
+  const library = await dual("mentors");
+  assert.ok(!library.pendingAlerts.some(log=>log.teacherId===teacherId));
+  assert.ok(!library.assignmentLogs.some(log=>log.teacherId===teacherId));
+  await dual("probation","POST",{teacherId,step:"admin_unlock",reason:"模拟"},403);
+  await dual("mentorship","PATCH",{id:ownLog.id,action:"resolve_alert",alertActionNote:"模拟"},403);
+  console.log("PASS 兼岗账号保留工作入口，本人的评分、评估通知、协助和配对说明保持隔离");
 }

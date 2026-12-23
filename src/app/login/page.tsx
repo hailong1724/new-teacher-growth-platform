@@ -4,7 +4,8 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, ChevronDown, KeyRound, LockKeyhole, UserRound } from "lucide-react";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
-import { CampusMark, WelcomeCampusIllustration } from "@/components/ui/Illustrations";
+import { CampusMark } from "@/components/ui/Illustrations";
+import { PROJECT_MASCOT_LIST } from "@/lib/illustrations";
 import { StatusBadge } from "@/components/ui/Primitives";
 import { useAuth } from "@/components/AuthContext";
 import { ROLES, RoleKey, getDefaultHomePath } from "@/lib/domain";
@@ -29,11 +30,33 @@ const welcomePanel = (
         </span>
       </h1>
     </div>
-    <div className="mt-4 flex items-center gap-1 sm:mt-6 lg:block">
-      <p className="text-[clamp(0.8125rem,4vw,1.125rem)] leading-relaxed font-semibold tracking-wide sm:text-xl lg:text-[1.875rem]">
+    <div className="mt-4 flex flex-col gap-3 sm:mt-6 lg:block">
+      <p className="text-[clamp(0.95rem,4vw,1.2rem)] leading-relaxed font-semibold tracking-wide sm:text-xl lg:text-[1.875rem]">
         从第一堂磨课到独立登台，<br />记录每一次拔节生长。
       </p>
-      <WelcomeCampusIllustration className="w-[35%] shrink-0 lg:mt-4 lg:w-full" />
+      <div
+        aria-label="四大业务项目吉祥物欢迎你"
+        className="mt-3 grid grid-cols-4 items-end gap-2 sm:gap-3 lg:mt-8"
+      >
+        {PROJECT_MASCOT_LIST.map((mascot) => (
+          <figure key={mascot.label} className="flex min-w-0 flex-col items-center gap-1.5">
+            <div className="flex aspect-[3/4] w-full items-end justify-center">
+              <img
+                src={mascot.src}
+                alt={mascot.alt}
+                width={mascot.width}
+                height={mascot.height}
+                decoding="async"
+                fetchPriority="high"
+                className="h-full w-auto max-w-full object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.28)]"
+              />
+            </div>
+            <figcaption className="rounded-full bg-black/22 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white/95 sm:text-xs">
+              {mascot.label}
+            </figcaption>
+          </figure>
+        ))}
+      </div>
     </div>
     <ol className="mt-4 flex items-center justify-between rounded-full bg-black/20 px-3 py-2 text-xs font-medium sm:px-5 lg:text-sm">
       {["播种", "破土", "含苞", "绽放"].map((stage, i) => (

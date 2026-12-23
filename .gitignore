@@ -10,6 +10,7 @@ build/
 .env*.local
 prisma/dev.db
 prisma/dev.db-journal
+prisma/isolated/
 *.db
 *.db-journal
 data/uploads/
@@ -18,6 +19,7 @@ data/uploads/
 .deploy/
 .deploy-backups/
 .workbuddy/
+.next.bak.*/
 
 # Unrelated local scratch files
 抽签.html

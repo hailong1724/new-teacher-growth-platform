@@ -11,8 +11,13 @@ export function ThemeSwitcher() {
   const reduce = useReducedMotion();
 
   return (
-    <div role="group" aria-label="切换页面视觉风格"
-      className="surface-subtle inline-flex shrink-0 rounded-full border p-0.5">
+    <div className="inline-flex shrink-0 items-center gap-1.5">
+      <span className="hidden text-[11px] font-semibold whitespace-nowrap text-secondary md:inline">
+        界面配色
+      </span>
+      <div role="group" aria-label="切换界面配色（温润萌芽 / 青墨专注）"
+        title="切换界面配色（温润萌芽 / 青墨专注）"
+        className="surface-subtle inline-flex shrink-0 rounded-full border p-0.5">
       {THEMES.map(({ key, name, description, swatches }) => {
         const active = theme === key;
         const Icon = key === "sprout" ? Sprout : Feather;
@@ -20,8 +25,8 @@ export function ThemeSwitcher() {
           <button
             key={key}
             type="button"
-            title={description}
-            aria-label={name}
+            title={`切换为${name}界面配色：${description}`}
+            aria-label={`切换为${name}界面配色`}
             aria-pressed={active}
             onClick={() => setTheme(key)}
             className={`relative isolate flex h-8 cursor-pointer items-center gap-1 rounded-full px-2 text-xs whitespace-nowrap sm:gap-1.5 sm:px-3 ${
@@ -42,6 +47,7 @@ export function ThemeSwitcher() {
           </button>
         );
       })}
+      </div>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { pendingActivation } from "@/lib/activation";
 import { careerEntry } from "@/lib/career";
 import {
   OFFER_WITHDRAWN, OFFER_WITHDRAWAL_AUDIT, PREHIRE_BOOKING_CANCELLED,
-  hasPendingOffer, isDedicatedCandidateAccount, unusedPrehireBooking, offerReviewReason,
+  pendingOnboarding, hasPendingOffer, isDedicatedCandidateAccount, unusedPrehireBooking, offerReviewReason,
 } from "@/lib/offer-withdrawal";
 
 export class OfferWithdrawalConflict extends Error {}
@@ -17,6 +17,25 @@ export async function currentOfferReason(tx: Prisma.TransactionClient, teacher: 
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { decision: true, gate: true, round: true },
   });
   return offerReviewReason(teacher, last ? [last] : []);
+}
+
+// 预排与办理入职共用本轮最后一条终审。批量名单不向客户端返回审批明细。
+type RosterPerson = Pick<TeacherProfile, "id" | "stage" | "onboardDate" | "admissionGate" | "trainingRound" | "pendingTransferProject">;
+export async function verifiedRoster<T extends RosterPerson>(tx: Prisma.TransactionClient, people: T[]) {
+  const pending = people.filter(pendingOnboarding);
+  if (!pending.length) return people;
+  const history = await tx.admissionApproval.findMany({
+    where: { teacherId: { in: pending.map(t => t.id) }, gate: "principal" },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { teacherId: true, gate: true, round: true, decision: true },
+  });
+  const byTeacher = new Map<string, typeof history>();
+  for (const gate of history) {
+    const rows = byTeacher.get(gate.teacherId) ?? [];
+    rows.push(gate);
+    byTeacher.set(gate.teacherId, rows);
+  }
+  return people.filter(t => !pendingOnboarding(t) || !offerReviewReason(t, byTeacher.get(t.id) ?? []));
 }
 
 export async function recordOfferWithdrawal(teacher: TeacherProfile, user: SessionUser, reason: string) {

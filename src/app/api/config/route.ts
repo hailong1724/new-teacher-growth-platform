@@ -346,6 +346,7 @@ export async function PATCH(req: NextRequest) {
               `入职初期关怀卡${nextModuleFlags.adaptationCheck ? "开" : "关"}`,
               `进阶管控${nextModuleFlags.advancedGovernance ? "开" : "关"}`,
               `新师端聚焦成长看板${nextModuleFlags.focusedNewTeacherMode ? "开" : "关"}`,
+              `阶段评估与转正审批${nextModuleFlags.probationReview ? "开" : "关"}`,
             ].join("、") +
             "）",
         },

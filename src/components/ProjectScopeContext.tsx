@@ -41,9 +41,11 @@ function storageKeyForUser(userId?: string | null) {
 
 export function ProjectScopeProvider({
   allProjects,
+  projectsLoaded = true,
   children,
 }: {
   allProjects: readonly string[];
+  projectsLoaded?: boolean;
   children: React.ReactNode;
 }) {
   const { user, hasRole } = useAuth();
@@ -60,6 +62,15 @@ export function ProjectScopeProvider({
 
   const isPersonalOnly = useMemo(
     () => userRoles.length > 0 && userRoles.every((r) => r === "new_teacher" || r === "mentor"),
+    [userRoles]
+  );
+
+  // 纯 sys_admin（或仅兼新师/导师、无其他业务管理角色）不显示左侧全局项目切换器
+  const isSysAdminOnly = useMemo(
+    () =>
+      userRoles.length > 0 &&
+      userRoles.includes("sys_admin") &&
+      userRoles.every((r) => r === "sys_admin" || r === "new_teacher" || r === "mentor"),
     [userRoles]
   );
 
@@ -102,15 +113,18 @@ export function ProjectScopeProvider({
   }, [user, isPersonalOnly, isGlobalScope, allProjects, userAssignedProjects]);
 
   const isLockedSingle = !isPersonalOnly && !isGlobalScope && availableProjects.length === 1;
-  const canSwitch = !isPersonalOnly && (isGlobalScope ? availableProjects.length > 0 : availableProjects.length > 1);
-  const showWorkspaceSwitcher = !isPersonalOnly && availableProjects.length > 0;
+  const canSwitch =
+    !isPersonalOnly &&
+    !isSysAdminOnly &&
+    (isGlobalScope ? availableProjects.length > 0 : availableProjects.length > 1);
+  const showWorkspaceSwitcher = !isPersonalOnly && !isSysAdminOnly && availableProjects.length > 0;
   const allProjectsLabel = isGlobalScope ? "全部项目" : "全部负责项目";
 
   const userId = user?.id || "";
 
-  // 登录用户变化或首次挂载时，从 URL ?project= 或 sessionStorage 安全恢复（不跨账号串状态）
+  // 登录用户变化或首次挂载时，等待 /api/config 加载出最新 availableProjects 后再从 URL ?project= 或 sessionStorage 恢复
   useEffect(() => {
-    if (typeof window === "undefined" || !userId) return;
+    if (typeof window === "undefined" || !userId || !projectsLoaded) return;
     if (restoredForRef.current === userId) return;
     restoredForRef.current = userId;
 
@@ -128,11 +142,11 @@ export function ProjectScopeProvider({
     } else {
       setScopeState({ ownerId: userId, project: "全部" });
     }
-  }, [userId, canSwitch, availableProjects]);
+  }, [userId, projectsLoaded, canSwitch, availableProjects]);
 
   // 异步项目列表更新后校验：若原选定项目不在可用清单内则自动重置为全部
   useEffect(() => {
-    if (!userId || availableProjects.length === 0) return;
+    if (!projectsLoaded || !userId || availableProjects.length === 0) return;
     if (scopeState.ownerId === userId && scopeState.project !== "全部") {
       if (!canSwitch || !availableProjects.includes(scopeState.project)) {
         setScopeState({ ownerId: userId, project: "全部" });
@@ -141,7 +155,7 @@ export function ProjectScopeProvider({
         }
       }
     }
-  }, [userId, availableProjects, canSwitch, scopeState]);
+  }, [projectsLoaded, userId, availableProjects, canSwitch, scopeState]);
 
   const selectedProject =
     !userId || !canSwitch || scopeState.ownerId !== userId

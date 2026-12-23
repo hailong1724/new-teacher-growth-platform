@@ -22,7 +22,7 @@ export async function verifyProjectTransferReturn({db,session,training}) {
     }});
     await training("preservice","POST",{action:"batch_enroll",teacherIds:[id],cohortId});
     await trainer("final-exam","POST",{
-      teacherId:id,cohortId,trainingRound:1,drawLockedAt,teachingContent:"合格",teachingForm:"合格",teachingState:"优秀",
+      teacherId:id,cohortId,trainingRound:1,drawLockedAt,result: "通过", grade: "B+", teachingContent:"合格",teachingForm:"合格",teachingState:"优秀",
     },201);
     await propose(id,{suggestedTransferProject:"宝贝素养"});
     return id;

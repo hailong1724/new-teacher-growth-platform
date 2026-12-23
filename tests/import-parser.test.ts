@@ -5,6 +5,7 @@ import {
   cleanCandidateName,
   extractClassRoleHint,
   inferCohortMetaFromFilename,
+  importedExamResult,
   normalizeExamResult,
   normalizeProjectName,
   parseWorkbookForImport,
@@ -220,4 +221,23 @@ test("竖版终试评分缺项、重复勾选不可自动补为合格", () => {
   assert.equal(row["教学形式"], "合格");
   assert.equal(row["教学状态"], "");
   assert.equal(row["结果"], "");
+});
+
+test("导入结论只接受明确的原始文字，不能按部分词语猜测", () => {
+  for (const result of [undefined,null,1,["通过"],"","   ","不予通过","暂缓通过","建议通过待定","未确定是否通过","不建议转岗","跨项目","通过/不通过"]) {
+    assert.equal(normalizeExamResult(result),"");
+  }
+  assert.equal(importedExamResult({"结果":" 通过 "}),"通过");
+  assert.equal(importedExamResult({"结果":"通过","结果_1":"不通过"}),"");
+  assert.equal(importedExamResult({"结果":"未通过"}),"不通过");
+  assert.equal(importedExamResult({"结果":"跨项目转岗推荐"}),"跨项目转岗推荐");
+});
+
+test("竖版三项评分完整也不能替代结果，重复结果行不能取最后一行", () => {
+  const book = XLSX.utils.book_new();
+  const base = [["教学内容","优秀","","✓"],["教学形式","优秀","","✓"],["教学状态","合格","","✓"],["面试结果","等级","A"]];
+  const variants = [[["","结果",""]],[["","结果","等待通过"]],[["","结果","不通过"],["","结果","通过"]],[["","结果","通过"]]];
+  variants.forEach((extra,i)=>XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([...base,...extra]),"学员"+i));
+  const parsed=parseWorkbookForImport(book,"judge","合成甲老师评委打分表.xlsx");
+  assert.deepEqual(parsed.rows.map(importedExamResult),["","","","通过"]);
 });

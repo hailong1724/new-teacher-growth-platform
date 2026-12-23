@@ -19,10 +19,10 @@ export function GrowthTrajectory({ observations, rows, onboard, today }: {
     return months.length > 1 ? [{ key: g.key, months, assisted }] : [];
   }) : [];
   const durations = [
-    ["入职到独立授课", elapsed(onboard, dates.solo)],
-    ["建议试教到独立授课", elapsed(dates.ready, dates.solo)],
-    ["开始独立授课 → 稳定带班", elapsed(dates.solo, dates.stable)],
-    ["入职 → 稳定带班", elapsed(onboard, dates.stable)],
+    ["入职 → 独立授课", elapsed(onboard, dates.solo)],
+    ["建议试教 → 独立授课", elapsed(dates.ready, dates.solo)],
+    ["独立授课 → 稳定授课", elapsed(dates.solo, dates.stable)],
+    ["入职 → 稳定授课", elapsed(onboard, dates.stable)],
   ] as const;
   if (!groups.length && !comparisons.length && !durations.some(([,d]) => d !== null)) return null;
   return <div className="card-surface space-y-3 p-3.5 text-sm">

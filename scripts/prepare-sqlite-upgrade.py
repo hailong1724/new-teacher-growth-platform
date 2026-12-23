@@ -24,11 +24,19 @@ TRAINERS = "20261216000200_preservice_trainer"
 IDENTITY = "20261216000300_staff_identity"
 ROLE_PROJECTS = "20261216000400_role_projects"
 GATE = "20261216000500_trainer_gate"
+ENDSTATE = "20261223000100_leader_v3_endstate"
 NEW_TABLES = {
     TRAINERS: ("PreServiceTrainerChange",),
     IDENTITY: ("StaffIdentityBinding",),
     ROLE_PROJECTS: ("RoleProjectPolicy",),
     GATE: ("TrainerGatePolicy", "TrainerGateChange"),
+    ENDSTATE: ("ProjectAnnualTarget",),
+}
+ENDSTATE_COLUMNS = {
+    "MentorshipLog": ("unitTopic", "rubricScoresJson", "studyReflection"),
+    "TeachingMetrics": (
+        "classCount", "campusCount", "commuteCampuses", "longRenewalRate", "shortToLongRate",
+    ),
 }
 
 
@@ -107,6 +115,10 @@ def pending_versions(db, columns):
         ("FinalExamRecord", "judgeId"), ("FinalExamRecord", "cohortId"), ("ContestScore", "judgeId"))]
     require(all(nullable) or not any(nullable), "partial intake migration")
     require(all(bound) or not any(bound), "partial judge migration")
+    endstate_columns = [field in columns.get(table, [])
+                        for table, fields in ENDSTATE_COLUMNS.items() for field in fields]
+    require(all(endstate_columns) or not any(endstate_columns),
+            "partial " + ENDSTATE + " migration")
     # A release may only be extended, never silently reordered or partially patched.
     # The final Prisma diff rejects marker tables with missing columns, indexes, etc.
     def present(version):
@@ -114,12 +126,32 @@ def pending_versions(db, columns):
         require(all(markers) or not any(markers), "partial " + version + " migration")
         return all(markers)
 
+    endstate_table = present(ENDSTATE)
+    expected_target_cols = {
+        "id", "project", "fiscalYear", "hiringTargetCount", "currentStagePlanPct",
+        "targetOnboardRate", "targetRetention90", "targetChurnRate",
+        "yoyOnboardCount", "yoyRetention90", "yoyRenewalRate",
+        "prevMonthRetention90", "prevPeriodLabel", "updatedBy", "createdAt", "updatedAt",
+    }
+    expected_target_indexes = {
+        "ProjectAnnualTarget_project_fiscalYear_key",
+        "ProjectAnnualTarget_fiscalYear_idx",
+    }
+    if endstate_table:
+        target_cols = set(columns.get("ProjectAnnualTarget", []))
+        target_indexes = {
+            row[1] for row in db.execute('PRAGMA index_list("ProjectAnnualTarget")').fetchall()
+        }
+        require(target_cols == expected_target_cols, "partial " + ENDSTATE + " table columns")
+        require(expected_target_indexes.issubset(target_indexes), "partial " + ENDSTATE + " table indexes")
+    require(endstate_table == all(endstate_columns), "partial " + ENDSTATE + " migration")
     markers = [
         (INTAKE, all(nullable)), (JUDGES, all(bound)),
         (TRAINERS, present(TRAINERS)),
         (IDENTITY, present(IDENTITY)),
         (ROLE_PROJECTS, present(ROLE_PROJECTS)),
         (GATE, present(GATE)),
+        (ENDSTATE, endstate_table and all(endstate_columns)),
     ]
     pending = []
     for version, applied in markers:

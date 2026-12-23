@@ -27,7 +27,7 @@ export async function verifyExamDrawing({db,session,training,director}) {
     cohortId:snapshot.cohortId,drawVersion:snapshot.drawVersion,...extra,
   },status);
   const reset={action:"reset_draw",reason:"合成演练，开考前调整"};
-  const rubric={teachingContent:"合格",teachingForm:"优秀",teachingState:"合格"};
+  const rubric={result: "通过", grade: "B+", teachingContent:"合格",teachingForm:"优秀",teachingState:"合格"};
   const score=(who,id,c,round,drawLockedAt,status=201)=>who("final-exam","POST",{
     teacherId:id,cohortId:c.id,trainingRound:round,drawLockedAt,...rubric,
   },status);

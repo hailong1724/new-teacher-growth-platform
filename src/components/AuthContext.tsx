@@ -10,6 +10,7 @@ import { canRequestActivation, PermissionKey } from "@/lib/rbac";
 import { ModalPortal } from "./ui/MotionPrimitives";
 
 export interface AuthUser {
+  demo?: boolean;
   id: string;
   username: string;
   name: string;

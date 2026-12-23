@@ -3,7 +3,7 @@ import { parseStringListJson, type RoleKey } from "./domain";
 
 type Store = Pick<Prisma.TransactionClient, "notification">;
 type Scope = {
-  id: string; roles: RoleKey[]; globalScope: boolean;
+  id: string; roles: RoleKey[]; globalScope: boolean; ownTeacherId?: string | null;
   roleProjects?: import("./role-projects").RoleScope;
   scopedProjects: string[] | null; canHandleSupport: boolean;
 };
@@ -13,6 +13,11 @@ const pageSize = 30;
 // Empty string is a legacy role broadcast, just like a null target.
 function visibleTo(scope: Scope): Prisma.NotificationWhereInput {
   return {
+    // 同一账号兼岗时，角色广播也不能把本人的评估意见或内部协助发回给新师。
+    ...(scope.ownTeacherId && scope.roles.includes("new_teacher") ? { NOT: {
+      eventType: { in: ["probation_pending", "probation_returned", "teaching_alert"] },
+      linkUrl: { startsWith: `/teachers/${scope.ownTeacherId}?` },
+    } } : {}),
     ...(!scope.canHandleSupport && { eventType: { not: "support_ticket" } }),
     OR: [
       { targetUserId: scope.id },

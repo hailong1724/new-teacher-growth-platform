@@ -1,6 +1,9 @@
 "use client";
 
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
 import { isAnsweredClosure, supportRequestFingerprint, supportRequestPayload, teacherSupportHref } from "@/lib/support-ticket";
+import { teacherReviewProgress } from "@/lib/probation-schedule";
 import { businessDate } from "@/lib/retention";
 import type { ExamFeedback } from "@/lib/exam-feedback";
 import { mentorshipDay } from "@/lib/mentorship-day";
@@ -12,9 +15,10 @@ import { GrowthPlan } from "@/components/GrowthPlan";
 import { TeacherGrowthBoard } from "@/components/TeacherGrowthBoard";
 
 import React, { Suspense, useEffect, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
+  Award,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -22,12 +26,16 @@ import {
   ChevronRight,
   ChevronUp,
   Flame,
+  Lock,
   MessageCircleHeart,
   Send,
   Shield,
   Sparkles,
 } from "lucide-react";
 import {
+  Area,
+  AreaChart,
+  CartesianGrid,
   Radar,
   RadarChart,
   PolarGrid,
@@ -35,9 +43,12 @@ import {
   PolarRadiusAxis,
   ResponsiveContainer,
   Tooltip,
+  XAxis,
+  YAxis,
 } from "recharts";
-import { CelebrateBurst, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { CelebrateBurst, ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { SproutGrowthPath } from "@/components/ui/Illustrations";
+import { GROWTH_BADGE_ARTWORK, getProjectMascot } from "@/lib/illustrations";
 import {
   BentoCard,
   EmptyState,
@@ -51,7 +62,15 @@ import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import type { CohortLike } from "@/lib/project-cohort";
 import { CHURN_STAGES, LOSS_STAGES, SUPPORT_TICKET_CATEGORIES, parseStringListJson } from "@/lib/domain";
 import { displayStageLabel } from "@/lib/ui-copy";
-import { getTeacherJourneyStep, teacherJourneySteps } from "@/lib/teacher-journey";
+import {
+  buildGrowthStepSeries,
+  computeGrowthBadges,
+  computeOnboardDays,
+  getTeacherJourneyStep,
+  teacherJourneySteps,
+  type GrowthBadge,
+  type GrowthStepPoint,
+} from "@/lib/teacher-journey";
 import type { TeachingResourceItem } from "@/app/api/config/route";
 
 const PREP_CHECKLIST_ITEMS = [
@@ -81,6 +100,7 @@ interface MyProfile {
   mentorName: string;
   onboardWeeks: number;
   onboardDate?: string | null;
+  growthEvidence?: { received: boolean; taught: boolean };
   cohort?: CohortLike | null;
   trainingRound?: number;
   admissionGate?: string;
@@ -146,6 +166,8 @@ interface MyProfile {
     id: string;
     logType: string;
     courseLevel: string;
+    unitTopic?: string;
+    studyReflection?: string;
     score: number | null;
     strengths: string;
     improvements: string;
@@ -166,6 +188,31 @@ interface MyCampHighlight {
   availablePoints: number;
   hasPassCard: boolean;
 }
+
+type SelfGrowthPlan = {
+  goals: Array<{ id: string; title: string; status: string; dueDate: string }>;
+  practice?: {
+    events: Array<{
+      id: string;
+      kind: string;
+      relatedId: string;
+      occurredOn: string;
+      course: string;
+      detail?: string;
+      revision: number;
+    }>;
+    observations: Array<{
+      dimension: string;
+      setting: string;
+      level: string;
+      evidence: string;
+      course: string;
+      date: string;
+      author: string;
+      rehearsal?: boolean;
+    }>;
+  };
+};
 
 function PreServiceContacts({ account, cohortId, round }: { account: string; cohortId: string; round: number }) {
   const { data, failed, reload } = useTrainerRead<{ contact: PrimaryContact | null }>(
@@ -204,14 +251,18 @@ export default function MyGrowthPage() {
 
 function MyGrowthContent() {
   const router = useRouter();
-  const requestedReply = useSearchParams().get("reply") || "";
-  const requestedTicket = useSearchParams().get("ticket") || "";
+  const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const practiceView = taskParams.get("view") === "practice";
+  const [practiceSlot, setPracticeSlot] = useState<HTMLDivElement | null>(null);
+  const requestedReply = taskParams.get("reply") || "";
+  const requestedTicket = taskParams.get("ticket") || "";
   const [me, setMe] = useState<MyProfile | null>(null);
   const [history, setHistory] = useState<{
     owner?: string; status: "loading" | "ready" | "error"; records: TeacherSupportItem[];
   }>({status:"loading", records:[]});
   const historySequence = useRef(0);
   const [campHighlight, setCampHighlight] = useState<MyCampHighlight | null>(null);
+  const [growthPlan, setGrowthPlan] = useState<SelfGrowthPlan | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [profileFailed,setProfileFailed] = useState(false);
   const profileSeq = useRef(0);
@@ -257,6 +308,15 @@ function MyGrowthContent() {
   const [leaveMsg, setLeaveMsg] = useState("");
   const [leaveErr, setLeaveErr] = useState("");
   const [tab, setTab] = useState<"today" | "tools" | "archive">("today");
+  const tabBarRef = useRef<HTMLDivElement | null>(null);
+  const switchTab = (next: "today" | "tools" | "archive", scrollToTab = false) => {
+    setTab(next);
+    if (scrollToTab) {
+      window.setTimeout(() => {
+        tabBarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 40);
+    }
+  };
   const [resources, setResources] = useState<TeachingResourceItem[]>([]);
   const [prepDone, setPrepDone] = useState<boolean[]>([]);
   const [moduleFlags, setModuleFlags] = useState({
@@ -264,8 +324,10 @@ function MyGrowthContent() {
     supportDesk: true,
     adaptationCheck: true,
     focusedNewTeacherMode: false,
+    probationReview: false,
   });
   const [moduleFlagsLoaded, setModuleFlagsLoaded] = useState(false);
+  const [selectedBadge, setSelectedBadge] = useState<GrowthBadge | null>(null);
 
   const { user } = useAuth();
   const openSupport = (id?: string) => {
@@ -281,7 +343,8 @@ function MyGrowthContent() {
     me?.mentorshipLogs.some(l => l.id === requestedReply && l.logType === "新师自打卡" && !!l.mentorReply);
   useEffect(() => {
     if (requestedReply && !requestedTicket) setTab("archive");
-  },[requestedReply,requestedTicket]);
+    else if (practiceView && !requestedTicket) setTab("today");
+  },[requestedReply,requestedTicket,practiceView,visitKey]);
   useEffect(() => {
     if (!requestedReply || requestedTicket || tab !== "archive" || !me) return;
     const target = document.getElementById("my-mentor-reply");
@@ -354,6 +417,35 @@ function MyGrowthContent() {
   }, [user]);
 
   useEffect(() => {
+    const teacherId = me?.id;
+    if (!teacherId) {
+      setGrowthPlan(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`/api/teachers/${encodeURIComponent(teacherId)}/growth`, {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (controller.signal.aborted || !data) return;
+        if (Array.isArray(data.goals)) {
+          setGrowthPlan({
+            goals: data.goals.map((goal: { id: string; title: string; status: string; dueDate: string }) => ({
+              id: goal.id, title: goal.title, status: goal.status, dueDate: goal.dueDate,
+            })),
+            practice: data.practice,
+          });
+        }
+      })
+      .catch(() => {
+        // 成长计划读取失败不影响档案其他内容的展示。
+      });
+    return () => controller.abort();
+  }, [me?.id]);
+
+  useEffect(() => {
     fetch("/api/config")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -366,6 +458,7 @@ function MyGrowthContent() {
             supportDesk: flags.supportDesk !== false,
             adaptationCheck: flags.adaptationCheck !== false,
             focusedNewTeacherMode: flags.focusedNewTeacherMode === true,
+            probationReview: flags.probationReview === true,
           });
         }
       })
@@ -443,7 +536,7 @@ function MyGrowthContent() {
     setDoneMsg("");
     setCheckinError("");
     const payload = JSON.stringify({
-      logType: "新师自打卡", strengths: "已完成今日出勤与磨课打卡", improvements: me.selfCheckin.canContact ? note.trim() : "",
+      logType: "新师自打卡", strengths: "已提交今日打卡", improvements: me.selfCheckin.canContact ? note.trim() : "",
     });
     try {
       let key = checkinAttempts.current.get(payload);
@@ -659,10 +752,6 @@ function MyGrowthContent() {
 
   const admissionStep = me.admissionGate;
   const isPreServiceStage = PRE_SERVICE_STAGES.includes(me.stage);
-  const isOnboardedStage = ["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(me.stage);
-  // 已入职且职前积分未录入或已不再相关时，Hero 右上角改展示当前成长里程碑
-  const heroShowMilestone =
-    isOnboardedStage && (scores?.points==null || me.stage === "独立阶段");
   const showPrepChecklist = ["待入职", "岗前培训中", "项目试用期"].includes(me.stage);
   const showCampHighlight = moduleFlagsLoaded && moduleFlags.onboardingCamp;
   const showAdaptationCheck = moduleFlagsLoaded && moduleFlags.adaptationCheck;
@@ -785,12 +874,57 @@ function MyGrowthContent() {
                 : me.stage === "岗前培训中"
                   ? "岗前培训中，先把首课准备扎实。"
                   : me.stage === "项目试用期"
-                    ? `试用期第 ${me.onboardWeeks || 1} 周，稳扎稳打就好，遇到困难可以用下方求助通道。`
+                    ? `${me.onboardWeeks > 0 ? "试用期第 " + me.onboardWeeks + " 周，" : ""}可以在这里查看练习和接班安排。`
                     : me.stage === "独立阶段"
                       ? "已进入独立阶段，恭喜你！这里仍会持续记录你的每一步成长。"
                       : CHURN_STAGES.some((stage) => stage === me.stage)
                         ? "感谢你在岗位上的付出，这里保留了你的历史成长足迹。"
                         : "欢迎查看你的个人成长档案与历史足迹。";
+
+  const onboardInfo = computeOnboardDays(me.onboardDate, me.stage, today);
+  const growthBadges = computeGrowthBadges({
+    stage: me.stage,
+    onboardDate: me.onboardDate,
+    today,
+    hasProfile: true,
+    growthEvidence: me.growthEvidence,
+    mentorshipLogs: me.mentorshipLogs,
+    goals: growthPlan?.goals,
+    practiceEvents: growthPlan?.practice?.events,
+    campEnrollments:
+      campHighlight &&
+      !campHighlight.participation.includes("预排") &&
+      (campHighlight.totalEarned > 0 || Boolean(campHighlight.participation.trim()))
+        ? [{ status: campHighlight.participation.includes("结营") ? "已结营" : "", participation: campHighlight.participation }]
+        : [],
+  });
+  const unlockedBadgeCount = growthBadges.filter((badge) => badge.unlocked).length;
+  const projectMascot = getProjectMascot(me.project);
+  const visiblePracticeLogs = [...me.mentorshipLogs]
+    .filter((log) => log.logType !== "新师自打卡")
+    .sort((a, b) => a.logDate.localeCompare(b.logDate) || a.id.localeCompare(b.id));
+  const practiceObservations = [...(growthPlan?.practice?.observations ?? [])]
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const growthSeries = buildGrowthStepSeries(practiceObservations, me.mentorshipLogs);
+  const stepAxisLabels: Record<number, string> = {
+    1: "起步练习",
+    2: "提示后完成",
+    3: "独立驾驭",
+  };
+  const practiceEvents = growthPlan?.practice?.events ?? [];
+  const revokedEventIds = new Set(
+    practiceEvents
+      .filter((event) => event.kind === "撤销" && event.relatedId)
+      .map((event) => event.relatedId)
+  );
+  const livePracticeMilestones = practiceEvents
+    .filter(
+      (event) =>
+        ["建议独立试教", "首次真实授课", "首次独立授课", "首次持续带班", "稳定履职"].includes(event.kind) &&
+        !revokedEventIds.has(event.id)
+    )
+    .sort((a, b) => a.occurredOn.localeCompare(b.occurredOn));
+  const achievedGoals = (growthPlan?.goals ?? []).filter((goal) => goal.status === "已达成");
 
   return (
     <PageWrapper className="space-y-6">
@@ -816,46 +950,257 @@ function MyGrowthContent() {
               {me.onboardWeeks > 0 && <span>第 {me.onboardWeeks} 周</span>}
             </div>
             <p className="text-xs text-white/75 mt-1.5 leading-5">{stageWelcome}</p>
+            <div className="mt-3 inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--surface-card) px-3.5 py-2 text-(--page-text) shadow-xs">
+              <Sparkles className="size-4 shrink-0 text-brand" aria-hidden="true" />
+              <span className="text-sm font-extrabold tabular-nums">{onboardInfo.label}</span>
+              <span className="text-xs text-secondary">{me.name}，欢迎回到你的成长空间</span>
+            </div>
           </div>
-          <div className="bg-(--surface-card) text-(--page-text) border border-(--border-subtle) rounded-2xl px-4 py-3 flex items-center gap-3 shadow-xs">
-            {heroShowMilestone ? (
-              <>
-                <div className="surface-brand-soft flex size-12 shrink-0 items-center justify-center rounded-full border">
-                  <MessageCircleHeart className="size-5 text-(--brand-color)" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs text-secondary font-medium">当前带教</div>
-                  <div className="text-base font-extrabold truncate">
-                    {me.selfCheckin?.canContact ? me.mentorName + " · " + me.selfCheckin.mentorStatus : "安排中"}
-                  </div>
-                  <div className="text-xs text-secondary mt-0.5">
-                    {me.onboardWeeks > 0 ? `入职第 ${me.onboardWeeks} 周 · 成长里程碑` : "成长里程碑"}
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div>
-                  <div className="text-xs text-secondary font-medium">本轮职前记分（可能含预填）</div>
-                  <div className="text-base font-extrabold tabular-nums">{scores?.points==null?"待核对":scores.points+" 分"}</div>
-                </div>
-              </>
+          <div className="flex shrink-0 items-center gap-3 max-sm:w-full max-sm:justify-between">
+            {projectMascot && (
+              <div className="flex items-end gap-2">
+                <img
+                  src={projectMascot.src}
+                  alt={projectMascot.alt}
+                  width={projectMascot.width}
+                  height={projectMascot.height}
+                  decoding="async"
+                  fetchPriority="high"
+                  className="h-24 w-auto object-contain drop-shadow-[0_10px_18px_rgba(0,0,0,0.28)] sm:h-28"
+                />
+              </div>
+            )}
+            {isPreServiceStage ? (
+              <div className="rounded-2xl border border-(--border-subtle) bg-(--surface-card) px-4 py-3 text-(--page-text) shadow-xs">
+                <div className="text-xs font-medium text-secondary">本轮职前记分（可能含预填）</div>
+                <div className="text-base font-extrabold tabular-nums">{scores?.points==null?"待核对":scores.points+" 分"}</div>
+              </div>
+            ) : tab === "today" && me.selfCheckin?.canCheckin && (
+              <button type="button" className="inline-flex items-center gap-2 rounded-xl bg-(--surface-card) px-4 py-3 text-sm font-bold text-brand shadow-xs hover:underline"
+                onClick={() => {
+                  const section = document.getElementById("daily-checkin");
+                  section?.scrollIntoView({block:"start"});
+                  section?.querySelector<HTMLElement>("h2")?.focus({preventScroll:true});
+                }}>
+                <CheckCircle2 className="size-4" aria-hidden="true"/>
+                {checkedToday ? "今天已打卡，查看详情" : "去今日打卡"} →
+              </button>
             )}
           </div>
         </div>
 
         <div className="mt-5 rounded-2xl bg-(--surface-card) text-(--page-text) p-4 shadow-xs">
-          <p className="mb-3 text-xs text-secondary">当前成长阶段 · 独立授课经历与转正阶段分开记录</p>
+          <p className="mb-3 text-xs text-secondary">
+            {moduleFlags.probationReview
+              ? "当前成长阶段 · 独立授课经历与转正阶段分开记录"
+              : "当前成长阶段 · 按真实学习与课堂历程逐步记录"}
+          </p>
           <SproutGrowthPath currentStep={getTeacherJourneyStep(me.stage)} steps={teacherJourneySteps} />
         </div>
       </div>
 
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <BentoCard as="section" ariaLabel="我的成长徽章墙" className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-bold">
+              <Award className="size-4 text-(--warm-color)" aria-hidden="true" />
+              我的成长徽章墙
+            </h2>
+            <span className="text-xs font-semibold text-secondary tabular-nums">
+              已点亮 {unlockedBadgeCount} / {growthBadges.length}
+            </span>
+          </div>
+          <p className="text-[11px] leading-4 text-muted">点击任意勋章，可查看大图与解锁条件。</p>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            {growthBadges.map((badge) => {
+              const artwork = GROWTH_BADGE_ARTWORK[badge.key];
+              return (
+                <button
+                  key={badge.key}
+                  type="button"
+                  onClick={() => setSelectedBadge(badge)}
+                  aria-label={`${artwork.number} ${badge.label}，${badge.unlocked ? "已点亮" : "待点亮"}，点击查看详情`}
+                  className={`group relative flex min-w-0 cursor-pointer flex-col items-center rounded-xl border p-2.5 text-center transition-all focus-visible:outline-2 focus-visible:outline-(--brand-color) ${
+                    badge.unlocked
+                      ? "surface-growth-soft border-(--growth-border) hover:-translate-y-0.5 hover:shadow-sm"
+                      : "surface-subtle border-(--border-subtle) text-muted hover:border-(--border-strong)"
+                  }`}
+                >
+                  {!badge.unlocked && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-2 right-2 inline-flex size-5 items-center justify-center rounded-full border border-(--border-subtle) bg-(--surface-card) text-muted"
+                    >
+                      <Lock className="size-3" />
+                    </span>
+                  )}
+                  <img
+                    src={artwork.src}
+                    alt={artwork.alt}
+                    width={88}
+                    height={88}
+                    loading="lazy"
+                    decoding="async"
+                    className={`size-20 object-contain transition-transform sm:size-[88px] ${
+                      badge.unlocked
+                        ? "drop-shadow-[0_6px_12px_rgba(5,150,105,0.22)] group-hover:scale-105"
+                        : "opacity-55 grayscale"
+                    }`}
+                  />
+                  <span className="mt-1 inline-flex items-center gap-1 text-xs font-bold wrap-anywhere">
+                    {badge.unlocked && (
+                      <CheckCircle2 className="size-3.5 shrink-0 text-(--growth-color)" aria-hidden="true" />
+                    )}
+                    {badge.label}
+                  </span>
+                  <span className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-secondary">
+                    {badge.unlocked ? "已点亮，继续保持" : badge.unlockHint}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </BentoCard>
+
+        <BentoCard as="section" ariaLabel="成长进步阶梯曲线与最近亮点" className="min-w-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="flex items-center gap-2 text-sm font-bold">
+                <Sparkles className="size-4 text-brand" aria-hidden="true" />
+                成长进步阶梯曲线
+              </h2>
+              <p className="mt-0.5 text-xs leading-5 text-secondary">
+                按时间记录课堂观察的每一步，有起伏也没关系。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => switchTab("archive", true)}
+              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+            >
+              查看完整成长档案 →
+            </button>
+          </div>
+          {growthSeries.points.length === 0 ? (
+            <EmptyState
+              illustration="garden"
+              compact
+              title="成长阶梯正在绘制"
+              description="导师记录课堂观察后，这里会按时间显示你的成长步伐。"
+            />
+          ) : (
+            <div className="h-56 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart
+                  data={growthSeries.points}
+                  margin={{ top: 8, right: 12, bottom: 4, left: 8 }}
+                >
+                  <defs>
+                    <linearGradient id="growthStepFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--chart-primary)" stopOpacity={0.35} />
+                      <stop offset="100%" stopColor="var(--chart-primary)" stopOpacity={0.04} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                  <XAxis
+                    dataKey="date"
+                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                    tickLine={false}
+                    axisLine={{ stroke: "var(--chart-grid)" }}
+                  />
+                  <YAxis
+                    domain={[1, 3]}
+                    ticks={[1, 2, 3]}
+                    width={78}
+                    tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(value) => stepAxisLabels[Number(value)] ?? ""}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      background: "var(--surface-card)",
+                      border: "1px solid var(--border-subtle)",
+                      borderRadius: "0.65rem",
+                      boxShadow: "var(--card-shadow)",
+                      color: "var(--page-text)",
+                      fontSize: "12px",
+                    }}
+                    labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
+                    itemStyle={{ color: "var(--brand-text)" }}
+                    formatter={(value, _name, item) => {
+                      const payload = (item as { payload?: GrowthStepPoint } | undefined)?.payload;
+                      const label = payload
+                        ? `${payload.stepLabel}${payload.badge ? " · " + payload.badge : ""}`
+                        : String(value);
+                      return [label, "课堂观察"];
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="step"
+                    name="成长阶梯"
+                    stroke="var(--chart-primary)"
+                    strokeWidth={2.5}
+                    fill="url(#growthStepFill)"
+                    dot={{ r: 4, fill: "var(--chart-primary)", stroke: "var(--surface-card)", strokeWidth: 2 }}
+                    activeDot={{ r: 6 }}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+          {growthSeries.highlights.length > 0 && (
+            <div className="space-y-2 border-t border-(--border-subtle) pt-3">
+              <h3 className="text-xs font-bold text-secondary">最近磨课亮点</h3>
+              <ul className="space-y-2">
+                {growthSeries.highlights.map((highlight, idx) => (
+                  <li
+                    key={`${highlight.date}-${idx}`}
+                    className="surface-subtle rounded-xl border border-(--border-subtle) p-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-(--page-text)">
+                        {highlight.courseLevel}
+                        {highlight.unitTopic ? ` · ${highlight.unitTopic}` : ""}
+                      </strong>
+                      <span className="text-muted tabular-nums">{highlight.date}</span>
+                    </div>
+                    {highlight.strengths && (
+                      <p className="mt-1 text-(--growth-text)">亮点：{highlight.strengths}</p>
+                    )}
+                    {highlight.studyReflection && (
+                      <p className="mt-1 whitespace-pre-wrap text-secondary">
+                        复盘：{highlight.studyReflection}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </BentoCard>
+      </div>
+
+      {/* 已入职阶段：3 Tab 置顶紧贴 Hero 下方，避免切 Tab 弹飞 */}
+      {!isPreServiceStage && (
+        <div ref={tabBarRef} className="scroll-mt-20">
+          <SegmentedTabs
+            ariaLabel="成长看板视图切换"
+            value={tab}
+            onChange={(next) => switchTab(next, false)}
+            options={visibleGrowthTabs}
+          />
+        </div>
+      )}
+
+      {!isPreServiceStage && tab === "today" && <div ref={setPracticeSlot} className="empty:hidden" />}
       {(isPreServiceStage || tab === "today") && (
         <TeacherGrowthBoard teacher={me} audience="teacher" />
       )}
 
       {/* 岗前训练营速览：紧凑强调条，不与 Hero 争夺首屏 */}
-      {campHighlight && showCampHighlight && (
+      {(isPreServiceStage || tab === "today") && campHighlight && showCampHighlight && (
         <BentoCard tone="warm" padding="sm" className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="surface-warm-soft flex size-8 shrink-0 items-center justify-center rounded-lg border">
@@ -889,14 +1234,11 @@ function MyGrowthContent() {
         </BentoCard>
       )}
 
-      {/* 已入职阶段：3 Tab 减负切换（职前阶段不显示） */}
-      {!isPreServiceStage && (
-        <SegmentedTabs
-          ariaLabel="成长看板视图切换"
-          value={tab}
-          onChange={setTab}
-          options={visibleGrowthTabs}
-        />
+      {moduleFlags.probationReview && tab === "archive" && (me.probationReview || me.stage === "项目试用期") && (
+        <BentoCard as="section" ariaLabel="转正进度" className="space-y-2">
+          <h2 className="text-sm font-bold">转正进度</h2>
+          <p className="text-sm text-secondary">{teacherReviewProgress(me.probationReview, me.stage, today)}</p>
+        </BentoCard>
       )}
 
       {/* 近况小关怀：今日 Tab（职前阶段隐藏，底部仍有成长小树洞求助通道） */}
@@ -1119,7 +1461,7 @@ function MyGrowthContent() {
         <p className="surface-subtle p-3 rounded-xl text-sm">{me.selfCheckin?.reason || "正在核对入职信息，暂不能打卡。"}</p>
       )}
       {!isPreServiceStage && tab === "today" && me.selfCheckin?.canCheckin && (
-      <BentoCard as="section" ariaLabel="今日出勤与磨课打卡" className="relative space-y-3">
+      <BentoCard as="section" id="daily-checkin" ariaLabel="今日出勤与磨课打卡" className="relative scroll-mt-20 space-y-3">
         <CelebrateBurst active={justCheckedIn} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1127,9 +1469,9 @@ function MyGrowthContent() {
               className={`size-6 ${checkedToday ? "text-(--growth-color)" : "text-(--brand-color)"}`}
             />
             <div>
-              <div className="font-bold text-sm">
+              <h2 className="font-bold text-sm" tabIndex={-1}>
                 今日出勤与磨课打卡（{today}，北京时间）
-              </div>
+              </h2>
               <div className="text-muted text-xs">
                 {checkedToday ? "今天已打卡" : "完成出勤与磨课后再打卡。"}
               </div>
@@ -1146,7 +1488,7 @@ function MyGrowthContent() {
             </button>}
             <button
               type="button"
-              onClick={() => setTab("archive")}
+              onClick={() => switchTab("archive", true)}
               className="text-secondary hover:text-(--brand-text) inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs cursor-pointer"
             >
               查看导师回复 →
@@ -1166,7 +1508,7 @@ function MyGrowthContent() {
         <p className="text-secondary text-xs leading-5">小记对导师可见，有回复后可到成长档案查看。{showSupportDesk && showToolsTab && <>如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
           <button
             type="button"
-            onClick={() => setTab("tools")}
+            onClick={() => switchTab("tools", true)}
             className="text-(--brand-text) cursor-pointer font-semibold underline"
           >
             成长小树洞
@@ -1184,13 +1526,19 @@ function MyGrowthContent() {
                 aria-pressed={active}
                 onClick={() => {
                   setShowNote(true);
-                  setNote((prev) =>
-                    prev.includes(chip)
-                      ? prev
-                      : prev.trim()
-                        ? `${prev.trim()}；${chip}`
-                        : chip
-                  );
+                  setNote((prev) => {
+                    const parts = prev.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+                    if (parts.includes(chip)) {
+                      return parts.filter((p) => p !== chip).join("；");
+                    }
+                    if (prev.includes(chip)) {
+                      return prev
+                        .replace(chip, "")
+                        .replace(/^[；;\s]+|[；;\s]+$/g, "")
+                        .replace(/[；;]{2,}/g, "；");
+                    }
+                    return prev.trim() ? `${prev.trim()}；${chip}` : chip;
+                  });
                 }}
                 className={`rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
                   active
@@ -1230,7 +1578,7 @@ function MyGrowthContent() {
       )}
 
       {!isPreServiceStage && tab === "today" && (
-        <GrowthPlan key={me.id} teacherId={me.id} name={me.name} stage={me.stage} selfOnly/>
+        <GrowthPlan key={me.id} teacherId={me.id} name={me.name} stage={me.stage} leadSlot={practiceSlot} selfOnly/>
       )}
 
       {/* Tab 1 底部：轻量提示条，引导前往「备课与求助」 */}
@@ -1243,7 +1591,7 @@ function MyGrowthContent() {
           </span>
           <button
             type="button"
-            onClick={() => setTab("tools")}
+            onClick={() => switchTab("tools", true)}
             className="text-(--brand-text) hover:underline inline-flex cursor-pointer items-center gap-1 font-bold"
           >
             前往「备课与求助」→
@@ -1305,18 +1653,24 @@ function MyGrowthContent() {
                   </SelectField>
                   <div className="flex flex-col gap-2 pt-1">
                     <TactileCheckbox
-                      disabled={ticketFieldsLocked}
-                      checked={ticketForm.hideFromMentor}
-                      onChange={(checked) =>
-                        setTicketForm({ ...ticketForm, hideFromMentor: checked })
-                      }
+                      disabled={ticketFieldsLocked || ticketForm.isAnonymous}
+                      checked={ticketForm.hideFromMentor || ticketForm.isAnonymous}
+                      onChange={(checked) => {
+                        if (ticketForm.isAnonymous) return;
+                        setTicketForm({ ...ticketForm, hideFromMentor: checked });
+                      }}
                       label="对直属带教导师/项目主管保密"
+                      description={ticketForm.isAnonymous ? "匿名提交已自动开启对导师/项目主管保密" : undefined}
                     />
                     <TactileCheckbox
                       disabled={ticketFieldsLocked}
                       checked={ticketForm.isAnonymous}
                       onChange={(checked) =>
-                        setTicketForm({ ...ticketForm, isAnonymous: checked })
+                        setTicketForm({
+                          ...ticketForm,
+                          isAnonymous: checked,
+                          ...(checked ? { hideFromMentor: true } : {}),
+                        })
                       }
                       label={<span className="font-semibold">匿名提交</span>}
                       description="勾选后支持团队也看不到你的姓名，正文里请别写自己的名字等身份信息"
@@ -1365,6 +1719,129 @@ function MyGrowthContent() {
       )}
 
       {!isPreServiceStage && tab === "archive" && (
+      <>
+      <BentoCard as="section" ariaLabel="历次磨课与能力进步轨迹" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-sm font-bold">
+              <Sparkles className="size-4 text-(--brand-color)" aria-hidden="true" />
+              历次磨课与能力进步轨迹
+            </h2>
+            <p className="mt-0.5 text-xs leading-5 text-secondary">
+              这里只汇总导师公开给你的课堂亮点与建议，以及练习与授课足迹。
+            </p>
+          </div>
+          <span className="text-xs text-muted">按时间先后排列</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="min-w-0 space-y-2">
+            <h3 className="text-xs font-bold text-secondary">历次磨课记录</h3>
+            {visiblePracticeLogs.length === 0 ? (
+              <EmptyState
+                illustration="garden"
+                compact
+                title="还没有导师公开的磨课记录"
+                description="导师保存磨课反馈后，会按时间顺序出现在这里。"
+              />
+            ) : (
+              <ol className="divide-y divide-(--border-subtle) rounded-xl border border-(--border-subtle) px-3">
+                {visiblePracticeLogs.map((log, index) => (
+                  <li key={log.id} className="space-y-1 py-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-(--page-text)">
+                        第 {index + 1} 次 · {log.logType} · {log.courseLevel}
+                        {log.unitTopic ? ` · ${log.unitTopic}` : ""}
+                      </strong>
+                      <span className="text-muted tabular-nums">{log.logDate}</span>
+                    </div>
+                    {log.strengths && (
+                      <p className="text-(--growth-text)">亮点：{log.strengths}</p>
+                    )}
+                    {log.improvements && (
+                      <p className="text-(--warm-text)">下次可以试试：{log.improvements}</p>
+                    )}
+                    {log.studyReflection && (
+                      <p className="whitespace-pre-wrap text-secondary">
+                        学习心得 / 复盘：{log.studyReflection}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+
+          <div className="min-w-0 space-y-3">
+            <div className="space-y-2">
+              <h3 className="text-xs font-bold text-secondary">课堂观察与授课足迹</h3>
+              {practiceObservations.length === 0 && livePracticeMilestones.length === 0 ? (
+                <EmptyState
+                  illustration="compass"
+                  compact
+                  title="暂无课堂观察与授课足迹"
+                  description="完成模拟练习或真实授课记录后，这里会逐步积累。"
+                />
+              ) : (
+                <div className="space-y-2">
+                  {livePracticeMilestones.length > 0 && (
+                    <div className="surface-growth-soft rounded-xl border border-(--growth-border) p-3 text-xs">
+                      <div className="font-bold text-(--page-text)">授课里程碑</div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {livePracticeMilestones.map((event) => (
+                          <span
+                            key={event.id}
+                            className="rounded-full border border-(--growth-border) bg-(--surface-card) px-2.5 py-0.5 font-semibold"
+                          >
+                            {event.kind} · {event.occurredOn}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {practiceObservations.length > 0 && (
+                    <ul className="divide-y divide-(--border-subtle) rounded-xl border border-(--border-subtle) px-3">
+                      {practiceObservations.map((observation, index) => (
+                        <li key={`${observation.date}-${observation.dimension}-${index}`} className="space-y-1 py-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                tone={observation.rehearsal ? "warm" : "success"}
+                                label={observation.rehearsal ? "模拟练习" : "真实授课"}
+                              />
+                              <strong className="text-(--page-text)">
+                                {observation.dimension} · {observation.level}
+                              </strong>
+                            </span>
+                            <span className="text-muted tabular-nums">{observation.date}</span>
+                          </div>
+                          <p className="text-secondary">
+                            {observation.course} · {observation.setting} · 记录人：{observation.author}
+                          </p>
+                          <p className="text-(--page-text) wrap-anywhere">{observation.evidence}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+            {achievedGoals.length > 0 && (
+              <div className="surface-subtle rounded-xl border border-(--border-subtle) p-3 text-xs">
+                <div className="font-bold text-(--page-text)">已达成成长目标</div>
+                <ul className="mt-1.5 space-y-1 text-secondary">
+                  {achievedGoals.map((goal) => (
+                    <li key={goal.id} className="wrap-anywhere">
+                      · {goal.title}（{goal.dueDate}）
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      </BentoCard>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="card-surface p-6">
           <h2 className="font-bold mb-2">个人教学能力雷达</h2>
@@ -1438,6 +1915,7 @@ function MyGrowthContent() {
                   <div className="flex justify-between text-muted">
                     <strong className="text-(--page-text)">
                       {l.logType} · {l.courseLevel}
+                      {l.unitTopic ? ` · ${l.unitTopic}` : ""}
                     </strong>
                     <span>{l.logDate}</span>
                   </div>
@@ -1446,6 +1924,9 @@ function MyGrowthContent() {
                     <p className="text-(--warm-text)">
                       {l.logType === "新师自打卡" ? `附言问题：${l.improvements}` : `待改进：${l.improvements}`}
                     </p>
+                  )}
+                  {l.studyReflection && (
+                    <p className="whitespace-pre-wrap text-secondary">学习心得 / 复盘：{l.studyReflection}</p>
                   )}
                   {l.mentorReply && (
                     <div className="surface-brand-soft rounded-lg p-2">
@@ -1459,12 +1940,17 @@ function MyGrowthContent() {
           </div>
         </div>
       </div>
+      </>
       )}
 
       {/* 职前培训心得与请假记录（成长档案 Tab，扁平列表无嵌套卡片） */}
-      {((!isPreServiceStage && tab === "archive") || (isPreServiceStage && (me.stage !== "职前培训中" || me.cohort?.status !== "进行中"))) &&
-        ((me.submissions?.length ?? 0) > 0 || (me.leaveRequests?.length ?? 0) > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {((!isPreServiceStage && tab === "archive") || (isPreServiceStage && (me.stage !== "职前培训中" || me.cohort?.status !== "进行中"))) && (() => {
+        const hasSubs = (me.submissions?.length ?? 0) > 0;
+        const hasLeaves = (me.leaveRequests?.length ?? 0) > 0;
+        if (!hasSubs && !hasLeaves) return null;
+        return (
+        <div className={`grid grid-cols-1 gap-6 ${hasSubs && hasLeaves ? "lg:grid-cols-2" : ""}`}>
+          {hasSubs && (
           <div className="card-surface p-6 space-y-3">
             <h2 className="font-bold">职前培训心得记录</h2>
             <div className="max-h-56 divide-y divide-(--border-subtle) overflow-y-auto pr-1">
@@ -1486,6 +1972,8 @@ function MyGrowthContent() {
               ))}
             </div>
           </div>
+          )}
+          {hasLeaves && (
           <div className="card-surface p-6 space-y-3">
             <h2 className="font-bold">职前请假记录</h2>
             <div className="max-h-56 divide-y divide-(--border-subtle) overflow-y-auto pr-1">
@@ -1511,26 +1999,20 @@ function MyGrowthContent() {
               ))}
             </div>
           </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Pre-service & First 4 Weeks Focus + Probation Status（成长档案 Tab / 职前阶段） */}
       {(isPreServiceStage || tab === "archive") && (
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <div className="card-surface p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-bold flex items-center gap-2">
               <Sparkles className="size-4 text-(--warm-color)" />
               职前成绩与首月聚焦清单
             </h2>
-            {me.probationReview && (
-              <StatusBadge
-                label={`转正进度：${me.probationReview.status}${
-                  me.probationReview.extendUntil ? ` (观察至 ${me.probationReview.extendUntil})` : ""
-                }`}
-                tone="brand"
-              />
-            )}
           </div>
 
           <p className="text-xs text-secondary">积分可能含模板预置值，不代表每项都已实评，不计入能力雷达。</p>
@@ -1618,18 +2100,24 @@ function MyGrowthContent() {
               </SelectField>
               <div className="flex flex-col justify-end gap-1.5 pb-1">
                 <TactileCheckbox
-                  disabled={ticketFieldsLocked}
-                  checked={ticketForm.hideFromMentor}
-                  onChange={(checked) =>
-                    setTicketForm({ ...ticketForm, hideFromMentor: checked })
-                  }
+                  disabled={ticketFieldsLocked || ticketForm.isAnonymous}
+                  checked={ticketForm.hideFromMentor || ticketForm.isAnonymous}
+                  onChange={(checked) => {
+                    if (ticketForm.isAnonymous) return;
+                    setTicketForm({ ...ticketForm, hideFromMentor: checked });
+                  }}
                   label="对直属带教导师/项目主管保密"
+                  description={ticketForm.isAnonymous ? "匿名提交已自动开启对导师/项目主管保密" : undefined}
                 />
                 <TactileCheckbox
                   disabled={ticketFieldsLocked}
                   checked={ticketForm.isAnonymous}
                   onChange={(checked) =>
-                    setTicketForm({ ...ticketForm, isAnonymous: checked })
+                    setTicketForm({
+                      ...ticketForm,
+                      isAnonymous: checked,
+                      ...(checked ? { hideFromMentor: true } : {}),
+                    })
                   }
                   label={<span className="font-semibold">匿名提交</span>}
                   description="勾选后支持团队也看不到你的姓名，正文里请别写自己的名字等身份信息"
@@ -1673,6 +2161,56 @@ function MyGrowthContent() {
           {supportHistory()}
         </div>
       )}
+
+      <ModalPortal
+        open={Boolean(selectedBadge)}
+        onClose={() => setSelectedBadge(null)}
+        maxWidth="max-w-sm"
+      >
+        {selectedBadge && (() => {
+          const artwork = GROWTH_BADGE_ARTWORK[selectedBadge.key];
+          return (
+            <div className="flex flex-col items-center space-y-3 text-center">
+              <div className="surface-subtle flex size-48 items-center justify-center rounded-2xl border border-(--border-subtle) p-2">
+                <img
+                  src={artwork.src}
+                  alt={artwork.alt}
+                  width={176}
+                  height={176}
+                  decoding="async"
+                  className={`size-44 object-contain ${
+                    selectedBadge.unlocked
+                      ? "drop-shadow-[0_12px_20px_rgba(5,150,105,0.25)]"
+                      : "opacity-60 grayscale"
+                  }`}
+                />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-lg font-extrabold text-(--page-text)">
+                  {artwork.number} · {selectedBadge.label}
+                </h2>
+                <p className="text-xs text-secondary">{artwork.subtitle}</p>
+              </div>
+              <StatusBadge
+                tone={selectedBadge.unlocked ? "success" : "neutral"}
+                label={selectedBadge.unlocked ? "已点亮，继续保持" : "待点亮"}
+              />
+              <p className="surface-subtle w-full rounded-xl border border-(--border-subtle) p-3 text-xs leading-5 text-secondary">
+                {selectedBadge.unlocked
+                  ? "你已经完成这一阶段的关键成长里程碑，继续保持节奏。"
+                  : selectedBadge.unlockHint}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedBadge(null)}
+                className="btn-secondary w-full rounded-xl py-2 text-sm font-semibold cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+          );
+        })()}
+      </ModalPortal>
     </PageWrapper>
   );
 }

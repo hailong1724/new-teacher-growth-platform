@@ -51,17 +51,20 @@ test("生成 PostgreSQL schema，不改 SQLite 数据模型、默认连接或原
 test("发布上下文用白名单，开发库、旧部署、环境配置、日志和附件都不复制", () => temp(root => {
   const blocked = [".env.production", "prisma/dev.db", "prisma/seed.ts", "data/uploads/secret.pdf",
     ".deploy/cloudrun/Dockerfile", ".deploy-backups/synthetic.db", "src/.env", "src/error.log",
-    "src/secret.pdf", "src/data/pretend.ts"];
+    "src/random.svg", "src/secret.pdf", "src/data/pretend.ts"];
   for (const f of blocked) {
     mkdirSync(dirname(join(root, f)), { recursive: true });
     writeFileSync(join(root, f), "synthetic test marker");
   }
+  mkdirSync(join(root,"src/app"),{recursive:true});
+  writeFileSync(join(root,"src/app/icon.svg"),"<svg></svg>");
   const artifact = prepareContext(root, join(dirname(root), "prepared"));
   for (const f of blocked) {
     assert.ok(existsSync(join(root, f)));
     assert.ok(!existsSync(join(artifact, f)), f);
   }
-  assert.deepEqual(readdirSync(join(artifact, "src")), ["example.ts"]);
+  assert.deepEqual(readdirSync(join(artifact, "src")).sort(), ["app", "example.ts"]);
+  assert.equal(readFileSync(join(artifact,"src/app/icon.svg"),"utf8"),"<svg></svg>");
   assert.equal(readFileSync(join(root, "prisma/schema.prisma"), "utf8"), schema);
   assert.equal(readFileSync(join(artifact, "prisma/postgresql/schema.prisma"), "utf8"), postgresSchema(schema));
   assert.throws(() => prepareContext(root, join(root, "not-a-release")), /outside the repository/);
@@ -94,3 +97,40 @@ test("发布入口在启动或连库前拒绝 SQLite、缺少密钥和相对附�
   invoke({...fake,SESSION_SECRET:"a".repeat(32),STORAGE_LOCAL_DIR:"./data"},/absolute/);
   invoke({...fake,SESSION_SECRET:"a".repeat(32),STORAGE_PROVIDER:"cos",STORAGE_LOCAL_DIR:"/unused"},/only local/);
 });
+
+test("独立发布入口只允许显式核验的公司登录，检查附件目录并关闭演示账号展示", () => temp(root => {
+  writeFileSync(join(root, "start-production.mjs"), readFileSync("scripts/start-production.mjs"));
+  writeFileSync(join(root, "server.js"), 'console.log(process.env.ENABLE_DEMO_ACCOUNTS, process.env.SSO_ENABLED)');
+  const invoke = (extra: Record<string,string | undefined>) => spawnSync(process.execPath, ["start-production.mjs"], {
+    cwd:root, encoding:"utf8", env:{ NODE_ENV:"test",
+      DATABASE_URL:"postgresql://unused@127.0.0.1:1/test", SESSION_SECRET:"a".repeat(36),
+      STORAGE_LOCAL_DIR:root, ENABLE_DEMO_ACCOUNTS:"true", ...extra,
+    },
+  });
+  const regular = invoke({});
+  assert.equal(regular.status,0);
+  assert.equal(regular.stdout.trim(),"false false");
+  // This checks the startup flags only. staffGateway verifies the key and issuer in the app.
+  for (const mode of ["prepare","verified"]) {
+    const enabled = String(mode === "verified");
+    const result = invoke({ STAFF_IDENTITY_MODE:mode, SSO_ENABLED:enabled,
+      STAFF_IDENTITY_ISSUER:"https://fixture.invalid", STAFF_IDENTITY_AUDIENCE:"fixture",
+      STAFF_IDENTITY_PUBLIC_KEY:"synthetic placeholder" });
+    assert.equal(result.status,0);
+    assert.equal(result.stdout.trim(),"false "+enabled);
+  }
+  for (const extra of [
+    {SSO_ENABLED:"true"}, {SSO_ENABLED:"False"}, {SSO_ENABLED:"true", STAFF_IDENTITY_MODE:"prepare"},
+    {SSO_ENABLED:"false",STAFF_IDENTITY_MODE:"verified"}, {SSO_ENABLED:"true",STAFF_IDENTITY_MODE:"verified"},
+  ]) {
+    const result=invoke(extra);
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/staff identity/);
+  }
+  for (const dir of [join(root,"missing"),join(root,"server.js"),root+" "]) {
+    const result=invoke({STORAGE_LOCAL_DIR:dir});
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/STORAGE_LOCAL_DIR/);
+    assert.equal(result.stdout,"");
+  }
+}));

@@ -1,4 +1,5 @@
 "use client";
+import { RecordQuality } from "@/components/RecordQuality";
 import { BentoCard, EmptyState, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
@@ -8,7 +9,7 @@ import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
 import { useBoardFilter } from "@/components/dashboard/useBoardFilter";
 import { deskAccess } from "@/lib/desk-guidance";
 import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
-import { ExecutiveBoard } from "@/components/dashboard/ExecutiveBoard";
+import { ExecutiveBoard, type ProjectTargetRecord } from "@/components/dashboard/ExecutiveBoard";
 import type { DashboardTeacher } from "@/lib/workbench";
 import { businessDate, hasStarted } from "@/lib/retention";
 import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
@@ -54,6 +55,7 @@ import {
 } from "@/components/ui/MotionPrimitives";
 
 interface TeacherItem extends DashboardTeacher {
+  bookingBlocked?: boolean;
   offerReviewReason?: string;
   classRole: string;
   onboardWeeks: number;
@@ -69,6 +71,10 @@ interface TeacherItem extends DashboardTeacher {
   majorCategory: string;
   hasCivilServicePlan: boolean;
   isExcellent: boolean;
+  age?: number;
+  education?: string;
+  isHighQualityEdu?: boolean;
+  admissionGate?: string;
   finalDecisionStatus?: string;
   transferRequestedBy?: string | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number } | null;
@@ -273,7 +279,22 @@ export default function DashboardPage() {
     overallTrueShortRate: number | null;
     shortChurnSample: number;
   } | null>(null);
+  const [scopedAnalytics, setScopedAnalytics] = useState<{
+    project: string;
+    summary: {
+      onboardedCount: number;
+      overallTrueShortRate: number | null;
+      shortChurnSample: number;
+    } | null;
+  } | null>(null);
+  const [analyticsOverviewByProject, setAnalyticsOverviewByProject] = useState<Record<string, {
+    admissions?: { confirmed?: number; withdrawn?: number; pendingOrStarted?: number };
+    funnel?: Array<{ stage: string; count: number }>;
+  }>>({});
   const [projects, setProjects] = useState<string[]>([]);
+  const [probationReviewEnabled, setProbationReviewEnabled] = useState(false);
+  const [projectTargets, setProjectTargets] = useState<ProjectTargetRecord[]>([]);
+  const [canEditTargets, setCanEditTargets] = useState(false);
   const [lateDays, setLateDays] = useState(14);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
@@ -281,13 +302,20 @@ export default function DashboardPage() {
   const [incompleteTeachers, setIncompleteTeachers] = useState<IncompleteTeacher[]>([]);
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertItem[]>([]);
   const [supportSummary, setSupportSummary] = useState<{ pendingCount: number; totalCount: number } | null>(null);
-  const [admissionStats, setAdmissionStats] = useState({
-    trainerCount: 0,
-    transferCount: 0,
-    directorCount: 0,
-    hrCount: 0,
-    principalCount: 0,
-    retrainCount: 0,
+  const [admissionQueues, setAdmissionQueues] = useState<{
+    trainer: Array<{ project: string }>;
+    transfer: Array<{ project: string; pendingTransferProject?: string | null }>;
+    director: Array<{ project: string }>;
+    hr: Array<{ project: string }>;
+    principal: Array<{ project: string }>;
+    retrain: Array<{ project: string }>;
+  }>({
+    trainer: [],
+    transfer: [],
+    director: [],
+    hr: [],
+    principal: [],
+    retrain: [],
   });
   const [loading, setLoading] = useState(true);
   const [preServiceScope, setPreServiceScope] = useState<"active" | "closed">("active");
@@ -304,6 +332,7 @@ export default function DashboardPage() {
   const [hrOnboardSearch, setHrOnboardSearch] = useState("");
   const [hrOnboardFilter, setHrOnboardFilter] = useState<"all" | "ready" | "review">("all");
   const [hrOnboardPage, setHrOnboardPage] = useState(1);
+  const preServiceExplorerRef = React.useRef<HTMLDivElement>(null);
   useListPosition(!loading && !loadFailed);
 
   useEffect(() => {
@@ -359,11 +388,22 @@ export default function DashboardPage() {
           setCohorts(d.cohorts || []);
           setProjects(d.projects || []);
           setLateDays(d.config?.mentorOverdueDaysLate ?? 14);
+          setProbationReviewEnabled((d?.moduleFlags ?? d?.config?.moduleFlags)?.probationReview === true);
           if (d.config) {
             setPointsThreshold(d.config.pointsThreshold ?? 50);
             setShortChurnDays(d.config.shortChurnDays ?? 90);
             setMentorOverdueDays(d.config.mentorOverdueDays ?? 7);
           }
+        }),
+      // 年度目标接口对无分析权限的账号返回 403，这里静默忽略，不影响工作台其他内容。
+      read("/api/dashboard/targets")
+        .then((d) => {
+          if (controller.signal.aborted) return;
+          setProjectTargets(Array.isArray(d?.targets) ? d.targets : []);
+          setCanEditTargets(d?.canEditTargets === true);
+        })
+        .catch(() => {
+          /* 无权限或接口暂不可用时保持空目标，不打断页面加载。 */
         }),
     ];
 
@@ -409,6 +449,15 @@ export default function DashboardPage() {
             }
             setSavedMetrics(aData?.savedMetrics || []);
             setIncompleteTeachers(aData?.dataMaturity?.incompleteTeachers || []);
+            if (aData?.admissions || Array.isArray(aData?.funnel)) {
+              setAnalyticsOverviewByProject(prev => ({
+                ...prev,
+                "全部": {
+                  admissions: aData.admissions ?? undefined,
+                  funnel: Array.isArray(aData.funnel) ? aData.funnel : undefined,
+                },
+              }));
+            }
           })
       );
     }
@@ -418,14 +467,14 @@ export default function DashboardPage() {
         read("/api/admissions")
           .then((ad) => {
             if (ad) {
-              setAdmissionStats({
-                trainerCount: (ad.trainerQueue || []).filter((t: {canDecide?:boolean; project:string}) => t.canDecide &&
-                  (!user.roleProjects || user.roleProjects.trainer.includes(t.project))).length,
-                transferCount: (ad.transferConfirmQueue || []).length,
-                directorCount: (ad.directorQueue || []).length,
-                hrCount: (ad.hrQueue || []).length,
-                principalCount: (ad.principalQueue || []).length,
-                retrainCount: (ad.retrainPool || []).length,
+              setAdmissionQueues({
+                trainer: (ad.trainerQueue || []).filter((t: {canDecide?:boolean; project:string}) => t.canDecide &&
+                  (!user.roleProjects || user.roleProjects.trainer.includes(t.project))),
+                transfer: ad.transferConfirmQueue || [],
+                director: ad.directorQueue || [],
+                hr: ad.hrQueue || [],
+                principal: ad.principalQueue || [],
+                retrain: ad.retrainPool || [],
               });
             }
           })
@@ -437,6 +486,45 @@ export default function DashboardPage() {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [user, can, hasRole, router, attempt, visit]);
+
+  // 切换左侧全局项目空间时，同步拉取该项目的短期离职率摘要（HR 工作台第 4 张 KPI 卡）
+  useEffect(() => {
+    if (!user || selectedProject === "全部" || !can("view_analytics")) return;
+    const controller = new AbortController();
+    fetch(`/api/analytics?project=${encodeURIComponent(selectedProject)}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((aData) => {
+        if (controller.signal.aborted) return;
+        setScopedAnalytics({
+          project: selectedProject,
+          summary: aData?.summary
+            ? {
+                onboardedCount: aData.summary.onboardedCount ?? 0,
+                overallTrueShortRate: aData.summary.overallTrueShortRate ?? null,
+                shortChurnSample: aData.summary.shortChurnSample,
+              }
+            : null,
+        });
+        if (aData?.admissions || Array.isArray(aData?.funnel)) {
+          setAnalyticsOverviewByProject(prev => ({
+            ...prev,
+            [selectedProject]: {
+              admissions: aData.admissions ?? undefined,
+              funnel: Array.isArray(aData.funnel) ? aData.funnel : undefined,
+            },
+          }));
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setScopedAnalytics({ project: selectedProject, summary: null });
+        }
+      });
+    return () => controller.abort();
+  }, [user, selectedProject, can]);
 
   if (loadFailed) {
     return <div role="alert" className="card-surface p-8 text-center text-sm">
@@ -491,6 +579,27 @@ export default function DashboardPage() {
       })
     : cohorts;
 
+  const admissionStats = {
+    trainerCount: scopedByGlobal(admissionQueues.trainer).length,
+    transferCount: activeGlobalProject
+      ? admissionQueues.transfer.filter((t) => t.pendingTransferProject === activeGlobalProject).length
+      : admissionQueues.transfer.length,
+    directorCount: scopedByGlobal(admissionQueues.director).length,
+    hrCount: scopedByGlobal(admissionQueues.hr).length,
+    principalCount: scopedByGlobal(admissionQueues.principal).length,
+    retrainCount: scopedByGlobal(admissionQueues.retrain).length,
+  };
+  const hrAnalyticsSummary =
+    activeGlobalProject === null
+      ? analyticsSummary
+      : scopedAnalytics?.project === activeGlobalProject
+        ? scopedAnalytics.summary
+        : null;
+  const hrAnalyticsLoading =
+    activeGlobalProject !== null &&
+    desk.can("view_analytics") &&
+    scopedAnalytics?.project !== activeGlobalProject;
+
   const onDesk = (t: {project:string}) => effectiveRole !== "trainer" || !user.roleProjects ||
     user.roleProjects.trainer.includes(t.project);
   const inPreService = teachersInScope.filter((t) => onDesk(t) && t.stage === "职前培训中");
@@ -509,18 +618,19 @@ export default function DashboardPage() {
   );
 
   // Role-specific computed buckets
+  const isBelowPointsThreshold = (t: TeacherItem) =>
+    Boolean(
+      t.cohort?.template?.passMode === "points" &&
+      t.training?.points != null &&
+      t.training.points < t.cohort.pointsThreshold
+    );
   const activeCohorts = cohortsInScope.filter((c) => c.status === "进行中");
   const activeCohortIdSet = new Set(activeCohorts.map((c) => c.id));
   const inActivePreService = inPreService.filter((t) => Boolean(t.cohortId && activeCohortIdSet.has(t.cohortId)));
   const staleClosedPreService = inPreService.filter((t) => !t.cohortId || !activeCohortIdSet.has(t.cohortId));
-  const lowPointsTrainees = inActivePreService.filter(
-    (t) => t.cohort?.template?.passMode === "points" && t.training?.points!=null && t.training.points<t.cohort.pointsThreshold
-  );
+  const lowPointsTrainees = inActivePreService.filter(isBelowPointsThreshold);
   const missingTestTrainees = inActivePreService.filter(
-    (t) => t.training?.subject==null
-  );
-  const borderlineTrainees = inActivePreService.filter(
-    (t) => t.cohort?.template?.passMode === "points" && t.training?.points!=null && t.training.points<=t.cohort.pointsThreshold
+    (t) => t.training?.subject == null
   );
   const eligible = (t: TeacherItem) => !t.pendingTransferProject && t.examEntry.eligible;
   const pendingMyExamScore = inActivePreService.filter(
@@ -565,7 +675,7 @@ export default function DashboardPage() {
       (effectiveRole === "training_lead" || effectiveRole === "training_specialist") &&
       desk.can("manage_cohorts") && admissionStats.retrainCount > 0
     ) {
-      items.push({ label: "二培待分班池", count: admissionStats.retrainCount, href: "/preservice", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
+      items.push({ label: "二培待分班池", count: admissionStats.retrainCount, href: "/preservice?tab=enrollment", tone: "bg-(--warm-soft) border-(--warm-border) text-(--warm-text)" });
     }
     if (items.length === 0) return null;
     return (
@@ -590,22 +700,25 @@ export default function DashboardPage() {
   };
 
   const renderRoleViewSwitcher = () => {
-    const hasRoleSwitch = dashboardRoles.length > 1 || mentorViewEntry;
+    const showTabs = dashboardRoles.length > 1;
+    const hasRoleSwitch = showTabs || mentorViewEntry;
     if (!hasRoleSwitch && !activeGlobalProject) return null;
     return (
       <div className="flex flex-wrap items-center justify-between gap-2">
         {hasRoleSwitch ? (
           <div className="flex flex-wrap items-center gap-2">
-            <SegmentedTabs<RoleKey>
-              size="sm"
-              ariaLabel="切换工作台视角"
-              value={effectiveRole}
-              options={dashboardRoles.map(value => ({ value, label: ROLES[value]?.label || value }))}
-              onChange={role => {
-                setActiveViewRole(role);
-                if (visit) visit.filters.role = role;
-              }}
-            />
+            {showTabs && (
+              <SegmentedTabs<RoleKey>
+                size="sm"
+                ariaLabel="切换工作台视角"
+                value={effectiveRole}
+                options={dashboardRoles.map(value => ({ value, label: ROLES[value]?.label || value }))}
+                onChange={role => {
+                  setActiveViewRole(role);
+                  if (visit) visit.filters.role = role;
+                }}
+              />
+            )}
             {mentorViewEntry && (
               <Link
                 href="/mentor"
@@ -705,7 +818,7 @@ export default function DashboardPage() {
             <BellRing className="w-4 h-4 text-(--warm-text)" />
             带教协同与关注提醒
           </h2>
-          <Link href="/mentors" className="text-xs text-(--warm-text) font-bold hover:underline">
+          <Link href="/mentors?tab=alerts" className="text-xs text-(--warm-text) font-bold hover:underline">
             {pendingAlertsInScope.length} 条待协同 →
           </Link>
         </div>
@@ -776,13 +889,21 @@ export default function DashboardPage() {
       (t.cohort?.name || "").toLowerCase().includes(preServiceKeyword);
     const matchesFilter = preServiceFilter === "all" ||
       (preServiceFilter === "below"
-        ? Boolean(t.cohort && t.cohort.template?.passMode === "points" && t.training?.points != null && t.training.points < t.cohort.pointsThreshold)
+        ? isBelowPointsThreshold(t)
         : t.training?.subject == null);
     return matchesQuery && matchesFilter;
   });
   const preServicePaged = paginate(filteredPreService, preServicePage, 8);
   const showClosedPreServiceHint =
     preServiceScope === "active" && inActivePreService.length === 0 && staleClosedPreService.length > 0;
+  const focusPreServiceFilter = (next: "all" | "below" | "missing_subject") => {
+    setPreServiceScope("active");
+    setPreServiceFilter(next);
+    setPreServicePage(1);
+    requestAnimationFrame(() =>
+      preServiceExplorerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    );
+  };
 
   const renderPreServiceExplorer = (options: {
     title: React.ReactNode;
@@ -791,6 +912,7 @@ export default function DashboardPage() {
     extra?: React.ReactNode;
     variant: "training" | "trainer";
   }) => (
+    <div ref={preServiceExplorerRef} className="scroll-mt-24">
     <BentoCard className="min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-(--page-text) flex items-center gap-2">
@@ -884,9 +1006,7 @@ export default function DashboardPage() {
             {preServicePaged.rows.map((t) => {
               const pts = t.training?.points;
               const noThreshold = t.cohort?.template?.passMode === "none" && t.training?.eligible === true;
-              const below = t.training?.eligible === false || Boolean(
-                t.cohort && t.cohort.template?.passMode === "points" && pts != null && pts < t.cohort.pointsThreshold
-              );
+              const below = isBelowPointsThreshold(t);
               return (
                 <div
                   key={t.id}
@@ -935,6 +1055,7 @@ export default function DashboardPage() {
         </>
       )}
     </BentoCard>
+    </div>
   );
 
   // ------------------------------------------------------------------
@@ -952,13 +1073,13 @@ export default function DashboardPage() {
     if (effectiveRole === "director" && desk.can("approve_admission_director")) {
       tasks.push({ label: "录用审批", count: admissionStats.directorCount, href: "/admissions?queue=director" });
     }
-    const canReview = desk.can("approve_probation") && effectiveRole !== "principal";
+    const canReview = probationReviewEnabled && desk.can("approve_probation") && effectiveRole !== "principal";
     if (canReview) {
       if (pendingApproval.length) tasks.push({ label: "转正审批与复核", count: pendingApproval.length, href: "#review-queue" });
       if (admissionStats.transferCount) tasks.push({ label: "跨项目接收", count: admissionStats.transferCount, href: "/admissions?queue=transfer" });
     }
-    if (pendingAlerts.length && canAssist) {
-      tasks.push({ label: "带教协助", count: pendingAlerts.length, href: "#alert-queue" });
+    if (pendingAlertsInScope.length && canAssist) {
+      tasks.push({ label: "带教协助", count: pendingAlertsInScope.length, href: "#alert-queue" });
     }
     if (supportPendingCount > 0 && desk.support) {
       tasks.push({ label: "保密求助", count: supportPendingCount, href: "/support" });
@@ -966,7 +1087,7 @@ export default function DashboardPage() {
     // 管理首页不重复展示已清空的求助入口；未取得数量时仍保留原有说明。
     const showSupport = desk.support && supportSummary?.pendingCount !== 0;
     const actionQueuesNode =
-      (canReview && pendingApproval.length > 0) || showSupport || (canAssist && pendingAlerts.length > 0)
+      (canReview && pendingApproval.length > 0) || showSupport || (canAssist && pendingAlertsInScope.length > 0)
         ? (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {!desk.can("view_analytics") && renderAdmissionBanner()}
@@ -1036,7 +1157,7 @@ export default function DashboardPage() {
                         }`}
                       >
                         {m.focusTarget === "retention"
-                          ? `转正率 ${m.regRate}%`
+                          ? `${probationReviewEnabled ? "转正率" : "独立率"} ${m.regRate}%`
                           : `流失率 ${m.negativeRate}%（${m.lift}倍）`}
                       </span>
                     </div>
@@ -1055,9 +1176,32 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
         {desk.can("view_analytics") ? (
-          <ExecutiveBoard teachers={teachersInScope} today={businessDate()} tasks={tasks}
-            projects={activeGlobalProject ? [activeGlobalProject] : Array.from(new Set([...projects, ...teachersInScope.map(t => t.project)]))}
+          <ExecutiveBoard teachers={teachers} today={businessDate()} tasks={tasks}
+            projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))}
             compact={effectiveRole === "principal"}
+            analyticsFunnel={activeGlobalProject === null
+              ? analyticsOverviewByProject["全部"]
+              : analyticsOverviewByProject[activeGlobalProject]}
+            viewerId={user.id}
+            projectTargets={projectTargets}
+            canEditTargets={canEditTargets}
+            probationReviewEnabled={probationReviewEnabled}
+            onTargetSaved={(target) => setProjectTargets((prev) => {
+              const exists = prev.some(
+                (item) =>
+                  item.project === target.project &&
+                  Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
+              );
+              return exists
+                ? prev.map((item) =>
+                    item.project === target.project &&
+                    Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
+                      ? target
+                      : item
+                  )
+                : [...prev, target];
+            })}
+            recordQualityNode={<RecordQuality project={selectedProject} />}
             actionQueuesNode={actionQueuesNode}
             trackingNode={trackingNode}
             trackingBadge={trackingBadge} />
@@ -1072,12 +1216,20 @@ export default function DashboardPage() {
   if (effectiveRole === "project_supervisor" || effectiveRole === "project_manager") {
     const scope = userProjects;
     const scopedIncomplete = incompleteInScope.filter(t => scope.includes(t.project));
+    const activeProject =
+      selectedProject !== "全部" && scope.includes(selectedProject) ? selectedProject : null;
+    const scopedTransferCount = admissionQueues.transfer.filter((t) =>
+      activeProject
+        ? t.pendingTransferProject === activeProject
+        : Boolean(t.pendingTransferProject && scope.includes(t.pendingTransferProject))
+    ).length;
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
         <ProjectBoard analytics={desk.can("view_analytics")} managePractice={desk.can("manage_practice")} teachers={teachers} projects={scope} role={effectiveRole}
           approve={desk.can("approve_probation")} manageMentors={desk.can("manage_mentors")}
           today={businessDate()} early={mentorOverdueDays} late={lateDays}
+          transferCount={scopedTransferCount}
           examCount={desk.can("judge_final_exam") ? pendingFinalDecision.filter(t => scope.includes(t.project)).length : null} />
         {scopedIncomplete.length > 0 && (
           <SmoothDisclosure className="card-surface p-4" summary={
@@ -1115,7 +1267,7 @@ export default function DashboardPage() {
     );
     const pendingVerifyGoals = teachersInScope.filter((t) => (t.growthSummary?.pending ?? 0) > 0);
     const pendingRecheck = teachersInScope.filter(
-      (t) => (t.practiceQueue ?? []).some((p) => p.owner === "项目" || p.due)
+      (t) => (t.practiceQueue ?? []).some((p) => p.owner === "导师" || p.due)
     );
     const onboardedStages = ["项目试用期", "独立阶段"];
     const msUnassignedKeyword = msUnassignedSearch.trim().toLowerCase();
@@ -1143,7 +1295,7 @@ export default function DashboardPage() {
             <p className="mt-1.5 text-sm leading-6 text-secondary">先帮待配对的新师选好导师，再看看哪几位导师最近需要协同支持。</p>
           </div>
           <Link
-            href="/mentors"
+            href="/mentors?tab=unassigned"
             className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
           >
             <UserCog className="w-4 h-4" /> 进入导师配对台（{unassignedInScope.length} 位待配对）
@@ -1191,7 +1343,7 @@ export default function DashboardPage() {
           </StaggerItem>
           <StaggerItem>
             <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">导师团队累计转正</div>
+              <div className="text-xs font-semibold text-muted">{probationReviewEnabled ? "导师团队累计转正" : "导师团队累计独立登台"}</div>
               <div className="text-3xl font-extrabold text-(--growth-text) mt-1.5">
                 <AnimatedNumber value={mentorTotalReg} suffix=" 人" />
               </div>
@@ -1200,7 +1352,7 @@ export default function DashboardPage() {
         </StaggerGrid>
 
         <Link
-          href="/mentors"
+          href="/mentors?tab=pool"
           className="block card-surface p-4 hover:border-(--brand-color) transition-colors"
         >
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-secondary">
@@ -1220,7 +1372,7 @@ export default function DashboardPage() {
                   <UserCog className="w-4 h-4 text-brand" />
                   待配对导师的新师
                 </h2>
-                <Link href="/mentors" className="text-xs font-semibold text-brand hover:underline">
+                <Link href="/mentors?tab=unassigned" className="text-xs font-semibold text-brand hover:underline">
                   去一键分配 →
                 </Link>
               </div>
@@ -1286,7 +1438,7 @@ export default function DashboardPage() {
                               </span>
                             </div>
                             <Link
-                              href="/mentors"
+                              href="/mentors?tab=unassigned"
                               className="btn-primary-glow shrink-0 rounded-lg px-3 py-1.5 font-semibold"
                             >
                               去分配
@@ -1331,7 +1483,7 @@ export default function DashboardPage() {
                           </div>
                         </div>
                         <Link
-                          href="/mentors"
+                          href="/mentors?tab=pool"
                           className="btn-secondary whitespace-nowrap font-semibold"
                         >
                           去关心跟进
@@ -1370,7 +1522,7 @@ export default function DashboardPage() {
                         {m.name} <ProjectBadge project={m.project} size="xs" />
                       </span>
                       <span className="text-muted">
-                        在带 {m.activeCount}/{m.maxCapacity} · 转正 {m.regularizedCount}
+                        在带 {m.activeCount}/{m.maxCapacity} · {probationReviewEnabled ? "转正" : "独立"} {m.regularizedCount}
                       </span>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-(--surface-subtle) overflow-hidden">
@@ -1467,7 +1619,7 @@ export default function DashboardPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Link
-              href="/preservice"
+              href="/preservice?tab=inbox"
               className="btn-secondary text-xs font-semibold"
             >
               <MessageCircleHeart className="w-4 h-4 text-brand" /> 心得与请假审阅
@@ -1566,8 +1718,8 @@ export default function DashboardPage() {
           <div className="space-y-4">
             <BentoCard className="min-w-0 space-y-2.5">
               <h2 className="font-bold text-(--page-text) text-sm flex flex-wrap items-center justify-between gap-2">
-                <span>终试已通过待移交</span>
-                <StatusBadge tone="success" label={`${pendingOnboard.length}`} />
+                <span>入职移交与核实</span>
+                <StatusBadge tone="neutral" label={`${pendingOnboard.filter(t=>t.bookingBlocked).length} 份待核实`} />
               </h2>
               <ListSearch
                 value={pendingOnboardSearch}
@@ -1595,7 +1747,7 @@ export default function DashboardPage() {
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-secondary">
                           <TeacherScope teacher={t} />
-                          <span>{t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}</span>
+                          <span>{t.bookingBlocked ? "录用待核实" : t.mentorName ? `已配导师 ${t.mentorName}` : "待分配导师"}</span>
                         </div>
                       </Link>
                     ))}
@@ -1737,34 +1889,55 @@ export default function DashboardPage() {
         <>
         <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <StaggerItem>
-            <BentoCard tone="brand" className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">在营培训学员</div>
-              <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
-                <AnimatedNumber value={inActivePreService.length} suffix=" 人" />
-              </div>
-              {staleClosedPreService.length > 0 && (
-                <div className="mt-1 text-[11px] leading-4 text-muted">
-                  另有已结营期次未流转 {staleClosedPreService.length} 人
+            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "all" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
+              <button
+                type="button"
+                aria-pressed={preServiceScope === "active" && preServiceFilter === "all"}
+                onClick={() => focusPreServiceFilter("all")}
+                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+              >
+                <div className="text-xs font-semibold text-muted">在营培训学员</div>
+                <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
+                  <AnimatedNumber value={inActivePreService.length} suffix=" 人" />
                 </div>
-              )}
+                {staleClosedPreService.length > 0 && (
+                  <div className="mt-1 text-[11px] leading-4 text-muted">
+                    另有已结营期次未流转 {staleClosedPreService.length} 人
+                  </div>
+                )}
+              </button>
             </BentoCard>
           </StaggerItem>
           <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">本轮功底测待核对</div>
-              <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
-                <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
-              </div>
+            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "missing_subject" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
+              <button
+                type="button"
+                aria-pressed={preServiceScope === "active" && preServiceFilter === "missing_subject"}
+                onClick={() => focusPreServiceFilter(preServiceFilter === "missing_subject" ? "all" : "missing_subject")}
+                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+              >
+                <div className="text-xs font-semibold text-muted">本轮功底测待核对</div>
+                <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
+                  <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
+                </div>
+              </button>
             </BentoCard>
           </StaggerItem>
           <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">
-                本轮记分不高于本期分数线
-              </div>
-              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-                <AnimatedNumber value={borderlineTrainees.length} suffix=" 人" />
-              </div>
+            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "below" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
+              <button
+                type="button"
+                aria-pressed={preServiceScope === "active" && preServiceFilter === "below"}
+                onClick={() => focusPreServiceFilter(preServiceFilter === "below" ? "all" : "below")}
+                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
+              >
+                <div className="text-xs font-semibold text-muted">
+                  本轮记分低于本期分数线
+                </div>
+                <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
+                  <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
+                </div>
+              </button>
             </BentoCard>
           </StaggerItem>
           {mayJudge && <StaggerItem>
@@ -1922,7 +2095,7 @@ export default function DashboardPage() {
       <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StaggerItem>
           <BentoCard tone="brand" className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">待办理入职</div>
+            <div className="text-xs font-semibold text-muted">待办理入职或核实</div>
             <div className="text-3xl font-extrabold text-brand mt-1.5">
               <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
             </div>
@@ -1946,13 +2119,17 @@ export default function DashboardPage() {
         </StaggerItem>
         <StaggerItem>
           <BentoCard className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">{shortChurnDays}天短期离职率</div>
+            <div className="text-xs font-semibold text-muted">{shortChurnDays}天离职率{activeGlobalProject ? `（${activeGlobalProject}）` : ""}</div>
             <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-              {analyticsSummary?.overallTrueShortRate == null ? "—" : (
-                <AnimatedNumber value={analyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
+              {hrAnalyticsLoading ? "…" : hrAnalyticsSummary?.overallTrueShortRate == null ? "—" : (
+                <AnimatedNumber value={hrAnalyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
               )}
               <div className="text-xs font-normal text-muted">
-                {analyticsSummary ? `已满观察期且结果可核实 ${analyticsSummary.shortChurnSample} 人` : "暂无统计"}
+                {hrAnalyticsLoading
+                  ? "正在更新项目统计…"
+                  : hrAnalyticsSummary
+                    ? `已满观察期且结果可核实 ${hrAnalyticsSummary.shortChurnSample} 人`
+                    : "暂无统计"}
               </div>
             </div>
           </BentoCard>
@@ -1970,8 +2147,8 @@ export default function DashboardPage() {
       />
 
       {hrTab === "todo" ? (
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-6">
+      <div className={desk.support ? "grid grid-cols-1 lg:grid-cols-3 gap-6" : "space-y-6"}>
+        <div className={desk.support ? "lg:col-span-2 space-y-6" : "space-y-6"}>
           <BentoCard className="min-w-0 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
@@ -2067,9 +2244,11 @@ export default function DashboardPage() {
           </BentoCard>
         </div>
 
-        <div className="space-y-4">
-          {renderSupportTicketsCard()}
-        </div>
+        {desk.support && (
+          <div className="space-y-4">
+            {renderSupportTicketsCard()}
+          </div>
+        )}
       </div>
       ) : (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -2095,7 +2274,7 @@ export default function DashboardPage() {
                       <th className="py-2.5 pr-3 font-medium">建档人数</th>
                       <th className="py-2.5 pr-3 font-medium">在营/录用推进</th>
                       <th className="py-2.5 pr-3 font-medium">已入职</th>
-                      <th className="py-2.5 pr-3 font-medium">当前在职/转正独立</th>
+                      <th className="py-2.5 pr-3 font-medium">{probationReviewEnabled ? "当前在职/转正独立" : "当前在职/独立阶段"}</th>
                       <th className="py-2.5 font-medium">已入职转化率</th>
                     </tr>
                   </thead>

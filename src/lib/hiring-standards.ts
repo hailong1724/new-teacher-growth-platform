@@ -1,3 +1,4 @@
+import { businessDate, retentionAt } from "./retention";
 import { CHURN_STAGES, ONBOARDED_STAGES } from "./domain";
 
 export interface RadarDimensionStandard {
@@ -99,7 +100,7 @@ export const DEFAULT_HIRING_STANDARDS: HiringStandardsConfig = {
         { key: "clarity", label: "逻辑清晰", idealScore: 4.2, sourceHint: "终试教学内容与表达逻辑" },
         { key: "parent_comm", label: "家长沟通", idealScore: 4.2, sourceHint: "终试评语中的家校沟通证据" },
         { key: "upper_grade_fit", label: "大童适配", idealScore: 4.3, sourceHint: "终试评语中的大童课堂证据" },
-        { key: "stability", label: "教师稳定性", idealScore: 4.3, sourceHint: "到岗后稳定留任与主动流失情况" },
+        { key: "stability", label: "教师稳定性", idealScore: 4.3, sourceHint: "完成 90 天观察后的留任情况" },
       ],
       interviewQuestions: [
         {
@@ -152,7 +153,7 @@ export const DEFAULT_HIRING_STANDARDS: HiringStandardsConfig = {
         { key: "classroom_control", label: "课堂掌控", idealScore: 4.3, sourceHint: "终试教学状态与教学形式表现" },
         { key: "energy", label: "活泼感染", idealScore: 4.4, sourceHint: "终试教学形式与课堂感染力表现" },
         { key: "growth_malleability", label: "成长可塑", idealScore: 4.4, sourceHint: "终试评语中的学习与调整表现" },
-        { key: "stability", label: "教师稳定性", idealScore: 4.0, sourceHint: "到岗后稳定留任与主动流失情况" },
+        { key: "stability", label: "教师稳定性", idealScore: 4.0, sourceHint: "完成 90 天观察后的留任情况" },
       ],
       interviewQuestions: [
         {
@@ -481,6 +482,7 @@ type RadarTeacherInput = {
   isUngraduated: boolean;
   hasCivilServicePlan?: boolean | null;
   onboardDate?: string | null;
+  churnRecord?: {leaveDate: string} | null;
   finalExams: FinalExamInput[];
 };
 
@@ -500,23 +502,6 @@ function mean(values: number[]): number | null {
 }
 
 const ONBOARDED_SET = new Set<string>(ONBOARDED_STAGES);
-const CHURN_SET = new Set<string>(CHURN_STAGES);
-const STABILITY_POOL_STAGES = new Set<string>([
-  ...ONBOARDED_STAGES,
-  "待入职",
-  "待总监审批",
-  "待人力核验",
-  "待校长终审",
-  "二培待分班",
-  "职前淘汰",
-  "已放弃入职",
-]);
-const STABILITY_EXIT_STAGES = new Set<string>([
-  ...CHURN_STAGES,
-  "职前淘汰",
-  "已放弃入职",
-]);
-
 function hasExamText(exam: FinalExamInput): boolean {
   return Boolean(
     (exam.strengths || "").trim() ||
@@ -616,17 +601,15 @@ function buildSpecialtyDimension(
   return { actualScore, evidenceCount: mentionTeachers };
 }
 
-function buildStabilityDimension(teachers: RadarTeacherInput[]): {
-  actualScore: number | null;
-  evidenceCount: number;
-} {
-  const pool = teachers.filter((teacher) => STABILITY_POOL_STAGES.has(teacher.stage));
-  if (pool.length < MIN_RADAR_SAMPLE) {
-    return { actualScore: null, evidenceCount: pool.length };
-  }
-  const stableCount = pool.filter((teacher) => !STABILITY_EXIT_STAGES.has(teacher.stage)).length;
-  const stableRatio = stableCount / pool.length;
-  return { actualScore: round1(1 + stableRatio * 4), evidenceCount: pool.length };
+// 统一采用留存台账的第 90 天结果。尚未到岗、观察未满或离职日不明都不能视为留任。
+function buildStabilityDimension(teachers: RadarTeacherInput[], today: string) {
+  const { sample, retained } = retentionAt(teachers.map(t => ({
+    stage: t.stage, onboardDate: t.onboardDate ?? null, churnRecord: t.churnRecord ?? null,
+  })), 90, today);
+  return {
+    actualScore: sample < MIN_RADAR_SAMPLE ? null : round1(1 + 4 * retained / sample),
+    evidenceCount: sample,
+  };
 }
 
 function isPronunciationNegativeComment(teacher: RadarTeacherInput): boolean {
@@ -647,6 +630,7 @@ export function computeProjectRadarComparison(params: {
   project: string;
   standard: ProjectHiringStandard;
   teachers: RadarTeacherInput[];
+  today?: string;
 }): ProjectRadarComparison {
   const { project, standard } = params;
   const teachers = Array.isArray(params.teachers) ? params.teachers : [];
@@ -704,7 +688,7 @@ export function computeProjectRadarComparison(params: {
       actualScore: formMean != null ? round1(Math.max(1, Math.min(5, formMean))) : null,
       evidenceCount: formStats.values.length >= MIN_RADAR_SAMPLE ? formStats.values.length : 0,
     },
-    stability: buildStabilityDimension(teachers),
+    stability: buildStabilityDimension(teachers, params.today ?? businessDate()),
   };
 
   for (const [key, keywords] of Object.entries(SPECIALTY_KEYWORDS)) {
@@ -753,7 +737,7 @@ export function computeProjectRadarComparison(params: {
     ...(insufficientSample
       ? {
           insufficientMessage:
-            "当前该项目已评估人数不足 5 人，暂不绘制现状对比，先按左侧理想标准执行",
+            "当前该项目已评估人数不足 5 人，暂不绘制现状对比，理想标准仅供讨论",
         }
       : {}),
     dimensions,

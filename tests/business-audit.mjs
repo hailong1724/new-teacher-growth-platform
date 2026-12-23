@@ -39,7 +39,7 @@ export async function auditJourneys({ db, session, director, supervisor, learner
   }
   const j = await candidate("J");
   const row = { 姓名: (await profile(j)).name, 职前批次: target.name, 评委: "合成甲",
-    教学内容: "合格", 教学形式: "合格", 教学状态: "合格" };
+    教学内容: "合格", 教学形式: "合格", 教学状态: "合格", 结果: "通过" };
   const judge = (fields, options) => importRows("judge", [{ ...row, ...fields }], options);
   const count = judgeName => db.finalExamRecord.count({ where: { teacherId: j, judgeName } });
   const baseline = await judge({});
@@ -92,7 +92,7 @@ export async function auditJourneys({ db, session, director, supervisor, learner
   const admit = (teacherId, extra = {}, status = 400) => trainer("admissions", "POST", {
     teacherId, gate: "trainer", decision: "通过", comment: "审计演练", ...extra,
   }, status);
-  const rubric = { teachingContent: "合格", teachingForm: "优秀", teachingState: "合格" };
+  const rubric = { result: "通过", grade: "B+", teachingContent: "合格", teachingForm: "优秀", teachingState: "合格" };
   const score = async (teacherId, extra = {}, status = 201) => {
     const current = await db.teacherProfile.findUniqueOrThrow({where:{id:teacherId},include:{cohort:true}});
     return trainer("final-exam", "POST", {
@@ -125,7 +125,13 @@ export async function auditJourneys({ db, session, director, supervisor, learner
   })));
   assert.deepEqual(invalidImport.reviewRows, [1, 2, 3, 4, 5]);
   assert.equal(await db.finalExamRecord.count({ where: { teacherId: h0 } }), 0);
-  const recorded = await score(h0);
+  for (const extra of [{result:undefined}, {result:["通过"]}, {result:"待定"}, {result:"跨项目转岗推荐"},
+    {result:"跨项目转岗推荐",transferProject:"双语故事"}, {grade:"未定"}]) await score(h0, extra, 400);
+  assert.equal(await db.finalExamRecord.count({where:{teacherId:h0}}),0);
+  const recorded = await score(h0,{grade:undefined});
+  assert.equal(recorded.record.grade,"");
+  await score(h0,{result:""},400);
+  assert.equal((await db.finalExamRecord.findUniqueOrThrow({where:{id:recorded.record.id}})).grade,"");
   const revised = await score(h0, { teachingForm: "合格" }, 200);
   assert.equal(revised.record.id, recorded.record.id);
   assert.equal(revised.record.teachingForm, "合格");
@@ -486,6 +492,10 @@ async function verifyProbationDeadline({db,today,teacherId,director,supervisor,m
   await submit({},400);
   await supervisor("probation","POST",{...approval,step:"manager_review"},403);
   approval.decisionVersion=await decision(director);
+  for (const extendDays of [undefined, null, 0, 1, -7, "30", 91]) {
+    await director("probation","POST",{...approval,step:"manager_review",extendDays},400);
+  }
+  await director("probation","POST",{...approval,step:"manager_review",supervisorDecision:"同意转正",isExcellent:"false"},400);
   const invalidApproval = await director("probation","POST",{...approval,step:"manager_review",extendDays:7.5},400);
   assert.match(invalidApproval.error,/天数/);
   assert.deepEqual(await loadReview(),pending);
@@ -670,7 +680,7 @@ async function verifyOfferWithdrawal({db,today,prepareOffer,profile,session,dire
 
   const used=await prepareOffer("D-activity");
   await director("onboarding-camp","POST",arr(used),201);
-  await director("onboarding-camp","POST",{action:"mark_attendance",campId:camp.id,teacherId:used,dayKey:"dayD",reason:"核对当天签到"});
+  await director("onboarding-camp","POST",{action:"mark_attendance",campId:camp.id,teacherId:used,dayKey:"dayD",status:"已签到",reason:"核对当天签到"});
   const usedBefore=await profile(used);
   const usedAccount=await account(used);
   const usedBooking=await booking(used);
@@ -713,7 +723,7 @@ async function verifyOfferWithdrawal({db,today,prepareOffer,profile,session,dire
   await director("onboarding-camp","POST",arr(attendanceRace),201);
   const raceResponse=await Promise.all([
     finish(specialist,attendanceRace,request,[200,409]),
-    director("onboarding-camp","POST",{action:"mark_attendance",campId:camp.id,teacherId:attendanceRace,dayKey:"dayD",reason:"核对当天签到"},[200,409]),
+    director("onboarding-camp","POST",{action:"mark_attendance",campId:camp.id,teacherId:attendanceRace,dayKey:"dayD",status:"已签到",reason:"核对当天签到"},[200,409]),
   ]);
   assert.equal(raceResponse.filter(o=>o.status===200).length,1);
   const attendanceResult=await booking(attendanceRace);

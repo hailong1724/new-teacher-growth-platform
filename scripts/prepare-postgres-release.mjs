@@ -17,6 +17,7 @@ const configFiles = [
   "scripts/start-production.mjs",
 ];
 const sourceCode = /\.(ts|tsx|js|css)$/;
+const publicAsset = /\.(webp|png|svg|jpe?g|ico)$/i;
 const secretMarker = /(?:sk-[A-Za-z0-9_-]{24,}|gh[pousr]_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----)/;
 
 function regular(root, name) {
@@ -48,14 +49,33 @@ export function prepareContext(repository, destination) {
       if (entry.name.startsWith(".") || /^(?:uploads|data|backups)$/i.test(entry.name)) continue;
       assert.ok(!entry.isSymbolicLink(), "link in release source: " + name);
       if (entry.isDirectory()) allSources(name);
-      else if (entry.isFile() && sourceCode.test(entry.name)) copy(name);
+      else if (entry.isFile() && (sourceCode.test(entry.name) || name === join("src","app","icon.svg"))) copy(name);
     }
   };
   for (const name of configFiles) copy(name);
   const lock = JSON.parse(readFileSync(regular(root, "package-lock.json"), "utf8"));
   assert.ok(Object.values(lock.packages).every(p => !p.resolved || new URL(p.resolved).origin === "https://registry.npmjs.org"),
     "only the public npm lockfile registry may be used for this build");
+  const allPublic = directory => {
+    const rootPublic = join(root, directory);
+    let entries;
+    try { entries = readdirSync(rootPublic, { withFileTypes: true }); } catch { return; }
+    assert.equal(realpathSync(rootPublic), rootPublic, "public directory must not be a link");
+    for (const entry of entries) {
+      const name = join(directory, entry.name);
+      if (entry.name.startsWith(".")) continue;
+      assert.ok(!entry.isSymbolicLink(), "link in release public assets: " + name);
+      if (entry.isDirectory()) allPublic(name);
+      else if (entry.isFile() && publicAsset.test(entry.name)) {
+        const file = regular(root, name);
+        const to = join(dest, name);
+        mkdirSync(dirname(to), { recursive: true });
+        copyFileSync(file, to);
+      }
+    }
+  };
   allSources("src");
+  allPublic("public");
   const migrations = "prisma/postgresql/migrations";
   assert.equal(realpathSync(join(root, migrations)), join(root, migrations));
   copy(join(migrations, "migration_lock.toml"));

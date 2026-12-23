@@ -9,6 +9,7 @@ import {
 } from "@/lib/auth";
 import {
   buildHiringPortrait,
+  selectHiringBatch,
   DEFAULT_PORTRAIT_SHORT_CHURN_DAYS,
   type HiringPortraitChurnInput,
   type HiringPortraitTeacherInput,
@@ -68,8 +69,10 @@ export async function GET(req: NextRequest) {
 
     const teacherSelect: Prisma.TeacherProfileSelect = {
       id: true,
+      candidateCode: true,
       project: true,
       stage: true,
+      age: true,
       education: true,
       schoolTag: true,
       majorCategory: true,
@@ -80,6 +83,7 @@ export async function GET(req: NextRequest) {
       isExcellent: true,
       onboardDate: true,
       hasCivilServicePlan: true,
+      finalDecisionStatus: true,
       finalExams: {
         select: {
           teachingContent: true,
@@ -115,13 +119,17 @@ export async function GET(req: NextRequest) {
                 gpiWillpowerScore: true,
                 gpiEmpathyScore: true,
                 gpiLearningScore: true,
+                gpiRiskDetailsJson: true,
+                gpiCompetencyJson: true,
+                gpiValuesJson: true,
               },
             },
           }
         : {}),
     };
 
-    const [config, standardsConfig, teachers, churnRecords] = await Promise.all([
+    const batch = req.nextUrl.searchParams.get("batch")?.trim() || "";
+    const [config, standardsConfig, scopedTeachers, scopedChurn] = await Promise.all([
       prisma.systemConfig.findUnique({
         where: { id: "default" },
         select: { shortChurnDays: true },
@@ -151,6 +159,9 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
+    const { teachers, options, evaluated } = selectHiringBatch(scopedTeachers, batch);
+    const selectedIds = new Set(teachers.map(t => t.id));
+    const churnRecords = batch ? scopedChurn.filter(c => c.teacherId && selectedIds.has(c.teacherId)) : scopedChurn;
     const hiringStandards = parseHiringStandards(standardsConfig?.teachingResourcesJson);
 
     const withdrawnTeacherIds = teachers
@@ -179,6 +190,7 @@ export async function GET(req: NextRequest) {
       id: t.id,
       project: t.project,
       stage: t.stage,
+      age: t.age,
       education: t.education,
       schoolTag: t.schoolTag,
       majorCategory: t.majorCategory,
@@ -188,6 +200,9 @@ export async function GET(req: NextRequest) {
       channel: t.channel,
       isExcellent: t.isExcellent,
       onboardDate: t.onboardDate,
+      hasCivilServicePlan: t.hasCivilServicePlan,
+      finalDecisionStatus: t.finalDecisionStatus,
+      finalExams: (t.finalExams || []).map((e) => ({ result: e.result })),
       churnRecord: t.churnRecord
         ? {
             onboardDate: t.churnRecord.onboardDate,
@@ -206,6 +221,9 @@ export async function GET(req: NextRequest) {
               gpiWillpowerScore: t.assessment.gpiWillpowerScore,
               gpiEmpathyScore: t.assessment.gpiEmpathyScore,
               gpiLearningScore: t.assessment.gpiLearningScore,
+              gpiRiskDetailsJson: t.assessment.gpiRiskDetailsJson,
+              gpiCompetencyJson: t.assessment.gpiCompetencyJson,
+              gpiValuesJson: t.assessment.gpiValuesJson,
             }
           : null,
     }));
@@ -249,6 +267,7 @@ export async function GET(req: NextRequest) {
           isUngraduated: t.isUngraduated,
           hasCivilServicePlan: t.hasCivilServicePlan,
           onboardDate: t.onboardDate,
+          churnRecord: t.churnRecord,
           finalExams: t.finalExams || [],
         }));
       return computeProjectRadarComparison({
@@ -274,6 +293,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ...result,
+        batchOptions: options,
+        evaluatedCount: evaluated,
         projectRadars,
         preHireExitSummary,
         hiringStandards,

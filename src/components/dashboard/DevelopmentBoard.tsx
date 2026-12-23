@@ -9,6 +9,7 @@ import { projectInsights } from "@/lib/project-insights";
 import type { DashboardTeacher } from "@/lib/workbench";
 import { useBoardFilter } from "./useBoardFilter";
 
+const devLabel = (title: string) => title.replaceAll("稳定履职", "稳定授课");
 const select = "!w-auto max-w-full text-sm font-medium";
 const itemClass = "flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left text-sm hover:bg-(--surface-hover) aria-pressed:bg-(--brand-soft) aria-pressed:text-(--brand-text)";
 const unique = (values: string[]) => Array.from(new Set(values.filter(Boolean))).sort();
@@ -59,8 +60,8 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
       </div>
       <div className="grid grid-cols-2 border-y border-(--border-subtle) bg-(--surface-subtle) sm:grid-cols-3 lg:grid-cols-6">
         {cards.map(c => <button key={c.title} {...action(c.title)}
-          className="group border-b-2 border-transparent px-4 py-3 text-left hover:bg-(--brand-soft) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-soft) sm:p-5">
-          <span className="text-xs font-semibold text-secondary group-aria-pressed:text-(--brand-text)">{c.title}</span>
+          className="group cursor-pointer border-b-2 border-transparent px-4 py-3 text-left hover:bg-(--brand-soft) aria-pressed:border-(--brand-color) aria-pressed:bg-(--brand-soft) sm:p-5">
+          <span className="text-xs font-semibold text-secondary group-aria-pressed:text-(--brand-text)">{devLabel(c.title)}</span>
           <span className="mt-1 block text-2xl font-bold group-aria-pressed:text-(--brand-text)">{c.rows.length}<span className="ml-1 text-xs font-normal">人</span></span>
         </button>)}
       </div>
@@ -99,7 +100,7 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
           </>} /></div>
         <p className="mb-2 mt-1 text-xs leading-5 text-muted">一般需要多少天 · 点击任意项看名单</p>
         {times.map(t => <button key={t.title} {...action(t.title)} className={itemClass}>
-          <span className="flex-1 font-medium">{t.title}</span><strong>{t.days === null ? "—" : t.days+" 天"}</strong>
+          <span className="flex-1 font-medium">{devLabel(t.title)}</span><strong>{t.days === null ? "—" : t.days+" 天"}</strong>
           <span className="text-xs text-muted">{t.rows.length} 人</span><ChevronRight size={14} className="text-muted"/>
         </button>)}
       </section>
@@ -130,13 +131,13 @@ export function DevelopmentBoard({ project, pool, today }: { project: string; po
       </div> : <p className="mt-3 text-sm text-muted">暂无本课型支持安排。</p>}
     </section>
     <section ref={roster} className="card-surface scroll-mt-20 p-4 sm:p-5" aria-live="polite">
-      <h3 className="font-bold">{selected.title} · {selected.rows.length} {measures.some(m => m.title === selected.title) ? "次" : "人"}</h3>
+      <h3 className="font-bold">{devLabel(selected.title)} · {selected.rows.length} {measures.some(m => m.title === selected.title) ? "次" : "人"}</h3>
       <div className="mt-3 divide-y divide-(--border-subtle)">
         {selected.rows.map(({ teacher:t,text },i) => <Link key={t.id + "-" + i}
           href={`/teachers/${t.id}?tab=mentor&course=${encodeURIComponent(course)}#practice`}
           className="grid grid-cols-[1fr_auto] items-center gap-2 py-3 text-sm hover:bg-(--brand-soft) sm:grid-cols-[1fr_2fr_auto]">
           <div><strong>{t.name}</strong><p className="mt-1 text-xs text-muted">{t.project} · {t.classRole} · {t.mentorName || "未配导师"}</p></div>
-          <p className="col-start-1 text-xs leading-5 text-secondary sm:col-start-auto">{text}</p>
+          <p className="col-start-1 text-xs leading-5 text-secondary sm:col-start-auto">{devLabel(text)}</p>
           <span className="col-start-2 row-start-1 inline-flex items-center gap-1 text-xs font-semibold text-brand sm:col-start-auto sm:row-start-auto">查看档案<ArrowUpRight size={14}/></span>
         </Link>)}
         {!selected.rows.length && <p className="text-sm text-muted">当前筛选下暂无对应记录。</p>}

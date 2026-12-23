@@ -6,7 +6,8 @@ import { contestMark, judgeView } from "@/lib/judge-review";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { PREHIRE_BOOKING_CANCELLED } from "@/lib/offer-withdrawal";
+import { currentOfferReason, verifiedRoster } from "@/lib/offer-withdrawal-service";
+import { pendingOnboarding, PREHIRE_BOOKING_CANCELLED } from "@/lib/offer-withdrawal";
 import {
   canAccessTeacher,
   canMentorTeacher,
@@ -37,7 +38,7 @@ class ActionError extends Error {
   }
 }
 
-async function lockBooking(tx: Prisma.TransactionClient, booking: { id: string; status: string; campId:string }, historical = false) {
+async function lockBooking(tx: Prisma.TransactionClient, booking: { id: string; status: string; campId:string; teacherId: string }, historical = false) {
   // 与关营相同的锁顺序：先营期再报名。
   await lockCamp(tx, booking.campId, historical);
   if (booking.status !== (historical ? "已结营" : "在营") && booking.status !== PREHIRE_BOOKING_CANCELLED)
@@ -50,6 +51,11 @@ async function lockBooking(tx: Prisma.TransactionClient, booking: { id: string; 
     data: { status: booking.status },
   });
   if (!locked.count) throw new ActionError("营员安排已变化，请刷新后再操作。", 409);
+  if (!historical) {
+    const person = await tx.teacherProfile.findUniqueOrThrow({where:{id:booking.teacherId}});
+    if (pendingOnboarding(person) && await currentOfferReason(tx,person))
+      throw new ActionError("请人力核对本轮录用凭据后再登记营期活动。",409);
+  }
 }
 
 async function lockCamp(tx:Prisma.TransactionClient, campId:string, historical = false) {
@@ -158,7 +164,8 @@ export async function GET(req: NextRequest) {
       camps.find((c) => c.id === campIdParam) || camps[0] || null;
     const activeCampId = activeCamp?.id || "";
 
-    const accessibleTeachers = allTeachers.filter((t) => canAccessTeacher(user, t, "manage_onboarding_camp"));
+    const accessibleTeachers = await verifiedRoster(prisma,
+      allTeachers.filter((t) => canAccessTeacher(user, t, "manage_onboarding_camp")));
     const teacherMap = new Map(accessibleTeachers.map((t) => [t.id, t]));
 
     const enrollments = allEnrollments
@@ -394,6 +401,7 @@ export async function POST(req: NextRequest) {
           const teacher = await tx.teacherProfile.findUnique({ where: { id: teacherId } });
           if (!teacher || !canAccessTeacher(user, teacher, "manage_onboarding_camp")) continue;
           if (!ELIGIBLE_STAGES.includes(teacher.stage)) continue;
+          if (pendingOnboarding(teacher) && await currentOfferReason(tx, teacher)) continue;
           const uniqueKey = `${campId}_${teacherId}`;
           const existing = await tx.onboardingEnrollment.findUnique({ where: { uniqueKey } });
           if (existing) {
@@ -425,7 +433,7 @@ export async function POST(req: NextRequest) {
       const campId = String(body.campId || "");
       const teacherId = String(body.teacherId || "");
       const dayKey = String(body.dayKey || "");
-      const status = String(body.status || "已签到");
+      const status = typeof body.status === "string" ? body.status : "";
       const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
       if (!camp) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
       const historical = camp.status === "已结营";
@@ -524,7 +532,7 @@ export async function POST(req: NextRequest) {
       const campId = String(body.campId || "");
       const teacherId = String(body.teacherId || "");
       const category = String(body.category || "");
-      const points = Number(body.points);
+      const points = typeof body.points === "number" ? body.points : NaN;
       const reason = String(body.reason || "").trim();
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
       if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
@@ -588,7 +596,7 @@ export async function POST(req: NextRequest) {
       }
       let quantity = 1;
       if (itemKey !== "pass_card" && itemKey !== "yue_1v1") {
-        const q = Number(body.quantity);
+        const q = typeof body.quantity === "number" ? body.quantity : NaN;
         if (!Number.isInteger(q) || q < 1 || q > 99) {
           return NextResponse.json({ error: "兑换数量必须为 1-99 的整数" }, { status: 400 });
         }
@@ -773,7 +781,10 @@ export async function POST(req: NextRequest) {
     if (action === "confirm_observation") {
       const taskId = String(body.taskId || "");
       const mentorComment = String(body.mentorComment || "").trim();
-      const awardPoints = Boolean(body.awardPoints);
+      if (body.awardPoints !== undefined && typeof body.awardPoints !== "boolean") {
+        return NextResponse.json({error:"请确认是否奖励积分"}, {status:400});
+      }
+      const awardPoints = body.awardPoints === true;
       const task = await prisma.observationTask.findUnique({ where: { id: taskId } });
       if (!task) return NextResponse.json({ error: "听课任务不存在" }, { status: 404 });
       const teacher = await prisma.teacherProfile.findUnique({ where: { id: task.teacherId } });

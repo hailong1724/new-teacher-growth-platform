@@ -1,5 +1,8 @@
 "use client";
 
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
+
 import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
 import { isQueue, type QueueTab } from "@/lib/desk-guidance";
 import React, { useCallback, useEffect, useState } from "react";
@@ -163,6 +166,12 @@ function reviewContext(t: CandidatePacket) {
 }
 
 export default function AdmissionsPage() {
+  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载工作台…</p>}>
+    <AdmissionsDesk/>
+  </React.Suspense>;
+}
+
+function AdmissionsDesk() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<{
     trainerQueue: CandidatePacket[];
@@ -189,7 +198,9 @@ export default function AdmissionsPage() {
   const [projects, setProjects] = useState<string[]>([]);
   const [cohorts, setCohorts] = useState<ScopeCohortOption[]>([]);
   const visit = useVisit();
-  const [requested] = useState(() => typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("queue"));
+  const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const requested = taskParams.get("queue");
+  const opened = React.useRef<string | null>(null);
   const [activeTab, setActiveTab] = useState<QueueTab>("history");
   const [tabInitialized, setTabInitialized] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -264,18 +275,19 @@ export default function AdmissionsPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!user || tabInitialized) return;
+    if (!user || (tabInitialized && opened.current === visitKey)) return;
+    opened.current = visitKey;
     setTabInitialized(true);
     const queue = requested;
     const saved = visit?.filters.queue;
     // Reopen an existing read-only tab, never a selection or a decision dialog.
-    if (isQueue(saved)) setActiveTab(saved);
-    else if (queue === "hr" && (can("submit_admission_hr") || can("manage_teachers"))) setActiveTab("hr");
+    if (queue === "hr" && (can("submit_admission_hr") || can("manage_teachers"))) setActiveTab("hr");
     else if (queue === "trainer" && can("decide_final_exam")) setActiveTab("trainer");
     else if (queue === "retrain" && can("manage_cohorts")) setActiveTab("retrain");
     else if (queue === "transfer" && can("approve_probation")) setActiveTab("transfer");
     else if (queue === "director" && can("approve_admission_director")) setActiveTab("director");
     else if (queue === "principal" && can("approve_admission_principal")) setActiveTab("principal");
+    else if (isQueue(saved)) setActiveTab(saved);
     else if (hasRole("principal")) setActiveTab("principal");
     else if (hasRole("director")) setActiveTab("director");
     else if (hasRole("hr_lead", "hr_specialist")) setActiveTab("hr");
@@ -283,7 +295,7 @@ export default function AdmissionsPage() {
     else if (hasRole("project_supervisor", "project_manager")) setActiveTab("transfer");
     else if (hasRole("training_lead", "training_specialist")) setActiveTab("retrain");
     else setActiveTab("history");
-  }, [user, hasRole, can, tabInitialized, requested, visit]);
+  }, [user, hasRole, can, tabInitialized, requested, visit, visitKey]);
 
   useEffect(() => {
     if (loading || activeTab !== "transfer" || visit?.position) return;
@@ -461,6 +473,7 @@ export default function AdmissionsPage() {
       setMsg(`已提交 ${modalTarget.teacher.name} 的「${decision}」处理意见`);
       setModalTarget(null);
       setSelectedIds([]);
+      window.dispatchEvent(new Event("work-items-changed"));
       load();
     } catch {
       setErr("没收到审批结果，请先关闭此窗口并刷新审批记录，核对后再操作。");
@@ -505,6 +518,7 @@ export default function AdmissionsPage() {
     } finally {
       setSelectedIds([]);
       setSubmitting(false);
+      window.dispatchEvent(new Event("work-items-changed"));
       load();
     }
   };
@@ -531,6 +545,7 @@ export default function AdmissionsPage() {
       return false;
     }
     setMsg(action === "accept_transfer" ? "已确认接收转入并推送总监审批" : "已退回原培训师重新裁定");
+    window.dispatchEvent(new Event("work-items-changed"));
     load();
     return true;
   };
@@ -744,58 +759,6 @@ export default function AdmissionsPage() {
         </section>
       )}
 
-      {/* Batch Toolbar */}
-      {!loading && !loadError && canBatchApproveTab && filteredList.length > 0 && (
-        <BentoCard
-          padding="sm"
-          className={`flex flex-wrap items-center justify-between gap-3 text-xs ${selected.length > 0 ? "sticky bottom-3 z-20 shadow-lg" : ""}`}
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <TactileCheckbox
-              disabled={submitting || !passable.length}
-              checked={passable.length > 0 && selected.length === passable.length}
-              onChange={(checked) =>
-                setSelectedIds(checked ? passable.map((c) => c.id) : [])
-              }
-              label={<>全选当前筛选可批量通过的候选人（已选 {selected.length} 人）</>}
-            />
-            <button
-              type="button"
-              disabled={submitting || !pagedPassable.length}
-              onClick={() => setSelectedIds(pagedPassable.map((c) => c.id))}
-              className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              只选本页（{pagedPassable.length} 人）
-            </button>
-            <span className="text-muted">
-              只有本期本轮评分完整的候选人可批量通过。{activeTab === "hr" ? "待补资料者请单独处理。" :
-                activeTab === "principal" ? "人力核验仍有疑问的候选人须单独裁定。" : "二培或不通过请逐人填写理由。"}
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={!selected.length || submitting}
-            onClick={() => setBatchConfirm(true)}
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            {activeTab === "hr" ? "批量核验通过并提交校长" : `批量通过 (${selected.length})`}
-          </button>
-          <div className="w-full space-y-1 border-t border-(--border-subtle) pt-2">
-            <label htmlFor="batch-comment" className="block font-semibold text-secondary">
-              批量备注（可选，留空沿用系统默认说明）
-            </label>
-            <input
-              id="batch-comment"
-              value={batchComment}
-              onChange={(e) => setBatchComment(e.target.value)}
-              placeholder="写下本次批量审批的统一说明，方便后续同事核对..."
-              className="input-refined w-full px-3 py-2 text-xs"
-            />
-          </div>
-        </BentoCard>
-      )}
-
       {/* List */}
       {loading ? (
         <div className="py-12 text-center text-sm text-secondary">加载审批列表中...</div>
@@ -828,6 +791,25 @@ export default function AdmissionsPage() {
                 const score = currentEnr ?? (latestRound === 1 && !t.enrollments.length ? t.preService : null);
                 const pts = score?.totalPoints ?? "—";
                 const subTest = score?.subjectTestScore;
+                const isRejectedRow =
+                  t.admissionGate === "rejected" || t.stage === "不通过" || LOSS_STAGES.some((stage) => stage === t.stage);
+                const isWithdrawnRow = t.stage === OFFER_WITHDRAWN;
+                const isRetrainRow = t.stage === "二培待分班";
+                const isTransferPendingRow = Boolean(t.pendingTransferProject);
+                const isApprovedRow =
+                  !isRejectedRow && !isWithdrawnRow && !isRetrainRow && !isTransferPendingRow &&
+                  (["待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage) || t.admissionGate === "approved");
+                const compactStatusBadge = isWithdrawnRow
+                  ? { label: "放弃入职", tone: "neutral" as const }
+                  : isRejectedRow
+                    ? { label: "暂不录用（已结束）", tone: "danger" as const }
+                    : isRetrainRow
+                      ? { label: "二培待分班", tone: "warm" as const }
+                      : isTransferPendingRow
+                        ? { label: `跨项目待接收 → ${t.pendingTransferProject}`, tone: "brand" as const }
+                        : isApprovedRow
+                          ? { label: `录用已通过 · ${displayStageLabel(t.stage)}`, tone: "success" as const }
+                          : { label: `当前环节：${GATE_LABEL[t.admissionGate] || "待流转"}`, tone: "brand" as const };
 
                 return (
                   <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-5 space-y-4 focus:ring-2 focus:ring-(--brand-color)">
@@ -917,6 +899,14 @@ export default function AdmissionsPage() {
                             初判培训师：{t.decisionOwner.ownerName || "待师训主管安排"}{t.canDecide ? "（我负责）" : ""}
                           </span>
                         )}
+                        {activeTab === "trainer" && !can("decide_final_exam") && (
+                          <span className="text-[11px] text-muted">只读：需培训师初判权限</span>
+                        )}
+                        {activeTab === "trainer" && can("decide_final_exam") && !t.canDecide && (
+                          <span className="text-[11px] text-muted">
+                            只读：{t.decisionOwner?.ownerName ? `由 ${t.decisionOwner.ownerName} 负责初判` : "待分配初判培训师"}
+                          </span>
+                        )}
                         {activeTab === "trainer" && can("decide_final_exam") && t.canDecide && (
                           <>
                             <button
@@ -929,8 +919,14 @@ export default function AdmissionsPage() {
                             </button>
                             <button
                               type="button"
+                              disabled={latestRound > data.maxRetrainRounds}
+                              title={
+                                latestRound > data.maxRetrainRounds
+                                  ? `已达二培上限（${data.maxRetrainRounds}次）`
+                                  : "退回二培待分班池"
+                              }
                               onClick={() => openDecisionModal(t, "trainer", "二培")}
-                              className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer"
+                              className="surface-warm-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               二培
                             </button>
@@ -944,6 +940,9 @@ export default function AdmissionsPage() {
                           </>
                         )}
 
+                        {activeTab === "transfer" && !can("approve_probation") && (
+                          <span className="text-[11px] text-muted">只读：需目标项目主管确认接收</span>
+                        )}
                         {activeTab === "transfer" && can("approve_probation") && (
                           <>
                             <button
@@ -972,6 +971,11 @@ export default function AdmissionsPage() {
                           </>
                         )}
 
+                        {(activeTab === "director" || activeTab === "principal") && !canActOnCurrentTab(activeTab) && (
+                          <span className="text-[11px] text-muted">
+                            只读：由{GATE_LABEL[activeTab]}角色办理
+                          </span>
+                        )}
                         {(activeTab === "director" || activeTab === "principal") &&
                           canActOnCurrentTab(activeTab) && (
                             <>
@@ -1008,6 +1012,9 @@ export default function AdmissionsPage() {
 
                         {activeTab === "hr" && (
                           <>
+                            {!can("manage_teachers") && !can("submit_admission_hr") && (
+                              <span className="text-[11px] text-muted">只读：由人力角色核验办理</span>
+                            )}
                             {can("manage_teachers") && (
                               <>
                                 <button
@@ -1051,7 +1058,12 @@ export default function AdmissionsPage() {
                     </div>
 
                     {!showDetails && (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-secondary">
+                        <StatusBadge
+                          tone={compactStatusBadge.tone}
+                          label={compactStatusBadge.label}
+                          className="!text-[11px]"
+                        />
                         <span>当轮积分：<strong className="text-(--page-text)">{pts}</strong> 分</span>
                         <span>功底测：<strong className="text-(--page-text)">{subTest ?? "-"}</strong> 分</span>
                         <span>终试评分：<strong className="text-(--page-text)">{t.finalExams.length}</strong> 份</span>
@@ -1235,6 +1247,57 @@ export default function AdmissionsPage() {
             </React.Fragment>
           ))}
         </div>
+      )}
+
+      {!loading && !loadError && canBatchApproveTab && filteredList.length > 0 && (
+        <BentoCard
+          padding="sm"
+          className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <TactileCheckbox
+              disabled={submitting || !passable.length}
+              checked={passable.length > 0 && selected.length === passable.length}
+              onChange={(checked) =>
+                setSelectedIds(checked ? passable.map((c) => c.id) : [])
+              }
+              label={<>全选当前筛选可批量通过的候选人（已选 {selected.length} 人）</>}
+            />
+            <button
+              type="button"
+              disabled={submitting || !pagedPassable.length}
+              onClick={() => setSelectedIds(pagedPassable.map((c) => c.id))}
+              className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              只选本页（{pagedPassable.length} 人）
+            </button>
+            <span className="text-muted">
+              只有本期本轮评分完整的候选人可批量通过。{activeTab === "hr" ? "待补资料者请单独处理。" :
+                activeTab === "principal" ? "人力核验仍有疑问的候选人须单独裁定。" : "二培或不通过请逐人填写理由。"}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={!selected.length || submitting}
+            onClick={() => setBatchConfirm(true)}
+            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            {activeTab === "hr" ? "批量核验通过并提交校长" : `批量通过 (${selected.length})`}
+          </button>
+          <div className="w-full space-y-1 border-t border-(--border-subtle) pt-2">
+            <label htmlFor="batch-comment" className="block font-semibold text-secondary">
+              批量备注（可选，留空沿用系统默认说明）
+            </label>
+            <input
+              id="batch-comment"
+              value={batchComment}
+              onChange={(e) => setBatchComment(e.target.value)}
+              placeholder="写下本次批量审批的统一说明，方便后续同事核对..."
+              className="input-refined w-full px-3 py-2 text-xs"
+            />
+          </div>
+        </BentoCard>
       )}
 
       {!loading && !loadError && filteredList.length > 0 && (

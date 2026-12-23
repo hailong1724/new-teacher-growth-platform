@@ -82,11 +82,14 @@ try {
   const api="onboarding-camp";
   const {camp:{id:campId}}=await lead(api,{action:"create_camp",name:"岗前",startDate:today,endDate:end},201);
   const base={campId,teacherId};
-  const attend={action:"mark_attendance",...base,dayKey:"day1"};
+  const attend={action:"mark_attendance",...base,dayKey:"day1",status:"已签到"};
   const award={action:"add_points",...base,category:"学习质量",points:7};
   const read=async()=>(await me(api)).enrollments[0];
   await lead(api,{action:"enroll_teachers",campId,teacherIds:[teacherId]},201);
   assert.match((await read()).participation,/仅预排/);
+  await me(api,{...attend,status:undefined},400);
+  await me(api,{...attend,status:["已签到"]},400);
+  assert.equal((await read()).totalEarned,0);
   await me(api,attend); assert.equal((await read()).totalEarned,5);
   await me(api,attend); assert.equal((await read()).totalEarned,5);
   await me(api,{...attend,dayKey:"day2"},409);

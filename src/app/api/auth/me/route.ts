@@ -39,5 +39,5 @@ export async function GET() {
     };
   });
 
-  return NextResponse.json({ user, demoAccounts });
+  return NextResponse.json({ user: user ? { ...user, demo: true } : null, demoAccounts });
 }

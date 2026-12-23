@@ -37,7 +37,20 @@ import {
   type VideoReviewSegment,
 } from "@/lib/candidate-eval-brief";
 import { buildGpiDisplayModel, type GpiDisplayInput } from "@/lib/gpi-display";
+import { CHURN_STAGES } from "@/lib/domain";
 import { displayStageLabel } from "@/lib/ui-copy";
+
+const ENDED_STAGES: readonly string[] = [
+  ...CHURN_STAGES,
+  "职前淘汰",
+  "已放弃入职",
+];
+const ONBOARDED_OR_LATER_STAGES: readonly string[] = [
+  "岗前培训中",
+  "项目试用期",
+  "独立阶段",
+  ...ENDED_STAGES,
+];
 
 export type ReportTeacherShape = Omit<CandidateEvalBriefInput, "finalExams" | "mentorshipLogs"> & {
   candidateCode?: string | null;
@@ -60,6 +73,11 @@ export type ReportTeacherShape = Omit<CandidateEvalBriefInput, "finalExams" | "m
     name?: string | null;
     mode?: string | null;
     status?: string | null;
+  } | null;
+  terminalDossier?: {
+    status?: string;
+    points?: number | null;
+    subjectTestScore?: number | null;
   } | null;
   assessment?:
     | (GpiDisplayInput & {
@@ -109,6 +127,7 @@ export type TeacherDossierReportProps = {
   showSensitive: boolean;
   canManageTeachers: boolean;
   canEditExtras: boolean;
+  embedded?: boolean;
   primaryTrainerLine?: React.ReactNode;
   trainerErrorNode?: React.ReactNode;
   onOpenAssessModal?: () => void;
@@ -212,6 +231,7 @@ export function TeacherDossierReport({
   showSensitive,
   canManageTeachers,
   canEditExtras,
+  embedded = false,
   primaryTrainerLine,
   trainerErrorNode,
   onOpenAssessModal,
@@ -285,18 +305,30 @@ export function TeacherDossierReport({
       ),
     [teacher.finalExams]
   );
-  const latestExam = finalExams.find((exam) => String(exam.grade ?? "").trim()) ?? finalExams[0] ?? null;
 
+  const isEndedStage = ENDED_STAGES.includes(teacher.stage);
+  const showPreOfferChecks = !ONBOARDED_OR_LATER_STAGES.includes(teacher.stage);
+  const showCoachingAndRegularization = !(teacher.stage === "独立阶段" || isEndedStage);
+
+  const currentTerminal = teacher.terminalDossier?.status === "current" ? teacher.terminalDossier : null;
   const subjectScore =
-    typeof teacher.preService?.subjectTestScore === "number" &&
-    Number.isFinite(teacher.preService.subjectTestScore)
-      ? teacher.preService.subjectTestScore
-      : null;
+    currentTerminal &&
+    typeof currentTerminal.subjectTestScore === "number" &&
+    Number.isFinite(currentTerminal.subjectTestScore)
+      ? currentTerminal.subjectTestScore
+      : typeof teacher.preService?.subjectTestScore === "number" &&
+          Number.isFinite(teacher.preService.subjectTestScore)
+        ? teacher.preService.subjectTestScore
+        : null;
   const totalPoints =
-    typeof teacher.preService?.totalPoints === "number" &&
-    Number.isFinite(teacher.preService.totalPoints)
-      ? teacher.preService.totalPoints
-      : null;
+    currentTerminal &&
+    typeof currentTerminal.points === "number" &&
+    Number.isFinite(currentTerminal.points)
+      ? currentTerminal.points
+      : typeof teacher.preService?.totalPoints === "number" &&
+          Number.isFinite(teacher.preService.totalPoints)
+        ? teacher.preService.totalPoints
+        : null;
   const latestMetric = (teacher.teachingMetrics ?? []).find(
     (m) =>
       typeof m.attendanceRate === "number" ||
@@ -314,20 +346,19 @@ export function TeacherDossierReport({
   // 顶部真实客观指标卡（绝不捏造综合总分，也绝不显示「待补充」空块）
   const heroMetrics = useMemo(() => {
     const list: Array<{ label: string; value: string; sub?: string }> = [];
-    if (latestExam?.grade) {
-      const resultText =
-        latestExam.result === "通过"
-          ? "通过"
-          : latestExam.result === "不通过"
-            ? "暂未通过"
-            : latestExam.result || "";
-      list.push({
-        label: "终试等级",
-        value: latestExam.grade,
-        sub: [resultText, finalExams.length > 1 ? `${finalExams.length} 位评委` : ""]
-          .filter(Boolean)
-          .join(" · "),
-      });
+    const gradeAnchor = brief.keyAnchors[0];
+    if (gradeAnchor) {
+      const hasDividedHint = Boolean(gradeAnchor.hint?.includes("分歧"));
+      if (gradeAnchor.value !== "待补充" || (finalExams.length > 0 && hasDividedHint)) {
+        const subText = hasDividedHint
+          ? `意见有分歧${finalExams.length > 1 ? ` · ${finalExams.length} 位评委` : ""}`
+          : (gradeAnchor.hint?.replace(/^结果：/, "") || "");
+        list.push({
+          label: "终试等级",
+          value: gradeAnchor.value !== "待补充" ? gradeAnchor.value : "意见有分歧",
+          sub: subText || undefined,
+        });
+      }
     }
     if (showSensitive && typeof teacher.assessment?.gpiBaseScore === "number") {
       list.push({
@@ -347,7 +378,7 @@ export function TeacherDossierReport({
       list.push({
         label: "职前积分",
         value: `${fmtNum(totalPoints)} 分`,
-        sub: "职前累计",
+        sub: currentTerminal?.points != null ? "本期核算" : "职前累计",
       });
     }
     if (latestMetric && typeof latestMetric.attendanceRate === "number") {
@@ -358,7 +389,7 @@ export function TeacherDossierReport({
       });
     }
     return list;
-  }, [latestExam, finalExams.length, showSensitive, teacher.assessment, gpiModel.recommendation, subjectScore, totalPoints, latestMetric]);
+  }, [brief.keyAnchors, finalExams.length, showSensitive, teacher.assessment, gpiModel.recommendation, subjectScore, totalPoints, currentTerminal?.points, latestMetric]);
 
   // 顶部 3 条实话结论：优势底子 / 重点关注 / 下一步推进
   const heroStrengthLine = useMemo(() => {
@@ -403,34 +434,6 @@ export function TeacherDossierReport({
     return parts.join("；");
   }, [brief.watchItems, showSensitive, gpiModel.lowWatchTraits, gpiModel.elevatedRisks]);
 
-  const heroNextLine = useMemo(() => {
-    const openChecks = checks.filter(
-      (c) => !c.done && !/AI|视频/.test(c.title)
-    );
-    if (openChecks.length > 0) {
-      return `先完成${openChecks
-        .slice(0, 2)
-        .map((c) => `「${c.title}」`)
-        .join("、")}，再结合下方评语确认培养节奏。`;
-    }
-    if (teacher.preService?.first4WeeksFocus?.trim()) {
-      return `重点推进：${teacher.preService.first4WeeksFocus.trim()}`;
-    }
-    if (brief.actionClosure.first4WeeksCoaching.length > 0) {
-      return brief.actionClosure.first4WeeksCoaching[0];
-    }
-    return "";
-  }, [checks, teacher.preService?.first4WeeksFocus, brief.actionClosure.first4WeeksCoaching]);
-
-  // 过滤掉纯粹提示缺材料的跨源提醒，保留真正有信息价值的反差提醒
-  const meaningfulCrossInsights = useMemo(
-    () =>
-      brief.crossSourceInsights.filter(
-        (item) => !/缺少培训期过程评价/.test(item.title)
-      ),
-    [brief.crossSourceInsights]
-  );
-
   // 仅保留真正需要关注的待核实项，剔除空补录提示
   const actionableChecks = useMemo(
     () =>
@@ -438,6 +441,36 @@ export function TeacherDossierReport({
         (item) => !/补录 AI 面试|补录终试视频/.test(item.title)
       ),
     [checks]
+  );
+
+  const heroNextLine = useMemo(() => {
+    if (showPreOfferChecks) {
+      const openChecks = actionableChecks.filter((c) => !c.done);
+      if (openChecks.length > 0) {
+        return `先完成${openChecks
+          .slice(0, 2)
+          .map((c) => `「${c.title}」`)
+          .join("、")}，再结合下方评语确认培养节奏。`;
+      }
+    }
+    if (showCoachingAndRegularization) {
+      if (teacher.preService?.first4WeeksFocus?.trim()) {
+        return `重点推进：${teacher.preService.first4WeeksFocus.trim()}`;
+      }
+      if (brief.actionClosure.first4WeeksCoaching.length > 0) {
+        return brief.actionClosure.first4WeeksCoaching[0];
+      }
+    }
+    return "";
+  }, [showPreOfferChecks, showCoachingAndRegularization, actionableChecks, teacher.preService?.first4WeeksFocus, brief.actionClosure.first4WeeksCoaching]);
+
+  // 过滤掉纯粹提示缺材料的跨源提醒，保留真正有信息价值的反差提醒
+  const meaningfulCrossInsights = useMemo(
+    () =>
+      brief.crossSourceInsights.filter(
+        (item) => !/培训期评价缺失/.test(item.title)
+      ),
+    [brief.crossSourceInsights]
   );
 
   const hasTrainerEval = Boolean(
@@ -555,11 +588,15 @@ export function TeacherDossierReport({
           teacher.assessment.interviewPdfName)
     );
 
+    const visibleChecks = showPreOfferChecks ? actionableChecks : [];
+    const visibleFirst4Weeks = showCoachingAndRegularization ? brief.actionClosure.first4WeeksCoaching : [];
+    const visibleRegularization = showCoachingAndRegularization ? brief.actionClosure.regularizationCriteria : [];
     const hasClosureSection = Boolean(
-      actionableChecks.length > 0 ||
-        brief.actionClosure.first4WeeksCoaching.length > 0 ||
-        brief.actionClosure.regularizationCriteria.length > 0
+      visibleChecks.length > 0 ||
+        visibleFirst4Weeks.length > 0 ||
+        visibleRegularization.length > 0
     );
+    const showHeroNextLine = Boolean(heroNextLine && (isPrintMode || !embedded));
 
     return (
       <article className="report-sheet min-w-0">
@@ -569,23 +606,27 @@ export function TeacherDossierReport({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
-                  {teacher.name} · 综合评估档案
+                  {embedded && !isPrintMode
+                    ? "综合评估摘要"
+                    : `${teacher.name} · 综合评估档案`}
                 </h2>
                 <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/12 px-2.5 py-0.5 text-[11px] font-semibold text-white/95">
                   <Lock className="size-3" aria-hidden="true" />
                   内部视角 · 新师不可见
                 </span>
               </div>
-              <p className="text-xs text-white/85 sm:text-sm">
-                {[
-                  teacher.project,
-                  teacher.classRole,
-                  teacher.cohort?.name,
-                  displayStageLabel(teacher.stage, "staff"),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
+              {(!embedded || isPrintMode) && (
+                <p className="text-xs text-white/85 sm:text-sm">
+                  {[
+                    teacher.project,
+                    teacher.classRole,
+                    teacher.cohort?.name,
+                    displayStageLabel(teacher.stage, "staff"),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
             </div>
 
             {!isPrintMode && (
@@ -676,7 +717,7 @@ export function TeacherDossierReport({
             </div>
           )}
 
-          {(heroStrengthLine || heroWatchLine || heroNextLine) && (
+          {(heroStrengthLine || heroWatchLine || showHeroNextLine) && (
             <div className="mt-4 space-y-1.5 rounded-r-xl border-l-3 border-white/65 bg-white/10 px-3.5 py-3 text-xs leading-6 sm:text-[13px]">
               {heroStrengthLine && (
                 <p className="wrap-anywhere">
@@ -690,7 +731,7 @@ export function TeacherDossierReport({
                   <span>{heroWatchLine}</span>
                 </p>
               )}
-              {heroNextLine && (
+              {showHeroNextLine && (
                 <p className="wrap-anywhere">
                   <strong className="font-bold">▸ 下一步：</strong>
                   <span>{heroNextLine}</span>
@@ -1161,7 +1202,7 @@ export function TeacherDossierReport({
                       </tbody>
                     </table>
                   </div>
-                ) : (
+                ) : gpiModel.coreScores.length > 0 ? (
                   <div className="overflow-hidden rounded-xl border border-(--border-subtle)">
                     <table className="report-table">
                       <thead>
@@ -1191,7 +1232,7 @@ export function TeacherDossierReport({
                       </tbody>
                     </table>
                   </div>
-                )}
+                ) : null}
               </div>
             </div>
 
@@ -1265,17 +1306,17 @@ export function TeacherDossierReport({
                 {checkError}
               </div>
             )}
-            {actionableChecks.length > 0 && (
+            {visibleChecks.length > 0 && (
               <div className="mb-4 space-y-1.5">
                 <div className="flex items-center gap-2 text-xs font-bold text-(--page-text)">
                   <ShieldCheck className="size-4 text-brand" aria-hidden="true" />
                   <span>
-                    录用前重点核实（已完成 {actionableChecks.filter((c) => c.done).length}/
-                    {actionableChecks.length}）
+                    录用前重点核实（已完成 {visibleChecks.filter((c) => c.done).length}/
+                    {visibleChecks.length}）
                   </span>
                 </div>
                 <div className="divide-y divide-(--border-subtle) rounded-xl border border-(--border-subtle)">
-                  {actionableChecks.map((item) => {
+                  {visibleChecks.map((item) => {
                     const pending = pendingCheckIds.includes(item.id);
                     const interactive = Boolean(onTogglePreOfferCheck) && !isPrintMode;
                     return (
@@ -1313,28 +1354,30 @@ export function TeacherDossierReport({
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {brief.actionClosure.first4WeeksCoaching.length > 0 && (
-                <div className="report-callout report-callout-brand space-y-1.5 text-xs leading-5">
-                  <div className="font-bold text-(--page-text)">入职第 1–4 周带教重点</div>
-                  <ol className="list-decimal space-y-1 pl-4 text-secondary">
-                    {brief.actionClosure.first4WeeksCoaching.map((item, idx) => (
-                      <li key={`${idx}-${item}`}>{item}</li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-              {brief.actionClosure.regularizationCriteria.length > 0 && (
-                <div className="report-callout report-callout-growth space-y-1.5 text-xs leading-5">
-                  <div className="font-bold text-(--page-text)">转正核心关注项</div>
-                  <ul className="list-disc space-y-1 pl-4 text-secondary">
-                    {brief.actionClosure.regularizationCriteria.map((item, idx) => (
-                      <li key={`${idx}-${item}`}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+            {(visibleFirst4Weeks.length > 0 || visibleRegularization.length > 0) && (
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {visibleFirst4Weeks.length > 0 && (
+                  <div className="report-callout report-callout-brand space-y-1.5 text-xs leading-5">
+                    <div className="font-bold text-(--page-text)">入职第 1–4 周带教重点</div>
+                    <ol className="list-decimal space-y-1 pl-4 text-secondary">
+                      {visibleFirst4Weeks.map((item, idx) => (
+                        <li key={`${idx}-${item}`}>{item}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+                {visibleRegularization.length > 0 && (
+                  <div className="report-callout report-callout-growth space-y-1.5 text-xs leading-5">
+                    <div className="font-bold text-(--page-text)">转正核心关注项</div>
+                    <ul className="list-disc space-y-1 pl-4 text-secondary">
+                      {visibleRegularization.map((item, idx) => (
+                        <li key={`${idx}-${item}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         )}
 

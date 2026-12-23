@@ -42,6 +42,7 @@ export type TeacherEvalExtrasDrawerProps = {
   teacherId: string;
   teacherName: string;
   initialExtras: TeacherEvalExtras;
+  defaultPreOfferChecks?: PreOfferCheckItem[];
   canEdit: boolean;
   onSaved: (extras: TeacherEvalExtras) => void;
 };
@@ -71,6 +72,17 @@ function scoreValue(value: number | null | undefined): number | "" {
   return typeof value === "number" ? value : "";
 }
 
+function hasSegmentContent(seg: VideoReviewSegment): boolean {
+  return Boolean(
+    seg.startTime?.trim() ||
+      seg.endTime?.trim() ||
+      seg.clipUrl?.trim() ||
+      seg.contentSummary?.trim() ||
+      seg.strengths?.trim() ||
+      seg.focusWatch?.trim()
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -81,6 +93,7 @@ export function TeacherEvalExtrasDrawer({
   teacherId,
   teacherName,
   initialExtras,
+  defaultPreOfferChecks,
   canEdit,
   onSaved,
 }: TeacherEvalExtrasDrawerProps) {
@@ -102,7 +115,15 @@ export function TeacherEvalExtrasDrawer({
 
   useEffect(() => {
     if (open && !wasOpen.current) {
-      setDraft(normalizeTeacherEvalExtras(initialExtras));
+      const normalized = normalizeTeacherEvalExtras(initialExtras);
+      if (
+        normalized.preOfferChecks.length === 0 &&
+        defaultPreOfferChecks &&
+        defaultPreOfferChecks.length > 0
+      ) {
+        normalized.preOfferChecks = defaultPreOfferChecks.map((item) => ({ ...item }));
+      }
+      setDraft(normalized);
       setTab("ai");
       setPasteText("");
       setError("");
@@ -110,7 +131,7 @@ export function TeacherEvalExtrasDrawer({
       setRemoveId(null);
     }
     wasOpen.current = open;
-  }, [open, initialExtras]);
+  }, [open, initialExtras, defaultPreOfferChecks]);
 
   const video = draft.videoReview ?? emptyVideoReview();
   const doneCount = draft.preOfferChecks.filter((item) => item.done).length;
@@ -522,8 +543,20 @@ export function TeacherEvalExtrasDrawer({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-sm font-extrabold">{segment.kind}</h3>
                         <StatusBadge
-                          label={segment.missingSegment ? "本场未呈现" : "待核对"}
-                          tone={segment.missingSegment ? "neutral" : "brand"}
+                          label={
+                            segment.missingSegment
+                              ? "本场未呈现"
+                              : hasSegmentContent(segment)
+                                ? "已记录"
+                                : "待核对"
+                          }
+                          tone={
+                            segment.missingSegment
+                              ? "neutral"
+                              : hasSegmentContent(segment)
+                                ? "success"
+                                : "brand"
+                          }
                         />
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2">

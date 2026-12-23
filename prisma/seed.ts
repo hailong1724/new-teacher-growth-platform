@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { fixtureSeedUrl, requireEmptyFixture } from "../src/lib/fixture-seed";
 import { hashPassword } from "../src/lib/security";
+import { splitScoreIntoRubric } from "../src/lib/mentorship-rubric";
 import {
   CAMPUSES,
   DEFAULT_LITE_TEMPLATE_ITEMS,
@@ -85,6 +86,77 @@ async function populate(prisma: Prisma.TransactionClient) {
       summary: "初始化默认权重：导师 60% / 授课转化 20% / 项目日常 20%，标准积分门槛 50 分，默认二培上限 1 次",
     },
   });
+
+  // 0.1 2026 年各项目年度目标（演练数据）
+  const annualTargets = [
+    {
+      project: "双语故事",
+      fiscalYear: 2026,
+      hiringTargetCount: 42,
+      currentStagePlanPct: 48,
+      targetOnboardRate: 72,
+      targetRetention90: 78,
+      targetChurnRate: 18,
+      yoyOnboardCount: 38,
+      yoyRetention90: 74,
+      yoyRenewalRate: 71,
+      prevMonthRetention90: 76,
+      prevPeriodLabel: "2026-11",
+      updatedBy: "孙凤宇",
+    },
+    {
+      project: "宝贝素养",
+      fiscalYear: 2026,
+      hiringTargetCount: 56,
+      currentStagePlanPct: 52,
+      targetOnboardRate: 75,
+      targetRetention90: 80,
+      targetChurnRate: 16,
+      yoyOnboardCount: 50,
+      yoyRetention90: 77,
+      yoyRenewalRate: 73,
+      prevMonthRetention90: 79,
+      prevPeriodLabel: "2026-11",
+      updatedBy: "王雪",
+    },
+    {
+      project: "科学素养",
+      fiscalYear: 2026,
+      hiringTargetCount: 28,
+      currentStagePlanPct: 45,
+      targetOnboardRate: 70,
+      targetRetention90: 76,
+      targetChurnRate: 20,
+      yoyOnboardCount: 24,
+      yoyRetention90: 72,
+      yoyRenewalRate: 68,
+      prevMonthRetention90: 74,
+      prevPeriodLabel: "2026-11",
+      updatedBy: "杜伊婷",
+    },
+    {
+      project: "人文素养",
+      fiscalYear: 2026,
+      hiringTargetCount: 24,
+      currentStagePlanPct: 50,
+      targetOnboardRate: 73,
+      targetRetention90: 81,
+      targetChurnRate: 15,
+      yoyOnboardCount: 22,
+      yoyRetention90: 79,
+      yoyRenewalRate: 75,
+      prevMonthRetention90: 80,
+      prevPeriodLabel: "2026-11",
+      updatedBy: "鲁艺",
+    },
+  ];
+  for (const target of annualTargets) {
+    await prisma.projectAnnualTarget.upsert({
+      where: { project_fiscalYear: { project: target.project, fiscalYear: target.fiscalYear } },
+      update: target,
+      create: target,
+    });
+  }
 
   // 0. 职前培训方案模板
   const stdTemplate = await prisma.preServiceTemplate.create({
@@ -767,11 +839,23 @@ async function populate(prisma: Prisma.TransactionClient) {
           })),
         },
         mentorshipLogs: {
-          create: t.logs.map((l) => {
+          create: t.logs.map((l, idx) => {
             const extra = l as { assistType?: string; autoReason?: string };
+            const scored = l.type !== "新师自打卡" && typeof l.score === "number";
+            const unitTheme: Record<string, string> = {
+              双语故事: "故事课",
+              宝贝素养: "素养课",
+              科学素养: "科学实验课",
+              人文素养: "人文阅读课",
+            };
             return {
               logType: l.type,
               courseLevel: l.level,
+              unitTopic: scored ? `Unit ${idx + 1} ${unitTheme[t.project] ?? "课堂"}` : "",
+              rubricScoresJson: scored ? JSON.stringify(splitScoreIntoRubric(l.score as number)) : "",
+              studyReflection: scored
+                ? "课后复盘：把今天的课堂节奏与提问停顿记下来，下次重点练习更清晰的课堂指令。"
+                : "",
               score: l.score,
               strengths: l.str,
               improvements: l.imp,
@@ -840,8 +924,10 @@ async function populate(prisma: Prisma.TransactionClient) {
     if (t.name === "刘文静") liuWjId = created.id;
     if (t.name === "周思瑶") zhouSyId = created.id;
 
-    for (const m of t.metrics) {
+    for (const [metricIndex, m] of t.metrics.entries()) {
       const mExtra = m as { tc?: number; sc?: number; cs?: string };
+      const classCount = 2 + ((metricIndex + t.name.length) % 4);
+      const campusCount = (metricIndex + t.name.length) % 3 === 0 ? 2 : 1;
       await prisma.teachingMetrics.create({
         data: {
           uniqueKey: `${created.id}_${m.period}`,
@@ -850,7 +936,12 @@ async function populate(prisma: Prisma.TransactionClient) {
           s1Students: m.s1,
           s2Students: m.s2,
           l1Students: m.l1,
+          classCount,
+          campusCount,
+          commuteCampuses: campusCount >= 2 ? "中关村 / 望京" : "",
           attendanceRate: m.att,
+          longRenewalRate: Number((m.ren * 0.86).toFixed(1)),
+          shortToLongRate: Number(Math.min(100, m.conv * 0.72 + 8).toFixed(1)),
           trialConversionRate: m.conv,
           renewalRate: m.ren,
           refundRate: m.ref,

@@ -1,4 +1,5 @@
 "use client";
+import { RecordQuality } from "@/components/RecordQuality";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { CohortPicker } from "@/components/ui/CohortPicker";
@@ -9,6 +10,7 @@ import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { ResearchCenter } from "./ResearchCenter";
 import { CohortComparisonPanel } from "./CohortComparisonPanel";
 import { HiringPortraitPanel } from "@/components/analytics/HiringPortraitPanel";
+import { AiGrowthAssistantPanel } from "@/components/analytics/AiGrowthAssistantPanel";
 import type { CohortComparison } from "@/lib/cohort-comparison";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -249,6 +251,17 @@ interface AnalyticsData {
     shortChurnRate: number | null;
     sample: number;
   }>;
+  unassignedCampusSummary?: {
+    campus: string;
+    total: number;
+    onboarded: number;
+    regularized: number;
+    shortChurn: number;
+    shortChurnRate: number | null;
+    sample: number;
+  } | null;
+  dimensionOptions?: Record<string, string[]>;
+  hasFollowupDetails?: boolean;
   dynamicInsights: string[];
 }
 
@@ -299,12 +312,10 @@ export default function AnalyticsPage() {
   const { user, can, hasRole } = useAuth();
   const [data, setData] = useState<AnalyticsData | null>(null);
   type ViewKey = "overview" | "research" | "explore" | "hiring";
-  const viewTabs = [
+  const viewTabs: ReadonlyArray<{ value: ViewKey; label: string }> = [
     { value: "overview", label: "经营总览" },
-    { value: "explore", label: "重点关注与规律对比" },
-    { value: "research", label: "自由分析与专题探索" },
-    { value: "hiring", label: "招人参考画像" },
-  ] as const;
+    { value: "hiring", label: "人才共性与招人画像" },
+  ];
   const [view, setView] = useState<ViewKey>(() => {
     if (typeof window === "undefined") return "overview";
     const param = new URLSearchParams(window.location.search).get("view");
@@ -323,6 +334,7 @@ export default function AnalyticsPage() {
     }
   };
   const currentRequest = useRef(0);
+  const lastFetchedRef = useRef<{ filterKey: string; hasFollowup: boolean } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const exportingRef = useRef(false);
@@ -351,6 +363,7 @@ export default function AnalyticsPage() {
     }
   }, [projectFilter, cohortFilter, data?.filters?.cohorts]);
   const [showAllIncomplete, setShowAllIncomplete] = useState(false);
+  const [showAllCampuses, setShowAllCampuses] = useState(false);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [gpiTab, setGpiTab] = useState<"overview" | "risk" | "competency" | "values">("overview");
@@ -385,14 +398,32 @@ export default function AnalyticsPage() {
       nextCohort: string,
       nextProject: string,
       nextStart: string,
-      nextEnd: string
+      nextEnd: string,
+      force = false
     ) => {
+      const filterKey = [nextDim1, nextDim2, nextScope, nextCohort, nextProject, nextStart, nextEnd].join("|");
+      const wantFollowup = view === "overview";
+      const prev = lastFetchedRef.current;
+
+      // 筛选条件变化时立即递增请求序号，防止旧请求回写覆盖新状态
       const request = ++currentRequest.current;
+
+      // 切往 research / hiring 时若已有同筛选数据，不重复请求
+      if (!force && prev && prev.filterKey === filterKey && (view === "research" || view === "hiring")) {
+        setRefreshing(false);
+        return;
+      }
+      // 同一筛选下若已具备所需明细（例如刚看过 overview 切去 explore），跳过重复请求
+      if (!force && prev && prev.filterKey === filterKey && (!wantFollowup || prev.hasFollowup)) {
+        setRefreshing(false);
+        return;
+      }
+
       setRefreshing(true);
       setLoadError("");
       try {
         const params = new URLSearchParams({
-          details: view === "overview" ? "followup" : "",
+          details: wantFollowup ? "followup" : "",
           dim1: nextDim1,
           dim2: nextDim2,
           scope: nextScope,
@@ -405,12 +436,17 @@ export default function AnalyticsPage() {
         const json = await res.json();
         if (!res.ok || json.error) throw new Error("analytics");
         if (request === currentRequest.current) {
+          lastFetchedRef.current = {
+            filterKey,
+            hasFollowup: wantFollowup || Boolean(json.hasFollowupDetails),
+          };
           setData(json);
           if (!json.showSensitiveGpi && nextDim1.startsWith("gpi_")) setDim1(json.pivotResult.dim1.key);
           if (!json.showSensitiveGpi && nextDim2.startsWith("gpi_")) setDim2("");
         }
       } catch {
         if (request === currentRequest.current) {
+          lastFetchedRef.current = null;
           setData(null);
           setLoadError("未能加载当前范围的统计，请检查访问权限或重试。");
         }
@@ -430,7 +466,7 @@ export default function AnalyticsPage() {
       <div role="alert" className="py-12 text-center text-sm text-secondary">
         {loadError}
         <button className="ml-3 font-bold text-brand" onClick={() =>
-          loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate)
+          loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, true)
         }>重试</button>
       </div>
     );
@@ -445,7 +481,10 @@ export default function AnalyticsPage() {
   const observedExitLabel = `${exitLabel}人数（仅已满观察期）`;
   // 仅转换展示文字，保留筛选、追踪条件和已保存的原始值。
   const displayText = (value: string) =>
-    (legacyOutcome ? value.replaceAll(legacyOutcome, "未通过") : value).replace(/短离/g, exitLabel);
+    (legacyOutcome ? value.replaceAll(legacyOutcome, "未通过") : value)
+      .replace(/短离/g, exitLabel)
+      .replaceAll("GPI 心理风险等级", "情绪与适应评估")
+      .replaceAll("GPI心理风险等级", "情绪与适应评估");
   const groupLabel = (value: string) => (value || "—").split(" × ").map(part =>
     displayRiskBadgeLabel(/^[高中低]风险$/.test(part) ? `GPI心理风险:${part[0]}` : displayText(part))
   ).join(" × ");
@@ -489,7 +528,7 @@ export default function AnalyticsPage() {
         return;
       }
       setSaveModal(null);
-      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, true);
     } finally {
       setSavingMetric(false);
     }
@@ -516,7 +555,7 @@ export default function AnalyticsPage() {
         return;
       }
       setRemoveMetricTarget(null);
-      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, true);
     } catch {
       setMetricActionError("暂时无法确认移除结果，请刷新页面核对。");
     } finally {
@@ -560,7 +599,7 @@ export default function AnalyticsPage() {
         return;
       }
       setEditMetricTarget(null);
-      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate);
+      await loadAnalytics(dim1, dim2, scope, cohortFilter, projectFilter, startDate, endDate, true);
     } finally {
       setEditingMetric(false);
     }
@@ -873,9 +912,9 @@ export default function AnalyticsPage() {
             <BarChart3 className="w-6 h-6 shrink-0 text-brand" />
             人才分析与经营总览
           </h1>
-          <p className="mt-1 text-sm leading-relaxed text-secondary">经营总览看整体留存与转正进展；重点关注与规律对比看分组差异；自由分析与专题探索按条件找规律。</p>
+          <p className="mt-1 text-sm leading-relaxed text-secondary">经营总览看整体留存、项目与离职进展；人才共性与招人画像结合个人背景与 GPI 自动发现招人规律。</p>
         </div>
-        {can("export_reports") && view !== "research" ? (
+        {can("export_reports") && (view === "overview" || view === "explore") ? (
           <div className="max-w-sm space-y-1.5">
             <button
               type="button"
@@ -890,11 +929,35 @@ export default function AnalyticsPage() {
             {exportError && <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">{exportError}</p>}
           </div>
         ) : view === "research" ? (
-          <StatusBadge tone="neutral" label="本页使用下方独立筛选，导出报表请切回前三个页签" />
+          <StatusBadge tone="neutral" label="本页使用下方独立筛选，导出报表请切回「经营总览」" />
+        ) : view === "hiring" ? (
+          <StatusBadge tone="neutral" label="本页为人才共性与招人画像，导出综合工作簿请切回「经营总览」" />
         ) : null}
       </div>
 
-      <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
+      <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs">
+        <p id="analytics-scope-hint" className="font-semibold text-(--page-text)">
+          当前范围共 <strong className="text-brand tabular-nums">{data.summary.totalTeachers}</strong>{" "}
+          份档案，其中已离职{" "}
+          <strong className="text-brand tabular-nums">{data.summary.totalChurnRecords}</strong> 人
+        </p>
+        <span className="text-muted">随项目与时间筛选动态更新</span>
+      </div>
+
+      <RecordQuality project={projectFilter} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
+        {(view === "explore" || view === "research") && (
+          <button
+            type="button"
+            onClick={() => selectView("overview")}
+            className="btn-secondary text-xs font-semibold cursor-pointer"
+          >
+            ← 返回经营总览
+          </button>
+        )}
+      </div>
 
       {view !== "research" && (
         <BentoCard className="min-w-0 flex flex-wrap items-end justify-between gap-3 text-xs">
@@ -950,7 +1013,7 @@ export default function AnalyticsPage() {
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
               <span>
-                招人参考画像按当前左侧栏顶部的业务项目空间汇总全部历史入职与留存记录。
+                选择项目后，可在人才共性与招人画像里按档案编号批次核对终试与留任共性。
               </span>
             </div>
           )}
@@ -973,7 +1036,9 @@ export default function AnalyticsPage() {
         </BentoCard>
       )}
 
-      {view === "hiring" && <HiringPortraitPanel projectFilter={projectFilter} />}
+      <AiGrowthAssistantPanel project={projectFilter} />
+
+      {view === "hiring" && <HiringPortraitPanel key={projectFilter} projectFilter={projectFilter} />}
 
       {view === "overview" && <>
 
@@ -1202,10 +1267,21 @@ export default function AnalyticsPage() {
         </StaggerItem>
         <StaggerItem>
           <BentoCard className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">有 GPI 数据（含职前）</div>
-            <div className="text-3xl font-extrabold text-brand mt-1.5">
-              {data.showSensitiveGpi ? <AnimatedNumber value={data.gpiDeepAnalysis.assessedCount} suffix=" 人" /> : "无权限"}
-            </div>
+            {data.showSensitiveGpi ? (
+              <>
+                <div className="text-xs font-semibold text-muted">有 GPI 数据（含职前）</div>
+                <div className="text-3xl font-extrabold text-brand mt-1.5">
+                  <AnimatedNumber value={data.gpiDeepAnalysis.assessedCount} suffix=" 人" />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-xs font-semibold text-muted">当前独立阶段人数</div>
+                <div className="text-3xl font-extrabold text-(--growth-text) mt-1.5">
+                  <AnimatedNumber value={data.funnel.find((f) => f.stage === "当前独立阶段")?.count ?? 0} suffix=" 人" />
+                </div>
+              </>
+            )}
           </BentoCard>
         </StaggerItem>
         <StaggerItem>
@@ -1228,11 +1304,19 @@ export default function AnalyticsPage() {
         <BentoCard className="min-w-0 space-y-2.5 border-(--danger-border)">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-(--page-text)">近期教学 / 服务客诉追踪</h3>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--danger-soft) text-(--danger-text) font-bold">
-              {(data.complaintHighlights || []).length} 人有客诉记录
-            </span>
+            {(!data.hasFollowupDetails && refreshing) ? (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-semibold">
+                加载中…
+              </span>
+            ) : (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--danger-soft) text-(--danger-text) font-bold">
+                {(data.complaintHighlights || []).length} 人有客诉记录
+              </span>
+            )}
           </div>
-          {(data.complaintHighlights || []).length === 0 ? (
+          {!data.hasFollowupDetails && refreshing ? (
+            <div className="py-6 text-center text-xs text-muted">正在加载客诉追踪明细…</div>
+          ) : (data.complaintHighlights || []).length === 0 ? (
             <EmptyState compact illustration="compass" title="近 3 个自然月暂无已上报的客诉记录" />
           ) : (
             <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
@@ -1259,38 +1343,69 @@ export default function AnalyticsPage() {
         </BentoCard>
 
         <BentoCard className="min-w-0 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-(--page-text)">各校区留存与离职情况</h3>
-            <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-bold">
-              {(data.campusSummary || []).length} 个活跃校区
-            </span>
-          </div>
-          {(data.campusSummary || []).length === 0 ? (
-            <EmptyState compact illustration="compass" title="暂无分校区统计数据" />
-          ) : (
-            <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
-              {(data.campusSummary || []).slice(0, 6).map((cs) => (
-                <div
-                  key={cs.campus}
-                  className="flex items-center justify-between p-2 rounded-lg bg-(--surface-subtle) border border-(--border-subtle)"
-                >
-                  <span className="font-semibold text-(--page-text) truncate max-w-[110px]" title={cs.campus}>
-                    {cs.campus}
-                  </span>
-                  <span className="text-[11px] text-muted">
-                    入职 {cs.onboarded} · 当前独立 {cs.regularized}
-                  </span>
-                  <span
-                    className={`font-bold text-[11px] ${
-                      cs.shortChurnRate == null ? "text-muted" : cs.shortChurnRate >= 25 ? "text-(--danger-text)" : "text-(--growth-text)"
-                    }`}
-                  >
-                    {exitLabel}率 {cs.shortChurnRate == null ? "—" : `${cs.shortChurnRate}% (${cs.shortChurn}/${cs.sample})`}
+          {(() => {
+            const activeCampuses = (data.campusSummary || []).filter((cs) => cs.campus !== "未设校区");
+            const unassignedCampus =
+              data.unassignedCampusSummary ??
+              (data.campusSummary || []).find((cs) => cs.campus === "未设校区") ??
+              null;
+            const visibleCampuses = showAllCampuses ? activeCampuses : activeCampuses.slice(0, 6);
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-(--page-text)">各校区留存与离职情况</h3>
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-(--surface-subtle) text-secondary font-bold shrink-0">
+                    {activeCampuses.length} 个活跃校区
                   </span>
                 </div>
-              ))}
-            </div>
-          )}
+                {activeCampuses.length === 0 && !unassignedCampus ? (
+                  <EmptyState compact illustration="compass" title="暂无分校区统计数据" />
+                ) : (
+                  <div className="space-y-1.5 text-xs">
+                    <div className={`space-y-1.5 ${showAllCampuses ? "max-h-72 overflow-y-auto pr-1" : "max-h-56 overflow-y-auto pr-1"}`}>
+                      {visibleCampuses.map((cs) => (
+                        <div
+                          key={cs.campus}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-(--surface-subtle) border border-(--border-subtle)"
+                        >
+                          <span className="font-semibold text-(--page-text) truncate max-w-[110px]" title={cs.campus}>
+                            {cs.campus}
+                          </span>
+                          <span className="text-[11px] text-muted whitespace-nowrap">
+                            入职 {cs.onboarded} · 当前独立 {cs.regularized}
+                          </span>
+                          <span
+                            className={`font-bold text-[11px] whitespace-nowrap ${
+                              cs.shortChurnRate == null ? "text-muted" : cs.shortChurnRate >= 25 ? "text-(--danger-text)" : "text-(--growth-text)"
+                            }`}
+                          >
+                            {exitLabel}率 {cs.shortChurnRate == null ? "—" : `${cs.shortChurnRate}% (${cs.shortChurn}/${cs.sample})`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    {activeCampuses.length > 6 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllCampuses((v) => !v)}
+                        className="w-full py-1 text-center text-[11px] font-semibold text-brand hover:underline cursor-pointer"
+                      >
+                        {showAllCampuses ? "收起至前 6 个校区" : `展开查看全部 ${activeCampuses.length} 个活跃校区`}
+                      </button>
+                    )}
+                    {unassignedCampus && (
+                      <div className="flex flex-wrap items-center justify-between gap-1 rounded-lg border border-dashed border-(--border-subtle) px-2 py-1.5 text-[11px] text-secondary">
+                        <span className="font-semibold">未设校区（不计入活跃校区）</span>
+                        <span className="tabular-nums">
+                          入职 {unassignedCampus.onboarded} · 当前独立 {unassignedCampus.regularized}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </BentoCard>
 
         <BentoCard className="min-w-0 space-y-2.5 border-(--warm-border)">
@@ -1335,15 +1450,12 @@ export default function AnalyticsPage() {
       </>}
 
       {view === "research" && <>
-        <BentoCard tone="brand" className="space-y-3 text-sm leading-relaxed">
+        <BentoCard tone="brand" className="space-y-2 text-sm leading-relaxed">
           <StatusBadge label="专题探索使用下方独立筛选条件" />
-          <p>展开专题，选择想了解的结果和入职时间，再按专业、岗位或入职月份分组对比。</p>
-          <p className="text-secondary">建议等有完整经历的新师达到 50 人后，再比较不同批次。人数较少时，结果仅供参考，不能据此判断个人表现或离职原因。</p>
-          <button type="button" className="btn-secondary" onClick={showPivot}>
-            前往自由组合对比 <ArrowUpRight className="size-4" />
-          </button>
+          <p>选择想了解的结果和入职时间，再按专业、岗位或入职月份分组对比；已跟随左侧全局业务项目空间。</p>
+          <p className="text-xs text-secondary">建议等有完整经历的新师达到 50 人后，再比较不同批次。人数较少时，结果仅供参考，不能据此判断个人表现或离职原因。</p>
         </BentoCard>
-        <ResearchCenter key={user?.id} />
+        <ResearchCenter key={user?.id} defaultOpen={true} />
       </>}
 
       {view === "explore" && <>
@@ -1382,7 +1494,7 @@ export default function AnalyticsPage() {
                     .filter((d) => d.group === g.key)
                     .map((d) => (
                       <option key={d.key} value={d.key}>
-                        {d.label}
+                        {displayText(d.label)}
                       </option>
                     ))}
                 </optgroup>
@@ -1403,7 +1515,7 @@ export default function AnalyticsPage() {
                     .filter((d) => d.group === g.key && d.key !== dim1)
                     .map((d) => (
                       <option key={d.key} value={d.key}>
-                        {d.label}
+                        {displayText(d.label)}
                       </option>
                     ))}
                 </optgroup>
@@ -1475,8 +1587,8 @@ export default function AnalyticsPage() {
               <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-muted font-bold">
                 <th className="py-2.5 px-3">
                   {data.pivotResult.dim2
-                    ? `${data.pivotResult.dim1.label} × ${data.pivotResult.dim2.label}`
-                    : data.pivotResult.dim1.label}
+                    ? `${displayText(data.pivotResult.dim1.label)} × ${displayText(data.pivotResult.dim2.label)}`
+                    : displayText(data.pivotResult.dim1.label)}
                 </th>
                 <th className="py-2.5 px-3">总人数</th>
                 {scope !== "closed_only" && <th className="py-2.5 px-3">试用期中</th>}
@@ -1683,11 +1795,11 @@ export default function AnalyticsPage() {
                         )}
                       </div>
                       <div className="text-[11px] text-muted">
-                        {m.obsoletePoints ? "旧积分分组已停用，请按本期标准重新选择条件。" : <>条件：{m.dim1Label} = <strong className="text-secondary">{renderGroupValue(m.dimension1, m.targetValue1)}</strong>
+                        {m.obsoletePoints ? "旧积分分组已停用，请按本期标准重新选择条件。" : <>条件：{displayText(m.dim1Label)} = <strong className="text-secondary">{renderGroupValue(m.dimension1, m.targetValue1)}</strong>
                         {m.dim2Label && m.targetValue2 && (
                           <>
                             {" "}
-                            且 {m.dim2Label} ={" "}
+                            且 {displayText(m.dim2Label)} ={" "}
                             <strong className="text-secondary">{renderGroupValue(m.dimension2, m.targetValue2)}</strong>
                           </>
                         )}</>}
@@ -1889,7 +2001,7 @@ export default function AnalyticsPage() {
         )}
         {!data.showSensitiveGpi ? <p className="text-sm text-muted">当前账号无测评对比权限。</p> :
           !activeGpiRows.length ? <EmptyState compact illustration="compass" title="符合条件的人数较少，暂时无法对比评分。" /> : null}
-        {data.gpiDeepAnalysis.topPredictors.length > 0 && (
+        {data.showSensitiveGpi && data.gpiDeepAnalysis.topPredictors.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle)">
             <span className="font-bold text-secondary">目前差距最明显的 GPI 指标：</span>
             {data.gpiDeepAnalysis.topPredictors.map((tp) => (
@@ -1922,7 +2034,8 @@ export default function AnalyticsPage() {
           </div>
         )}
 
-        {/* 4 Tabs */}
+        {/* 4 Tabs：无测评权限时不展示空子页签 */}
+        {data.showSensitiveGpi && (
         <div className="flex flex-wrap gap-2 border-b border-(--border-subtle) pb-3">
           {[
             { key: "overview", label: "总览与推荐/风险分层" },
@@ -1948,6 +2061,7 @@ export default function AnalyticsPage() {
             </button>
           ))}
         </div>
+        )}
 
         {activeGpiRows.length > 0 && (gpiTab === "overview" ? (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2200,28 +2314,43 @@ export default function AnalyticsPage() {
         </BentoCard>
 
         <BentoCard>
-          <h2 className="font-bold text-(--page-text) mb-4">各财季离职人数与{exitLabel}占比</h2>
+          <h2 className="font-bold text-(--page-text) mb-4 flex items-center gap-1.5">
+            各财季离职人数与{exitLabel}占比
+            <InfoTip
+              label="财季趋势统计说明"
+              content={`左轴为该财季全部有效离职人数（整数）；右轴为「${exitLabel}人数 ÷ 该财季全部离职人数」的占比（0–100%），分母不是在岗人数。单季离职人数较少时，占比波动较大，仅供参考。`}
+            />
+          </h2>
           {data.quarterTrend.length ? <div className="h-60">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={data.quarterTrend} margin={{ left: -12, right: 16 }}>
+              <LineChart data={data.quarterTrend} margin={{ left: -8, right: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
                 <XAxis dataKey="quarter" {...chartAxis} />
-                <YAxis {...chartAxis} />
+                <YAxis yAxisId="count" allowDecimals={false} {...chartAxis} />
+                <YAxis
+                  yAxisId="rate"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tickFormatter={(v) => `${v}%`}
+                  {...chartAxis}
+                />
                 <Tooltip {...chartTooltip} />
                 <Legend wrapperStyle={{ fontSize: 12 }} />
                 <Line
-                  type="monotone"
-                  dataKey="shortRate"
-                  name={`${exitLabel}占比(%)`}
-                  stroke="var(--chart-secondary)"
-                  strokeWidth={2.5}
-                />
-                <Line
+                  yAxisId="count"
                   type="monotone"
                   dataKey="totalChurn"
                   name="总离职人数"
                   stroke="var(--chart-primary)"
                   strokeWidth={2}
+                />
+                <Line
+                  yAxisId="rate"
+                  type="monotone"
+                  dataKey="shortRate"
+                  name={`${exitLabel}占比(%)`}
+                  stroke="var(--chart-secondary)"
+                  strokeWidth={2.5}
                 />
               </LineChart>
             </ResponsiveContainer>
@@ -2561,18 +2690,31 @@ export default function AnalyticsPage() {
         onClose={() => setEditMetricTarget(null)}
         maxWidth="max-w-lg"
       >
-        {editMetricTarget && (
+        {editMetricTarget && (() => {
+          const opts1Raw = data.dimensionOptions?.[editMetricForm.dimension1] ?? [];
+          const opts1 =
+            editMetricForm.targetValue1 && !opts1Raw.includes(editMetricForm.targetValue1)
+              ? [editMetricForm.targetValue1, ...opts1Raw]
+              : opts1Raw;
+          const opts2Raw = editMetricForm.dimension2
+            ? data.dimensionOptions?.[editMetricForm.dimension2] ?? []
+            : [];
+          const opts2 =
+            editMetricForm.targetValue2 && !opts2Raw.includes(editMetricForm.targetValue2)
+              ? [editMetricForm.targetValue2, ...opts2Raw]
+              : opts2Raw;
+          return (
           <form onSubmit={handleConfirmEditMetric} className="space-y-4">
             <h2 className="text-lg font-extrabold text-(--page-text)">编辑追踪指标</h2>
             <div className="p-3 rounded-xl bg-(--brand-soft) border border-(--brand-soft-border) text-xs text-brand">
-              {editMetricTarget.dim1Label} = {editMetricTarget.targetValue1}
+              {displayText(editMetricTarget.dim1Label)} = {groupLabel(editMetricTarget.targetValue1)}
               {editMetricTarget.dim2Label && editMetricTarget.targetValue2
-                ? ` 且 ${editMetricTarget.dim2Label} = ${editMetricTarget.targetValue2}`
+                ? ` 且 ${displayText(editMetricTarget.dim2Label)} = ${groupLabel(editMetricTarget.targetValue2)}`
                 : ""}
               （当前：{displayText(editMetricTarget.cohortScopeLabel)} · 创建人 {editMetricTarget.createdBy}）
             </div>
             {editMetricError && (
-              <div className="p-2.5 rounded-xl bg-(--danger-soft) text-(--danger-text) text-xs font-semibold">
+              <div role="alert" className="p-2.5 rounded-xl surface-danger-soft border text-xs font-semibold">
                 {editMetricError}
               </div>
             )}
@@ -2591,36 +2733,67 @@ export default function AnalyticsPage() {
                   <SelectField label="主要条件 *"
                     required
                     value={editMetricForm.dimension1}
-                    onChange={(e) =>
-                      setEditMetricForm({ ...editMetricForm, dimension1: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const nextDim1 = e.target.value;
+                      const nextChoices = data.dimensionOptions?.[nextDim1] ?? [];
+                      setEditMetricForm({
+                        ...editMetricForm,
+                        dimension1: nextDim1,
+                        targetValue1: nextChoices[0] ?? "",
+                        dimension2: editMetricForm.dimension2 === nextDim1 ? "" : editMetricForm.dimension2,
+                        targetValue2: editMetricForm.dimension2 === nextDim1 ? "" : editMetricForm.targetValue2,
+                      });
+                    }}
                     className="text-xs font-semibold"
                   >
                     {data.dimensionCatalog.map((d) => (
                       <option key={d.key} value={d.key}>
-                        {d.label}
+                        {displayText(d.label)}
                       </option>
                     ))}
                   </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">具体选项（如某个项目或学历）*</label>
-                  <input
-                    required
-                    placeholder="例如：宝贝素养、本科"
-                    value={editMetricForm.targetValue1}
-                    onChange={(e) =>
-                      setEditMetricForm({ ...editMetricForm, targetValue1: e.target.value })
-                    }
-                    className="input-refined w-full px-3 py-2"
-                  />
+                  {opts1.length > 0 ? (
+                    <SelectField
+                      label="具体选项 *"
+                      required
+                      value={editMetricForm.targetValue1}
+                      onChange={(e) =>
+                        setEditMetricForm({ ...editMetricForm, targetValue1: e.target.value })
+                      }
+                      className="text-xs font-semibold"
+                    >
+                      <option value="">请选择具体选项</option>
+                      {opts1.map((val) => (
+                        <option key={val} value={val}>
+                          {groupLabel(val)}
+                        </option>
+                      ))}
+                    </SelectField>
+                  ) : (
+                    <>
+                      <label className="block font-semibold text-secondary mb-1">具体选项（只读）</label>
+                      <input
+                        readOnly
+                        value={groupLabel(editMetricForm.targetValue1)}
+                        className="input-refined w-full px-3 py-2 bg-(--surface-subtle) text-secondary"
+                      />
+                    </>
+                  )}
                 </div>
                 <div>
                   <SelectField label="补充条件（可选）"
                     value={editMetricForm.dimension2}
-                    onChange={(e) =>
-                      setEditMetricForm({ ...editMetricForm, dimension2: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const nextDim2 = e.target.value;
+                      const nextChoices = nextDim2 ? data.dimensionOptions?.[nextDim2] ?? [] : [];
+                      setEditMetricForm({
+                        ...editMetricForm,
+                        dimension2: nextDim2,
+                        targetValue2: nextDim2 ? (nextChoices[0] ?? "") : "",
+                      });
+                    }}
                     className="text-xs font-semibold"
                   >
                     <option value="">只用主要条件</option>
@@ -2628,22 +2801,48 @@ export default function AnalyticsPage() {
                       .filter((d) => d.key !== editMetricForm.dimension1)
                       .map((d) => (
                         <option key={d.key} value={d.key}>
-                          {d.label}
+                          {displayText(d.label)}
                         </option>
                       ))}
                   </SelectField>
                 </div>
                 <div>
-                  <label className="block font-semibold text-secondary mb-1">补充选项</label>
-                  <input
-                    placeholder="例如：主班、教育师范"
-                    value={editMetricForm.targetValue2}
-                    disabled={!editMetricForm.dimension2}
-                    onChange={(e) =>
-                      setEditMetricForm({ ...editMetricForm, targetValue2: e.target.value })
-                    }
-                    className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
-                  />
+                  {!editMetricForm.dimension2 ? (
+                    <>
+                      <label className="block font-semibold text-secondary mb-1">补充选项</label>
+                      <input
+                        readOnly
+                        disabled
+                        value="未选择补充条件"
+                        className="input-refined w-full px-3 py-2 disabled:bg-(--surface-subtle)"
+                      />
+                    </>
+                  ) : opts2.length > 0 ? (
+                    <SelectField
+                      label="补充选项"
+                      value={editMetricForm.targetValue2}
+                      onChange={(e) =>
+                        setEditMetricForm({ ...editMetricForm, targetValue2: e.target.value })
+                      }
+                      className="text-xs font-semibold"
+                    >
+                      <option value="">请选择补充选项</option>
+                      {opts2.map((val) => (
+                        <option key={val} value={val}>
+                          {groupLabel(val)}
+                        </option>
+                      ))}
+                    </SelectField>
+                  ) : (
+                    <>
+                      <label className="block font-semibold text-secondary mb-1">补充选项（只读）</label>
+                      <input
+                        readOnly
+                        value={groupLabel(editMetricForm.targetValue2)}
+                        className="input-refined w-full px-3 py-2 bg-(--surface-subtle) text-secondary"
+                      />
+                    </>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2727,7 +2926,8 @@ export default function AnalyticsPage() {
               </button>
             </div>
           </form>
-        )}
+          );
+        })()}
       </ModalPortal>
     </PageWrapper>
   );

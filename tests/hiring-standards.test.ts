@@ -40,6 +40,7 @@ function makeRadarTeacher(
     isUngraduated: boolean;
     hasCivilServicePlan: boolean | null;
     onboardDate: string | null;
+    churnRecord: {leaveDate: string} | null;
     finalExams: ReturnType<typeof makeFinalExam>[];
   }> = {}
 ) {
@@ -122,6 +123,7 @@ test("computeProjectRadarComparison 不足 5 人时不绘制实测且不虚构�
   const result = computeProjectRadarComparison({
     project: "双语故事",
     standard: STANDARD,
+    today: "2026-12-20",
     teachers,
   });
   assert.equal(result.evaluatedCount, 4);
@@ -139,6 +141,7 @@ test("computeProjectRadarComparison 达标时按维度映射、缺证据留空�
   const result = computeProjectRadarComparison({
     project: "双语故事",
     standard: STANDARD,
+    today: "2026-12-20",
     teachers,
   });
   assert.equal(result.evaluatedCount, 6);
@@ -169,6 +172,7 @@ test("computeProjectRadarComparison 专项维度按证据阈值判定，稳定�
   const teachers = Array.from({ length: 5 }, (_, index) =>
     makeRadarTeacher({
       stage: index < 3 ? "独立阶段" : "短期离职",
+      churnRecord: index < 3 ? null : {leaveDate: "2026-07-20"},
       finalExams: [
         makeFinalExam({
           strengths: index < 3 ? "大童课堂掌控自然，家长沟通清晰" : "互动积极",
@@ -180,6 +184,7 @@ test("computeProjectRadarComparison 专项维度按证据阈值判定，稳定�
   const result = computeProjectRadarComparison({
     project: "双语故事",
     standard: STANDARD,
+    today: "2026-12-20",
     teachers,
   });
   const byKey = new Map(result.dimensions.map((dim) => [dim.key, dim]));

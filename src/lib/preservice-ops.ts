@@ -135,7 +135,7 @@ function isBelowThresholdRow(
   const threshold = resolveThreshold(cohort);
   return (
     row.stage === "职前培训中" &&
-    passMode !== "none" &&
+    passMode !== "none" && !row.templateOnly?.length &&
     row.totalPoints < threshold &&
     !row.specialExamOverride
   );
@@ -242,9 +242,8 @@ export function buildPreserviceExportRows(
         ? rowItems
             .map((item) => {
               const raw = Number(row.scores[item.code]);
-              const score = Number.isFinite(raw) ? raw : 0;
-              const pending = templateOnly.has(item.code) ? "（预置待核）" : "";
-              return `${item.label} ${score}/${item.maxScore}${pending}`;
+              if (templateOnly.has(item.code) || !Number.isFinite(raw)) return `${item.label} 待评`;
+              return `${item.label} ${raw}/${item.maxScore}`;
             })
             .join("；")
         : "—";
@@ -256,7 +255,7 @@ export function buildPreserviceExportRows(
           ? row.specialExamOverride && row.totalPoints < threshold
             ? "特批 · 可参试"
             : "已达标 · 可参试"
-          : "未达标 · 暂不可参试";
+          : templateOnly.size ? "评分未完成 · 待核对" : "未达标 · 暂不可参试";
 
     const subjectRaw = row.subjectTestScore;
     const subjectScore =

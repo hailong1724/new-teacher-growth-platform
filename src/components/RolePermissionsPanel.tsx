@@ -61,12 +61,14 @@ export type RolePermissionsPanelProps = {
   roleMemberCounts?: Partial<Record<RoleKey, number>>;
   onSelectRoleMembers?: (role: RoleKey) => void;
   onSaved?: () => void;
+  onDirtyChange?: (dirtyCount: number) => void;
 };
 
 export function RolePermissionsPanel({
   roleMemberCounts,
   onSelectRoleMembers,
   onSaved,
+  onDirtyChange,
 }: RolePermissionsPanelProps) {
   const { can, refresh } = useAuth();
   const canManageRbac = can("manage_rbac");
@@ -190,6 +192,16 @@ export function RolePermissionsPanel({
     ).length;
 
   const totalPendingCount = roleList.reduce((sum, { key }) => sum + rolePending(key), 0);
+
+  useEffect(() => {
+    onDirtyChange?.(totalPendingCount);
+  }, [totalPendingCount, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(0);
+    };
+  }, [onDirtyChange]);
 
   const has = (matrix: RolePermissions, role: RoleKey, permission: PermissionKey) =>
     Boolean(matrix[role]?.includes(permission));

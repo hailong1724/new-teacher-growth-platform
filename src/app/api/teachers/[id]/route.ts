@@ -1,6 +1,9 @@
 import { permitsProject } from "@/lib/role-projects";
 import { reconcileTrainerProfile } from "@/lib/preservice-trainer-service";
 import { mentorAfterChurnReversal } from "@/lib/mentor-capacity";
+import { onlineMentor } from "@/lib/formal-mentorship";
+import { growthEvidence } from "@/lib/growth";
+import { personalExamFeedback } from "@/lib/exam-feedback";
 import { isSelfTeacherProfile, selfTeacherProfile } from "@/lib/self-teacher-profile";
 import { profileVersionMatches } from "@/lib/teacher-profile-edit";
 import { judgeView, reviewFor } from "@/lib/judge-review";
@@ -15,6 +18,7 @@ import { OfferWithdrawalConflict, recordOfferWithdrawal, currentOfferReason, wit
 import { teacherDepartureKey, validDeparture } from "@/lib/departure";
 import {trainingEvidence} from "@/lib/preservice-evidence";
 import {parseReport, protectedMonth, reportedMonths} from "@/lib/month-report";
+import { parseModuleFlags } from "@/lib/module-flags";
 import { captureBackground, graduationYear } from "@/lib/hire-background";
 import { careerEntry, profileChanges } from "@/lib/career";
 import { businessDate, isCalendarDate } from "@/lib/retention";
@@ -61,7 +65,7 @@ export async function GET(
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const { id } = await context.params;
-    const [teacher, config] = await Promise.all([
+    const [teacher, config, moduleFlags] = await Promise.all([
       prisma.teacherProfile.findUnique({
         where: { id },
         include: {
@@ -74,12 +78,17 @@ export async function GET(
           admissionApprovals: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
           finalExams: { orderBy: { createdAt: "desc" } },
           careerEvents: { where: { kind: "归属变更", NOT: { priorProject: "" } },
-            orderBy: { createdAt: "desc" }, select: { createdAt: true, project: true, priorProject: true } },
+            orderBy: { createdAt: "desc" }, select: { kind: true, createdAt: true, project: true, priorProject: true } },
           mentorshipLogs: { orderBy: { logDate: "desc" } },
           teachingMetrics: { orderBy: { period: "desc" } },
           probationReview: true,
           churnRecord: true,
-          assignmentLogs: { orderBy: { createdAt: "desc" } },
+          assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
+          handoffReceipts: { select: { mentorId: true, assignmentId: true, actorId: true } },
+          practiceEvents: { select: {
+            id: true, project: true, classRole: true, revision: true, course: true, kind: true,
+            occurredOn: true, relatedId: true, owner: true, dueDate: true, category: true,
+          } },
           supportTickets: { orderBy: { createdAt: "desc" } },
           onboardingEnrollments: { where: { status: { not: PREHIRE_BOOKING_CANCELLED } },
             include: { camp: true }, orderBy: { createdAt: "desc" } },
@@ -90,8 +99,12 @@ export async function GET(
         },
       }),
       prisma.systemConfig.findUnique({ where: { id: "default" }, select: {
-        pointsThreshold:true, mentorWeight:true, businessWeight:true, dailyWeight:true, campusesJson:true,
+        pointsThreshold:true, mentorWeight:true, businessWeight:true, dailyWeight:true, campusesJson:true, projectsJson:true,
       }}),
+      prisma.systemConfig.findUnique({
+        where: { id: "module_flags" },
+        select: { teachingResourcesJson: true },
+      }),
     ]);
     if (!teacher) {
       return NextResponse.json({ error: "未找到该新师档案" }, { status: 404 });
@@ -104,9 +117,38 @@ export async function GET(
     const self = isSelfTeacherProfile(user, teacher);
     const rawMonths = teacher.teachingMetrics;
     teacher.teachingMetrics = reportedMonths(rawMonths, businessDate());
-    const pendingMonthReports = !self && permitsProject(user, "manage_metrics", teacher.project) &&
+    let pendingMonthReports = !self && permitsProject(user, "manage_metrics", teacher.project) &&
       (!getScopedProjects(user) || getScopedProjects(user)?.includes(teacher.project))
       ? rawMonths.filter(m=>!teacher.teachingMetrics.includes(m)) : undefined;
+    const canSeeCommuteCampuses =
+      self ||
+      canMentorTeacher(user, teacher) ||
+      canSuperviseTeacherProject(user, teacher) ||
+      userHasRole(
+        user,
+        "director",
+        "teaching_center_mgr",
+        "principal",
+        "mentor_supervisor",
+        "hr_lead",
+        "hr_specialist",
+        "training_lead",
+        "training_specialist"
+      ) ||
+      userHasPermission(user, "manage_metrics") ||
+      userHasPermission(user, "manage_teachers");
+    if (!canSeeCommuteCampuses) {
+      teacher.teachingMetrics = teacher.teachingMetrics.map((m) => ({
+        ...m,
+        commuteCampuses: "",
+      }));
+      if (pendingMonthReports) {
+        pendingMonthReports = pendingMonthReports.map((m) => ({
+          ...m,
+          commuteCampuses: "",
+        }));
+      }
+    }
     const showSensitive = !self && userHasPermission(user, "view_sensitive_gpi");
     const [savedRules, dossierInteraction] = await Promise.all([
       showSensitive ? prisma.savedAnalyticsMetric.findMany({ where: { scope: "official" }, orderBy: { createdAt: "desc" } }) : [],
@@ -147,14 +189,16 @@ export async function GET(
     const mentorScores = teacher.mentorshipLogs
       .map((l) => l.score)
       .filter((s): s is number => typeof s === "number");
-    const radarMentorAvg = mentorScores.length
+    const radarMentorAvg = mentorScores.length >= (self ? 2 : 1)
       ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
       : null;
 
     const safeLogs = isOnlyNewTeacher
       ? teacher.mentorshipLogs.map((l) => ({
           ...l,
+          observation: undefined,
           score: null,
+          rubricScoresJson: "",
           isAlert: false,
           alertStatus: "",
           assistType: "",
@@ -162,7 +206,9 @@ export async function GET(
           alertActionNote: "",
           alertResolvedBy: "",
         }))
-      : teacher.mentorshipLogs;
+      : self
+        ? teacher.mentorshipLogs.map((l) => ({ ...l, rubricScoresJson: "" }))
+        : teacher.mentorshipLogs;
 
     const canSeePrivateTickets = userHasPermission(user, "handle_support_tickets");
     // 匿名工单严禁在个人档案下透出，防止通过页面/接口反向识别提交者身份
@@ -206,7 +252,8 @@ export async function GET(
       };
     }
 
-    const { careerEvents, ...dossierTeacher } = teacher;
+    const { careerEvents, handoffReceipts, practiceEvents, ...dossierTeacher } = teacher;
+    const recipient = handoffReceipts.length ? await onlineMentor(prisma,teacher) : null;
     const { finalExams, blindReviewLocked } = reviewFor(user, teacher);
     const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && canAccessTeacher(user, { id, project: teacher.project }) &&
       (userHasRole(user, "training_lead", "training_specialist", "teaching_center_mgr", "director", "principal") ||
@@ -224,8 +271,12 @@ export async function GET(
         pointsThreshold: threshold, mentorWeight: config?.mentorWeight ?? 60,
         businessWeight: config?.businessWeight ?? 20, dailyWeight: config?.dailyWeight ?? 20,
         campuses: parseStringListJson(config?.campusesJson),
+        projects: parseStringListJson(config?.projectsJson),
+        probationReviewEnabled: parseModuleFlags(moduleFlags?.teachingResourcesJson).probationReview,
       },
       teacher: selfTeacherProfile(user, {
+        growthEvidence: growthEvidence({ ...teacher, handoffReceipts: handoffReceipts.filter(r => r.actorId === recipient) }, businessDate()),
+        examFeedback: personalExamFeedback(user, teacher),
         ...sanitizeTeacherForRole(
           {
             ...hideOwnHandoffNotes(user, dossierTeacher),
@@ -531,8 +582,14 @@ export async function PATCH(
 
     // 动作 4：录入或更新月度带班与转化数据
     if (body.action === "upsert_metrics") {
-      if (!userHasPermission(user, "manage_metrics")) {
+      if (
+        !userHasPermission(user, "manage_metrics") ||
+        !permitsProject(user, "manage_metrics", existing.project)
+      ) {
         return NextResponse.json({ error: "无权维护带班与转化数据" }, { status: 403 });
+      }
+      if (user.teacherProfileId && user.teacherProfileId === id) {
+        return NextResponse.json({ error: "不能为本人维护月度业务数据" }, { status: 403 });
       }
       const parsed=parseReport(body);
       if (!parsed.data) return NextResponse.json({error:parsed.error},{status:400});
@@ -575,8 +632,14 @@ export async function PATCH(
 
     // 动作 4.5：删除误录的月度业务数据
     if (body.action === "delete_metrics") {
-      if (!userHasPermission(user, "manage_metrics")) {
+      if (
+        !userHasPermission(user, "manage_metrics") ||
+        !permitsProject(user, "manage_metrics", existing.project)
+      ) {
         return NextResponse.json({ error: "无权维护带班与转化数据" }, { status: 403 });
+      }
+      if (user.teacherProfileId && user.teacherProfileId === id) {
+        return NextResponse.json({ error: "不能删除本人的月度业务数据" }, { status: 403 });
       }
       const metricsId = String(body.metricsId || "").trim();
       if (!metricsId) {

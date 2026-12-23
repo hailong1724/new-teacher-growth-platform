@@ -22,11 +22,14 @@ export interface CohortPickerProps {
   /** 不传时自动读取顶层业务项目空间；若传 "全部" 或具体项目则按指定范围过滤 */
   projectFilter?: string | null;
   ariaLabel?: string;
+  placeholder?: string;
+  emptyText?: string;
+  selectLabel?: string;
   className?: string;
 }
 
 /**
- * 全站统一的分层可搜「职前批次选择器」：
+ * 全站统一的分层可搜「职前批次 / 营期选择器」：
  * 1. 自动联动全局/当前业务项目裁剪专班批次；
  * 2. 「进行中」批次卡片高亮置顶，高频操作一眼直达；
  * 3. 「历史已结营」自动按财季（FY27Q1/FY26Q4…）折叠归组，哪怕未来 100+ 期依然清爽；
@@ -42,6 +45,9 @@ export function CohortPicker({
   includeUnassigned = false,
   projectFilter,
   ariaLabel = "按职前批次筛选",
+  placeholder = "搜期号（如 九期）、财季（FY27Q1）、项目或日期",
+  emptyText = "未找到匹配的职前批次，可尝试输入期号（如「九期」）或财季（如「FY27Q1」）。",
+  selectLabel = "请选择职前批次",
   className = "",
 }: CohortPickerProps) {
   const { effectiveProject } = useProjectScope();
@@ -176,7 +182,7 @@ export function CohortPicker({
       ? "未分批次"
       : selectedCohort
         ? formatCohortMeta(selectedCohort).shortLabel
-        : "请选择职前批次";
+        : selectLabel;
 
   const hasQuery = query.trim().length > 0;
   const projectTruncated =
@@ -196,17 +202,17 @@ export function CohortPicker({
         <input
           ref={searchInputRef}
           type="search"
-          aria-label="搜索职前批次"
+          aria-label={ariaLabel === "按职前批次筛选" ? "搜索职前批次" : `搜索（${ariaLabel}）`}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜期号（如 九期）、财季（FY27Q1）、项目或日期"
+          placeholder={placeholder}
           className="input-refined w-full py-1.5 pl-8 pr-8 text-xs"
         />
         {hasQuery && (
           <button
             type="button"
             onClick={() => setQuery("")}
-            aria-label="清空批次搜索词"
+            aria-label="清空搜索词"
             className="absolute right-2 top-1.5 rounded-md p-1 text-muted hover:text-(--page-text) cursor-pointer"
           >
             <X className="size-3.5" aria-hidden="true" />
@@ -263,7 +269,7 @@ export function CohortPicker({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 pr-0.5">
         {sections.matchedCount === 0 ? (
           <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
-            未找到匹配的职前批次，可尝试输入期号（如「九期」）或财季（如「FY27Q1」）。
+            {emptyText}
           </div>
         ) : (
           <>
@@ -482,8 +488,8 @@ export function CohortPicker({
         <button
           type="button"
           onClick={() => onChange(allValue)}
-          aria-label="重置职前批次筛选"
-          title="查看全部职前批次"
+          aria-label={ariaLabel === "按职前批次筛选" ? "重置职前批次筛选" : `重置${ariaLabel}`}
+          title={`查看${allLabel}`}
           className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-(--border-subtle) bg-(--surface-card) text-secondary hover:border-(--brand-color) hover:text-brand cursor-pointer"
         >
           <X className="size-3.5" aria-hidden="true" />

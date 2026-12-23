@@ -1,5 +1,10 @@
 "use client";
 
+import { MentorAlertResolution } from "@/components/mentors/MentorAlertResolution";
+
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
+
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -55,6 +60,11 @@ interface MentorRow {
     project: string;
     targetCampus?: string;
     stage: string;
+    onboardDate?: string | null;
+    mentorshipLogCount?: number;
+    mentoringStartDate?: string | null;
+    halfYearStatus?: "已满半年" | "半年内" | "待入职" | string;
+    latestConversionRate?: number | null;
     handoffStatus: "身份待关联" | "待签收" | "已签收";
     onboardWeeks: number;
     lastLogDate: string;
@@ -81,6 +91,7 @@ interface UnassignedTeacher {
   targetCampus?: string;
   classRole: string;
   stage: string;
+  started: boolean;
   finalDecisionNote: string;
   preService?: { first4WeeksFocus: string } | null;
 }
@@ -128,13 +139,25 @@ function isMentorAvailable(m: MentorRow): boolean {
 }
 
 export default function MentorManagementPage() {
+  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载工作台…</p>}>
+    <MentorManagement/>
+  </React.Suspense>;
+}
+
+function MentorManagement() {
   const { user, can } = useAuth();
-  const [tab, setTab] = useState<"unassigned" | "pool" | "alerts" | "stats">("unassigned");
+  type MentorTab = "overview" | "unassigned" | "pool" | "alerts" | "stats";
+  const [tab, setTab] = useState<MentorTab>("overview");
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [mentors, setMentors] = useState<MentorRow[]>([]);
   const [unassigned, setUnassigned] = useState<UnassignedTeacher[]>([]);
   const [logs, setLogs] = useState<AssignLog[]>([]);
   const [logsPage, setLogsPage] = useState(1);
   const [logsTotal, setLogsTotal] = useState(0);
+  const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const requestedTab = taskParams.get("tab");
+  const assignmentTask = requestedTab === "unassigned" && taskParams.get("stage") === "onboarded";
   const [pendingAlerts, setPendingAlerts] = useState<PendingAlertRow[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [allCohorts, setAllCohorts] = useState<CohortPickerOption[]>([]);
@@ -142,6 +165,11 @@ export default function MentorManagementPage() {
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
   const [teacherSearch, setTeacherSearch] = useState("");
+  const [overviewMentor, setOverviewMentor] = useState("全部");
+  const [overviewHalfYear, setOverviewHalfYear] = useState<
+    "全部" | "已满半年" | "半年内" | "待入职"
+  >("全部");
+  const [overviewSearch, setOverviewSearch] = useState("");
   const [cohortFilter, setCohortFilter] = useState("");
   const [stageFilter, setStageFilter] = useState<"all" | "onboarded" | "pending">("all");
   const [unassignedPage, setUnassignedPage] = useState(1);
@@ -150,15 +178,38 @@ export default function MentorManagementPage() {
   const [batchMentorId, setBatchMentorId] = useState("");
   const [batchReason, setBatchReason] = useState("");
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batchConfirmOpen, setBatchConfirmOpen] = useState(false);
   const [batchErr, setBatchErr] = useState("");
-  const [alertNoteMap, setAlertNoteMap] = useState<Record<string, string>>({});
   const [campusFilter, setCampusFilter] = useState("");
   const { project: projectFilter, setProject: setProjectFilter } = useScopedFilters({
     userId: user?.id,
     allowedProjects: projects,
     syncCohort: false,
     allProjectValue: "",
+    disableProjectMemory: assignmentTask,
   });
+  useEffect(() => {
+    if (
+      requestedTab === "overview" ||
+      requestedTab === "unassigned" ||
+      requestedTab === "alerts" ||
+      requestedTab === "pool" ||
+      requestedTab === "stats"
+    ) {
+      setTab(requestedTab);
+    }
+    if (assignmentTask) {
+      setTab("unassigned");
+      setProjectFilter("");
+      setCohortFilter("");
+      setStageFilter("onboarded");
+      setTeacherSearch("");
+      setUnassignedPage(1);
+      setSelectedIds([]);
+    }
+    // 仅重新进入待办时重置，保留当前页手动选择的筛选条件。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignmentTask, requestedTab, visitKey]);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const canImportMetrics = allowedImportKinds(can).includes("metrics");
@@ -166,6 +217,8 @@ export default function MentorManagementPage() {
 
   // Add mentor modal
   const [showAdd, setShowAdd] = useState(false);
+  const [addErr, setAddErr] = useState("");
+  const [addSubmitting, setAddSubmitting] = useState(false);
   const [newMentor, setNewMentor] = useState({
     name: "",
     project: "宝贝素养",
@@ -212,36 +265,50 @@ export default function MentorManagementPage() {
   const canManage = can("manage_mentors");
 
   const load = (page: number = logsPage) => {
+    setLoadError("");
     Promise.all([
-      fetch(`/api/mentors?logsPage=${page}&logsPageSize=${LOGS_PAGE_SIZE}`).then((r) => r.json()),
-      fetch("/api/config").then((r) => r.json()),
-    ]).then(([mData, cData]) => {
-      setMentors(mData.mentors || []);
-      setUnassigned(mData.unassignedTeachers || []);
-      setLogs(mData.assignmentLogs || []);
-      setLogsTotal(
-        typeof mData.assignmentLogsTotal === "number"
-          ? mData.assignmentLogsTotal
-          : (mData.assignmentLogs || []).length
-      );
-      if (typeof mData.assignmentLogsPage === "number") {
-        setLogsPage(mData.assignmentLogsPage);
-      }
-      setPendingAlerts(mData.pendingAlerts || []);
-      if (typeof mData.mentorOverdueDays === "number") {
-        setMentorOverdueDays(mData.mentorOverdueDays);
-      }
-      if (typeof mData.mentorOverdueDaysLate === "number") {
-        setMentorOverdueDaysLate(mData.mentorOverdueDaysLate);
-      }
-      setProjects(Array.isArray(cData.projects) && cData.projects.length ? cData.projects : [...PROJECTS]);
-      if (Array.isArray(cData.cohorts)) {
-        setAllCohorts(cData.cohorts);
-      }
-      if (Array.isArray(cData.campuses) && cData.campuses.length > 0) {
-        setCampuses(cData.campuses);
-      }
-    });
+      fetch(`/api/mentors?logsPage=${page}&logsPageSize=${LOGS_PAGE_SIZE}`).then(async (r) => {
+        if (!r.ok) throw new Error("mentors");
+        return r.json();
+      }),
+      fetch("/api/config").then(async (r) => {
+        if (!r.ok) throw new Error("config");
+        return r.json();
+      }),
+    ])
+      .then(([mData, cData]) => {
+        setMentors(mData.mentors || []);
+        setUnassigned(mData.unassignedTeachers || []);
+        setLogs(mData.assignmentLogs || []);
+        setLogsTotal(
+          typeof mData.assignmentLogsTotal === "number"
+            ? mData.assignmentLogsTotal
+            : (mData.assignmentLogs || []).length
+        );
+        if (typeof mData.assignmentLogsPage === "number") {
+          setLogsPage(mData.assignmentLogsPage);
+        }
+        setPendingAlerts(mData.pendingAlerts || []);
+        if (typeof mData.mentorOverdueDays === "number") {
+          setMentorOverdueDays(mData.mentorOverdueDays);
+        }
+        if (typeof mData.mentorOverdueDaysLate === "number") {
+          setMentorOverdueDaysLate(mData.mentorOverdueDaysLate);
+        }
+        setProjects(Array.isArray(cData.projects) && cData.projects.length ? cData.projects : [...PROJECTS]);
+        if (Array.isArray(cData.cohorts)) {
+          setAllCohorts(cData.cohorts);
+        }
+        if (Array.isArray(cData.campuses) && cData.campuses.length > 0) {
+          setCampuses(cData.campuses);
+        }
+      })
+      .catch(() => {
+        setLoadError("暂时无法加载导师与待配对数据，请检查网络后重试。");
+      })
+      .finally(() => {
+        setLoaded(true);
+      });
   };
 
   useEffect(() => {
@@ -275,22 +342,22 @@ export default function MentorManagementPage() {
   })();
   const selectedCohortObj = mentorCohortPickerOptions.find((c) => c.id === cohortFilter);
   const activeCohortNameFilter = selectedCohortObj?.name || cohortFilter;
-  const onboardedCount = projectUnassigned.filter((t) => t.stage !== "待入职").length;
+  const onboardedCount = projectUnassigned.filter((t) => t.started).length;
   const pendingCount = projectUnassigned.length - onboardedCount;
   const searchTerm = teacherSearch.trim().toLowerCase();
   const filteredUnassigned = projectUnassigned
     .filter((t) => {
       if (cohortFilter && (t.cohort?.name?.trim() || "") !== activeCohortNameFilter && (t.cohort?.id || "") !== cohortFilter) return false;
-      if (stageFilter === "onboarded" && t.stage === "待入职") return false;
-      if (stageFilter === "pending" && t.stage !== "待入职") return false;
+      if (stageFilter === "onboarded" && !t.started) return false;
+      if (stageFilter === "pending" && t.started) return false;
       if (!searchTerm) return true;
       return [t.name, t.project, t.targetCampus, t.cohort?.name, t.classRole]
         .some((v) => v?.toLowerCase().includes(searchTerm));
     })
     .slice()
     .sort((a, b) => {
-      const aOn = a.stage !== "待入职" ? 0 : 1;
-      const bOn = b.stage !== "待入职" ? 0 : 1;
+      const aOn = a.started ? 0 : 1;
+      const bOn = b.started ? 0 : 1;
       return aOn - bOn;
     });
 
@@ -311,10 +378,14 @@ export default function MentorManagementPage() {
     setUnassignedPage(1);
   }, [projectFilter, cohortFilter, stageFilter, teacherSearch]);
 
+  const filteredUnassignedKey = filteredUnassigned.map((t) => t.id).join(",");
   useEffect(() => {
-    const valid = new Set(unassigned.map((t) => t.id));
-    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
-  }, [unassigned]);
+    const valid = new Set(filteredUnassignedKey ? filteredUnassignedKey.split(",") : []);
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filteredUnassignedKey]);
 
   const sortMentorsForTeacher = (t: UnassignedTeacher) => {
     return [...mentors].sort((a, b) => {
@@ -329,20 +400,22 @@ export default function MentorManagementPage() {
     });
   };
 
-  const selectedTeachers = projectUnassigned.filter((t) => selectedIds.includes(t.id));
+  const selectedTeachers = filteredUnassigned.filter((t) => selectedIds.includes(t.id));
   const batchTargetProject =
     selectedTeachers.length > 0 &&
     selectedTeachers.every((t) => t.project === selectedTeachers[0].project)
       ? selectedTeachers[0].project
       : undefined;
-  const batchEligibleMentors = selectedTeachers.length
+  const batchProjectMatchedMentors = selectedTeachers.length
     ? mentors.filter(
         (m) =>
           !isMentorUnavailableStatus(m.status) &&
-          m.maxCapacity - m.activeCount >= 1 &&
           selectedTeachers.every((t) => m.onlineProjects?.includes(t.project))
       )
     : [];
+  const batchEligibleMentors = batchProjectMatchedMentors.filter(
+    (m) => m.maxCapacity - m.activeCount >= selectedTeachers.length
+  );
   const logsTotalPages = Math.max(1, Math.ceil(logsTotal / LOGS_PAGE_SIZE));
   const chosenBatchMentor =
     batchEligibleMentors.find((m) => m.id === batchMentorId) ?? batchEligibleMentors[0] ?? null;
@@ -386,6 +459,7 @@ export default function MentorManagementPage() {
         }
       }
       if (succeededIds.length) {
+        window.dispatchEvent(new Event("work-items-changed"));
         setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
       }
       if (okCount > 0 && failedNames.length === 0) {
@@ -397,8 +471,10 @@ export default function MentorManagementPage() {
       } else {
         setBatchErr(`未能完成配对：${failedNames.join("、")}`);
       }
+      setBatchConfirmOpen(false);
       load();
     } catch {
+      setBatchConfirmOpen(false);
       setBatchErr("批量配对提交异常，请刷新后核对已配对结果。");
     } finally {
       setBatchSubmitting(false);
@@ -436,6 +512,7 @@ export default function MentorManagementPage() {
         if (res.status === 409) load();
         return;
       }
+      window.dispatchEvent(new Event("work-items-changed"));
       setPairModalTarget(null);
       setPairReason("");
       setPairErr("");
@@ -446,28 +523,6 @@ export default function MentorManagementPage() {
     } finally {
       setPairSubmitting(false);
     }
-  };
-
-  const handleResolveAlert = async (alertId: string) => {
-    const alertActionNote = alertNoteMap[alertId]?.trim() || "";
-    setErr("");
-    setMsg("");
-    const res = await fetch("/api/mentorship", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "resolve_alert",
-        id: alertId,
-        alertActionNote,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setErr(data.error || "处理跟进失败");
-      return;
-    }
-    setMsg("已记录本次协同支持，并消除了对应的系统提醒");
-    load();
   };
 
   const handleRemindOverdueMentor = async (m: MentorRow) => {
@@ -520,26 +575,36 @@ export default function MentorManagementPage() {
 
   const handleAddMentor = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await fetch("/api/mentors", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(newMentor),
-    });
-    if (res.ok) {
-      setShowAdd(false);
-      setNewMentor({
-        name: "",
-        project: "宝贝素养",
-        campus: (campuses[0] || CAMPUSES[0]) as string,
-        level: "认证导师",
-        specialty: "",
-        maxCapacity: 3,
+    if (addSubmitting) return;
+    setAddErr("");
+    setAddSubmitting(true);
+    try {
+      const res = await fetch("/api/mentors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newMentor),
       });
-      setMsg("已新增导师至资源池");
-      load();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setErr(data.error || "新增导师失败");
+      if (res.ok) {
+        setShowAdd(false);
+        setAddErr("");
+        setNewMentor({
+          name: "",
+          project: projectFilter || projects[0] || PROJECTS[0],
+          campus: (campuses[0] || CAMPUSES[0]) as string,
+          level: "认证导师",
+          specialty: "",
+          maxCapacity: 3,
+        });
+        setMsg("已新增导师至资源池。如需导师在线签收与反馈，请在「系统设置 / 账号管理」中关联对应员工账号与项目分工。");
+        load();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setAddErr(data.error || "新增导师失败，请核对信息后重试。");
+      }
+    } catch {
+      setAddErr("网络异常，暂时无法确认新增结果，请稍后重试。");
+    } finally {
+      setAddSubmitting(false);
     }
   };
 
@@ -609,6 +674,40 @@ export default function MentorManagementPage() {
       (!campusFilter || (m.campus?.trim() || "") === campusFilter) &&
       (!projectFilter || m.project === projectFilter)
   );
+  const filteredPendingAlerts = pendingAlerts.filter(
+    (al) => !projectFilter || al.teacher.project === projectFilter
+  );
+  const filteredStatsMentors = mentors.filter(
+    (m) => !projectFilter || m.project === projectFilter
+  );
+  const overviewAllRows = mentors.flatMap((m) =>
+    m.activeMentees.map((mentee) => ({
+      ...mentee,
+      mentorName: m.name,
+      mentorProject: m.project,
+    }))
+  );
+  const overviewProjectRows = projectFilter
+    ? overviewAllRows.filter((row) => row.project === projectFilter)
+    : overviewAllRows;
+  const overviewMentorOptions = Array.from(
+    new Set(overviewProjectRows.map((row) => row.mentorName))
+  ).sort((a, b) => a.localeCompare(b));
+  const overviewKeyword = overviewSearch.trim().toLowerCase();
+  const overviewFilteredRows = overviewProjectRows.filter((row) => {
+    if (overviewMentor !== "全部" && row.mentorName !== overviewMentor) return false;
+    if (overviewHalfYear !== "全部" && row.halfYearStatus !== overviewHalfYear) return false;
+    if (!overviewKeyword) return true;
+    return [row.name, row.project, row.mentorName, row.stage, row.handoffStatus]
+      .map((value) => String(value ?? "").toLowerCase())
+      .some((value) => value.includes(overviewKeyword));
+  });
+  const overviewStats = {
+    total: overviewProjectRows.length,
+    halfYear: overviewProjectRows.filter((row) => row.halfYearStatus === "已满半年").length,
+    withinHalfYear: overviewProjectRows.filter((row) => row.halfYearStatus === "半年内").length,
+    pendingHandoff: overviewProjectRows.filter((row) => row.handoffStatus === "待签收").length,
+  };
   const totalOverdue = filteredMentors.reduce((sum, m) => sum + m.overdueMentees.length, 0);
   const onlineCapMentors = mentors
     .filter((m) => Boolean(m.onlineProjects?.length) && (!projectFilter || m.onlineProjects.includes(projectFilter)))
@@ -628,7 +727,7 @@ export default function MentorManagementPage() {
             导师团队与带教配对
           </h1>
           <p className="text-sm text-secondary mt-1">
-            帮每位通过终试的新师找到最合拍的带教导师，并及时给正在带教的导师提供支持。
+            先看全部在组新师的带教进度，再点对应分区完成配对、支持与新师调配。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -643,7 +742,15 @@ export default function MentorManagementPage() {
           )}
           {canManage && (
             <button
-              onClick={() => setShowAdd(true)}
+              onClick={() => {
+                setAddErr("");
+                setNewMentor((prev) => ({
+                  ...prev,
+                  project: projectFilter || projects[0] || PROJECTS[0],
+                  campus: prev.campus || ((campuses[0] || CAMPUSES[0]) as string),
+                }));
+                setShowAdd(true);
+              }}
               className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> 新增导师
@@ -666,24 +773,42 @@ export default function MentorManagementPage() {
         </div>
       )}
 
+      {loadError && (
+        <div role="alert" className="p-3 rounded-xl surface-danger-soft text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+          <span>{loadError}</span>
+          <button type="button" className="btn-secondary text-xs" onClick={() => load()}>重试</button>
+        </div>
+      )}
+
+      {!loaded ? (
+        <BentoCard as="section" ariaLabel="正在加载导师与配对数据">
+          <p role="status" className="py-12 text-center text-sm text-secondary">正在加载导师团队与待配对新师…</p>
+        </BentoCard>
+      ) : (
+      <>
       {/* Segmented Tabs */}
       <SegmentedTabs
         value={tab}
         onChange={(k) => setTab(k)}
         ariaLabel="导师团队与带教配对功能分区"
         options={[
-          { value: "unassigned", label: "待配对新师", badge: projectUnassigned.length || undefined },
+          {
+            value: "overview",
+            label: "在组新师带教总览",
+            badge: overviewStats.total || undefined,
+          },
+          { value: "unassigned", label: "待分配导师", badge: projectUnassigned.length || undefined },
           {
             value: "pool",
-            label: "导师团队",
+            label: "导师资源池",
             badge: totalOverdue ? `${totalOverdue} 待关怀` : undefined,
           },
-          { value: "alerts", label: "带教协同支持", badge: pendingAlerts.length || undefined },
-          { value: "stats", label: "带教成长回顾" },
+          { value: "alerts", label: "待处理协同提醒", badge: filteredPendingAlerts.length || undefined },
+          { value: "stats", label: "带教成效与调配记录" },
         ]}
       />
 
-      {(tab === "unassigned" || tab === "pool") && (
+      {(tab === "overview" || tab === "unassigned" || tab === "pool" || tab === "alerts" || tab === "stats") && (
         <ScopeFilterBar
           projects={projects}
           projectValue={projectFilter}
@@ -696,6 +821,9 @@ export default function MentorManagementPage() {
             setCohortFilter("");
             setStageFilter("all");
             setTeacherSearch("");
+            setOverviewMentor("全部");
+            setOverviewHalfYear("全部");
+            setOverviewSearch("");
           }}
           extraRight={tab === "pool" && (
             <>
@@ -709,9 +837,9 @@ export default function MentorManagementPage() {
                 <option value="">全部校区</option>
                 {poolCampuses.map((c) => <option key={c} value={c}>{c}</option>)}
               </SelectField>
-              {campusFilter && !projectFilter && (
-                <button type="button" className="text-brand text-xs font-bold" onClick={() => setCampusFilter("")}>
-                  恢复查看全部
+              {campusFilter && (
+                <button type="button" className="text-brand text-xs font-bold cursor-pointer" onClick={() => setCampusFilter("")}>
+                  重置校区
                 </button>
               )}
             </>
@@ -719,11 +847,196 @@ export default function MentorManagementPage() {
         />
       )}
 
-      {/* Tab 1: Full-width capacity strip + compact pairing table */}
+      {tab === "overview" && (
+        <div className="min-w-0 space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <BentoCard padding="sm" tone="brand">
+              <div className="text-[11px] font-semibold text-secondary">在组总人数</div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {overviewStats.total}
+              </div>
+            </BentoCard>
+            <BentoCard padding="sm" tone="growth">
+              <div className="text-[11px] font-semibold text-secondary">已满半年</div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {overviewStats.halfYear}
+              </div>
+            </BentoCard>
+            <BentoCard padding="sm">
+              <div className="text-[11px] font-semibold text-secondary">半年内</div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {overviewStats.withinHalfYear}
+              </div>
+            </BentoCard>
+            <BentoCard padding="sm" tone="warm">
+              <div className="text-[11px] font-semibold text-secondary">待签收交接</div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {overviewStats.pendingHandoff}
+              </div>
+            </BentoCard>
+          </div>
+
+          <BentoCard className="min-w-0 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold">在组新师带教总览</h2>
+              <span className="text-[11px] text-muted tabular-nums">
+                共 {overviewFilteredRows.length} / {overviewProjectRows.length} 位在组新师
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={overviewSearch}
+                  onChange={(e) => setOverviewSearch(e.target.value)}
+                  aria-label="搜索在组新师、项目或导师"
+                  placeholder="搜索新师姓名、项目或导师"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              <SelectField
+                aria-label="按带教导师筛选"
+                value={overviewMentor}
+                onChange={(e) => setOverviewMentor(e.target.value)}
+                wrapperClassName="max-w-full"
+                className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+              >
+                <option value="全部">全部导师</option>
+                {overviewMentorOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </SelectField>
+              <SelectField
+                aria-label="按半年节点筛选"
+                value={overviewHalfYear}
+                onChange={(e) =>
+                  setOverviewHalfYear(
+                    e.target.value as "全部" | "已满半年" | "半年内" | "待入职"
+                  )
+                }
+                wrapperClassName="max-w-full"
+                className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+              >
+                <option value="全部">全部半年节点</option>
+                <option value="已满半年">已满半年</option>
+                <option value="半年内">半年内</option>
+                <option value="待入职">待入职</option>
+              </SelectField>
+            </div>
+
+            {overviewFilteredRows.length === 0 ? (
+              <EmptyState
+                compact
+                illustration="caught-up"
+                title="当前范围暂无在组新师"
+                description="调整项目、导师或半年节点筛选后再查看，或前往「待分配导师」完成配对。"
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[780px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-(--border-subtle) surface-subtle text-secondary">
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">姓名</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">项目</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">带教导师</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">入职与半年节点</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">带教进展</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">交接状态</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">体验课转化</th>
+                      <th className="py-2.5 font-bold whitespace-nowrap">在岗阶段</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-(--border-subtle)">
+                    {overviewFilteredRows.map((row) => (
+                      <tr key={`${row.mentorName}-${row.id}`} className="hover:bg-(--surface-hover)">
+                        <td className="py-2.5 pr-2.5 whitespace-nowrap">
+                          <Link
+                            href={`/teachers/${row.id}?tab=mentor`}
+                            className="font-bold text-(--page-text) hover:text-brand hover:underline"
+                          >
+                            {row.name}
+                          </Link>
+                        </td>
+                        <td className="py-2.5 pr-2.5 whitespace-nowrap">
+                          <ProjectBadge project={row.project} size="xs" />
+                        </td>
+                        <td className="py-2.5 pr-2.5">
+                          <div className="font-semibold whitespace-nowrap">{row.mentorName}</div>
+                          <div className="mt-0.5 text-[10px] text-muted tabular-nums whitespace-nowrap">
+                            {row.mentoringStartDate ? `始于 ${row.mentoringStartDate}` : "起始待核对"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold tabular-nums whitespace-nowrap">
+                              第 {row.onboardWeeks} 周
+                            </span>
+                            <StatusBadge
+                              tone={
+                                row.halfYearStatus === "已满半年"
+                                  ? "success"
+                                  : row.halfYearStatus === "半年内"
+                                    ? "brand"
+                                    : "neutral"
+                              }
+                              label={row.halfYearStatus || "待入职"}
+                            />
+                          </div>
+                          {row.onboardDate && (
+                            <div className="mt-0.5 text-[10px] text-muted tabular-nums whitespace-nowrap">
+                              入职 {row.onboardDate}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-2.5">
+                          <div className="font-semibold tabular-nums whitespace-nowrap">
+                            {row.mentorshipLogCount ?? 0} 次记录
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-muted tabular-nums whitespace-nowrap">
+                            最近 {row.lastLogDate || "暂无"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-2.5 whitespace-nowrap">
+                          <StatusBadge
+                            tone={
+                              row.handoffStatus === "已签收"
+                                ? "success"
+                                : row.handoffStatus === "待签收"
+                                  ? "warm"
+                                  : "neutral"
+                            }
+                            label={row.handoffStatus || "待核对"}
+                          />
+                        </td>
+                        <td className="py-2.5 pr-2.5 font-semibold tabular-nums whitespace-nowrap">
+                          {row.latestConversionRate == null
+                            ? "—"
+                            : `${row.latestConversionRate}%`}
+                        </td>
+                        <td className="py-2.5 text-secondary whitespace-nowrap">
+                          {displayStageLabel(row.stage)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </BentoCard>
+        </div>
+      )}
+
+      {/* 手机和配对待办优先提供名单与操作，导师余量保留在下方。 */}
       {tab === "unassigned" && (
-        <div className="space-y-4">
-          {/* Top Compact Online Mentor Capacity Strip */}
-          <BentoCard padding="sm" className="space-y-3">
+        <div className="flex min-w-0 flex-col gap-4">
+          <p className="text-xs leading-5 text-secondary">待入职名单只显示本轮录用已确认的新师。找不到人时，请先由人力核对录用记录。</p>
+          <BentoCard padding="sm" className={assignmentTask ? "order-1 space-y-3" : "space-y-3 max-lg:order-1"}>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-extrabold text-(--page-text)">可在线签收导师余量</span>
@@ -811,7 +1124,7 @@ export default function MentorManagementPage() {
               <EmptyState
                 illustration="caught-up"
                 title={projectFilter ? "该项目暂无待配对新师" : "暂无未配对的新师"}
-                description={projectFilter ? "可以切换项目或恢复查看全部。" : "后续有新师通过终试后会自动出现在这里。"}
+                description={projectFilter ? "可以切换项目或恢复查看全部。" : "本轮录用确认后，待配对的新师会出现在这里。"}
               />
             </BentoCard>
           ) : (
@@ -822,8 +1135,8 @@ export default function MentorManagementPage() {
                   {(
                     [
                       { k: "all", label: `全部 (${projectUnassigned.length})` },
-                      { k: "onboarded", label: `已入职优先 (${onboardedCount})` },
-                      { k: "pending", label: `待入职预排 (${pendingCount})` },
+                      { k: "onboarded", label: `已入职 (${onboardedCount})` },
+                      { k: "pending", label: `待确认入职 (${pendingCount})` },
                     ] as const
                   ).map((item) => (
                     <button
@@ -874,11 +1187,11 @@ export default function MentorManagementPage() {
               </div>
 
               {/* Batch Pairing Action Bar */}
-              {canManage && selectedIds.length > 0 && (
+              {canManage && selectedTeachers.length > 0 && (
                 <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2.5 rounded-xl border p-3 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-(--page-text)">
-                      已选择 {selectedIds.length} 位新师
+                      已选择 {selectedTeachers.length} 位新师
                     </span>
                     <button
                       type="button"
@@ -909,19 +1222,30 @@ export default function MentorManagementPage() {
                             type="text"
                             value={batchReason}
                             onChange={(e) => setBatchReason(e.target.value)}
-                            placeholder="跨项目借调说明（必填）"
+                            aria-label="跨项目借调说明（必填）" placeholder="借调说明（仅内部可见，新师不可见）"
                             className="input-refined w-52 px-2.5 py-1.5 text-xs"
                           />
                         )}
                         <button
                           type="button"
                           disabled={batchSubmitting}
-                          onClick={handleBatchAssign}
+                          onClick={() => {
+                            if (batchNeedsReason && !batchReason.trim()) {
+                              setBatchErr("所选新师包含跨项目借调，必须填写借调说明");
+                              return;
+                            }
+                            setBatchErr("");
+                            setBatchConfirmOpen(true);
+                          }}
                           className="btn-primary-glow rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
                         >
-                          {batchSubmitting ? "批量配对中…" : `批量配对 (${selectedIds.length})`}
+                          {batchSubmitting ? "批量配对中…" : `批量配对 (${selectedTeachers.length})`}
                         </button>
                       </>
+                    ) : batchProjectMatchedMentors.length > 0 ? (
+                      <span className="font-semibold text-(--warm-text)">
+                        暂无剩余名额不少于 {selectedTeachers.length} 位的导师，请减少勾选人数或逐行配对。
+                      </span>
                     ) : (
                       <span className="font-semibold text-(--warm-text)">
                         所选新师跨多个项目，暂无同时可承接的导师，请同项目勾选或逐行配对。
@@ -946,15 +1270,15 @@ export default function MentorManagementPage() {
                   description="可以清空搜索词或切换批次与阶段筛选。"
                 />
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
-                  <table className="report-table min-w-[42rem]">
-                    <thead>
+                <div className="rounded-xl border border-(--border-subtle) lg:overflow-x-auto">
+                  <table aria-label="待配对新师名单" className="report-table max-lg:block lg:min-w-[42rem]">
+                    <thead className="max-lg:block max-lg:[&_th:not(:first-child)]:sr-only max-lg:[&_th:first-child]:w-full max-lg:[&_tr]:flex">
                       <tr>
                         {canManage && (
                           <th className="w-10 text-center">
                             <input
                               type="checkbox"
-                              aria-label="全选当前页新师"
+                              id="select-pairing-page" aria-label="全选当前页新师"
                               checked={
                                 pagedUnassigned.length > 0 &&
                                 pagedUnassigned.every((t) => selectedIds.includes(t.id))
@@ -968,9 +1292,10 @@ export default function MentorManagementPage() {
                                 );
                               }}
                             />
+                            <label className="ml-2 lg:hidden" htmlFor="select-pairing-page">全选当前页新师</label>
                           </th>
                         )}
-                        <th>新师 / 岗位</th>
+                        <th className="max-lg:sr-only">新师 / 岗位</th>
                         <th>项目与职前批次</th>
                         <th>阶段 / 意向校区</th>
                         <th>前 4 周带教重点</th>
@@ -979,7 +1304,7 @@ export default function MentorManagementPage() {
                         </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="max-lg:block max-lg:divide-y max-lg:divide-(--border-subtle)">
                       {pagedUnassigned.map((t) => {
                         const rowChecked = selectedIds.includes(t.id);
                         const eligible = sortMentorsForTeacher(t).filter(
@@ -991,7 +1316,7 @@ export default function MentorManagementPage() {
                           eligible.find((m) => m.id === rowMentorMap[t.id]) ?? eligible[0] ?? null;
 
                         return (
-                          <tr key={t.id} className={rowChecked ? "bg-(--brand-soft)" : undefined}>
+                          <tr key={t.id} className={`max-lg:grid max-lg:grid-cols-[auto_1fr] max-lg:items-center max-lg:p-2 max-lg:[&_td]:min-w-0 max-lg:[&_td]:border-0 max-lg:[&_td]:p-1.5 ${rowChecked ? "bg-(--brand-soft)" : ""}`}>
                             {canManage && (
                               <td className="text-center align-middle">
                                 <input
@@ -1008,7 +1333,7 @@ export default function MentorManagementPage() {
                                 />
                               </td>
                             )}
-                            <td>
+                            <td className={canManage ? "" : "max-lg:col-span-full"}>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-bold text-(--page-text)">{t.name}</span>
                                 <Link
@@ -1021,7 +1346,7 @@ export default function MentorManagementPage() {
                               </div>
                               <div className="text-[11px] text-secondary">{t.classRole}</div>
                             </td>
-                            <td>
+                            <td className="max-lg:col-span-full">
                               <ProjectCohortTags
                                 project={t.project}
                                 cohort={t.cohort}
@@ -1029,11 +1354,11 @@ export default function MentorManagementPage() {
                                 className="max-w-full [&>span]:max-w-full [&>span]:whitespace-normal [&>span]:wrap-anywhere"
                               />
                             </td>
-                            <td>
+                            <td className="max-lg:col-span-full">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <StatusBadge
-                                  tone={t.stage === "待入职" ? "neutral" : "brand"}
-                                  label={displayStageLabel(t.stage, "staff")}
+                                  tone={t.started ? "brand" : "neutral"}
+                                  label={t.started ? displayStageLabel(t.stage, "staff") : "待确认入职"}
                                   className="whitespace-nowrap"
                                 />
                               </div>
@@ -1043,16 +1368,16 @@ export default function MentorManagementPage() {
                                 </div>
                               )}
                             </td>
-                            <td className="max-w-xs text-xs text-secondary">
+                            <td className="max-w-xs text-xs text-secondary max-lg:col-span-full">
                               {t.preService?.first4WeeksFocus ? (
                                 <p className="line-clamp-2" title={t.preService.first4WeeksFocus}>
-                                  {t.preService.first4WeeksFocus}
+                                  <span className="lg:hidden">带教重点　</span>{t.preService.first4WeeksFocus}
                                 </p>
                               ) : (
                                 <span className="text-muted">-</span>
                               )}
                             </td>
-                            <td>
+                            <td className="max-lg:col-span-full">
                               {canManage ? (
                                 selectedMentor ? (
                                   <div className="flex items-center gap-1.5">
@@ -1080,7 +1405,7 @@ export default function MentorManagementPage() {
                                         setMsg("");
                                         setPairModalTarget({ teacher: t, mentor: selectedMentor });
                                       }}
-                                      className="btn-primary-glow shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                                      className="btn-primary-glow shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-semibold max-lg:min-h-10"
                                     >
                                       配对
                                     </button>
@@ -1142,7 +1467,7 @@ export default function MentorManagementPage() {
           )}
 
           {/* Recent Pairing Audit Log */}
-          <SmoothDisclosure summary="查看最近配对与调整记录">
+          <SmoothDisclosure className="order-2" summary="查看最近配对与调整记录（仅内部可见，新师不可见）">
             {logs.length === 0 ? (
               <EmptyState
                 illustration="garden"
@@ -1410,21 +1735,21 @@ export default function MentorManagementPage() {
           <div className="flex items-center justify-between flex-wrap gap-2">
             <h2 className="font-bold text-sm flex items-center gap-2">
               <BellRing className="w-4 h-4 text-brand" />
-              带教协同支持（{pendingAlerts.length}）
+              待处理协同提醒（{filteredPendingAlerts.length}）
             </h2>
             <span className="text-xs text-secondary">
-              当导师在带教中遇到需要教研、排班或主管一起帮忙的情况时，会汇总在这里。
+              仅内部可见，新师不可见 · 在这里协调教研、排班和带教支持。
             </span>
           </div>
-          {pendingAlerts.length === 0 ? (
+          {filteredPendingAlerts.length === 0 ? (
             <EmptyState
               illustration="caught-up"
-              title="当前暂无待协同支持事项"
+              title={projectFilter ? "当前项目暂无待协同支持事项" : "当前暂无待协同支持事项"}
               description="导师提出协助需求或系统提醒时，会自动汇总在这里。"
             />
           ) : (
             <div className="space-y-3">
-              {pendingAlerts.map((al) => (
+              {filteredPendingAlerts.map((al) => (
                 <div key={al.id} className="p-4 rounded-xl surface-warm-soft space-y-2.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1448,27 +1773,15 @@ export default function MentorManagementPage() {
                   </div>
                   {al.improvements && (
                     <div className="p-2.5 rounded-lg border border-(--border-subtle) bg-(--surface-card)">
-                      <strong>暴露问题 / 协同说明：</strong>
+                      <strong className="block">需要支持的事项</strong>
                       {al.improvements}
                     </div>
                   )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      value={alertNoteMap[al.id] || ""}
-                      onChange={(e) =>
-                        setAlertNoteMap({ ...alertNoteMap, [al.id]: e.target.value })
-                      }
-                      placeholder="选填：补充协同支持记录（留空仅记录完成操作）..."
-                      className="input-refined flex-1 px-3 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleResolveAlert(al.id)}
-                      className="btn-primary-glow px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer"
-                    >
-                      记录已支持并完成协同
-                    </button>
-                  </div>
+                  <MentorAlertResolution key={al.id} id={al.id} onRefresh={() => load()} onSaved={() => {
+                    window.dispatchEvent(new Event("work-items-changed"));
+                    setMsg("协助记录已保存，这条待办已完成。");
+                    load();
+                  }}/>
                 </div>
               ))}
             </div>
@@ -1497,7 +1810,13 @@ export default function MentorManagementPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-(--border-subtle) text-xs">
-                {mentors.map((m) => (
+                {filteredStatsMentors.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 px-5 text-center text-secondary">
+                      {projectFilter ? "当前项目下暂无导师统计数据。" : "暂无导师统计数据。"}
+                    </td>
+                  </tr>
+                ) : filteredStatsMentors.map((m) => (
                   <tr key={m.id} className="hover:bg-(--surface-hover)">
                     <td className="py-3.5 px-5 font-bold flex items-center gap-1.5">
                       <Award className="w-3.5 h-3.5 text-brand" /> {m.name}
@@ -1520,6 +1839,59 @@ export default function MentorManagementPage() {
           </div>
         </div>
       )}
+
+      </>
+      )}
+
+      {/* Batch Pairing Confirmation Modal */}
+      <ModalPortal
+        open={batchConfirmOpen && Boolean(chosenBatchMentor) && selectedTeachers.length > 0}
+        onClose={() => { if (!batchSubmitting) setBatchConfirmOpen(false); }}
+        maxWidth="max-w-md"
+      >
+        {chosenBatchMentor && selectedTeachers.length > 0 && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-extrabold">确认批量带教配对</h2>
+            <p className="text-xs text-secondary leading-relaxed">
+              即将为以下 <strong>{selectedTeachers.length}</strong> 位新师统一配对导师「
+              <strong>{chosenBatchMentor.name}</strong>」（配对后剩{" "}
+              {Math.max(0, chosenBatchMentor.maxCapacity - chosenBatchMentor.activeCount - selectedTeachers.length)}{" "}
+              个名额）。配对说明仅内部可见，新师不可见。
+            </p>
+            <div className="surface-subtle max-h-40 overflow-y-auto rounded-xl border p-3 text-xs space-y-1">
+              {selectedTeachers.map((t) => (
+                <div key={t.id} className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">{t.name}</span>
+                  <ProjectBadge project={t.project} size="xs" />
+                </div>
+              ))}
+            </div>
+            {batchNeedsReason && (
+              <div className="surface-warm-soft rounded-xl p-3 text-xs">
+                <strong>跨项目借调说明：</strong>{batchReason.trim()}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={batchSubmitting}
+                onClick={() => setBatchConfirmOpen(false)}
+                className="btn-secondary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                返回调整
+              </button>
+              <button
+                type="button"
+                disabled={batchSubmitting}
+                onClick={handleBatchAssign}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {batchSubmitting ? "配对中…" : "确认批量配对"}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
 
       {/* Pairing Confirmation Modal */}
       <ModalPortal
@@ -1559,7 +1931,7 @@ export default function MentorManagementPage() {
               </div>
             )}
             <p className="text-xs text-secondary leading-relaxed">
-              确认后将为新师预留名额，导师还需在工作台签收交接。预排不代表已入职。
+              {pairModalTarget.teacher.started ? "确认后，请导师在工作台接收带教资料。" : "本次安排会预留名额，仍需人力办理入职。"} 配对说明仅内部可见，新师不可见。
             </p>
             {pairModalTarget.mentor.project !== pairModalTarget.teacher.project ? (
               <div>
@@ -1591,7 +1963,7 @@ export default function MentorManagementPage() {
                   htmlFor="pair-reason"
                   className="block text-xs font-semibold text-secondary mb-1"
                 >
-                  配对记录备注（选填，将记入配对变更日志，新师在档案日志中亦可见）
+                  配对备注（选填）
                 </label>
                 <textarea
                   id="pair-reason"
@@ -1627,9 +1999,15 @@ export default function MentorManagementPage() {
       </ModalPortal>
 
       {/* Add Mentor Modal */}
-      <ModalPortal open={showAdd} onClose={() => setShowAdd(false)}>
+      <ModalPortal open={showAdd} onClose={() => { if (!addSubmitting) { setShowAdd(false); setAddErr(""); } }}>
         <form onSubmit={handleAddMentor} className="space-y-4">
           <h2 className="text-lg font-extrabold">新增带教导师</h2>
+          {addErr && (
+            <div role="alert" className="p-3 rounded-xl surface-danger-soft text-xs font-semibold">
+              {addErr}
+            </div>
+          )}
+          <fieldset disabled={addSubmitting} className="space-y-4">
           <div className="grid grid-cols-2 gap-3 text-sm">
             <div>
               <label className="block text-xs font-semibold text-secondary mb-1">导师姓名 *</label>
@@ -1693,19 +2071,22 @@ export default function MentorManagementPage() {
               placeholder="如：低幼绘本 / 体验课转化"
             />
           </div>
+          </fieldset>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setShowAdd(false)}
-              className="btn-secondary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              disabled={addSubmitting}
+              onClick={() => { setShowAdd(false); setAddErr(""); }}
+              className="btn-secondary px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
               取消
             </button>
             <button
               type="submit"
-              className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+              disabled={addSubmitting}
+              className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
-              保存
+              {addSubmitting ? "保存中…" : "保存"}
             </button>
           </div>
         </form>
@@ -1744,7 +2125,7 @@ export default function MentorManagementPage() {
                 ))}
             </SelectField>
             <div>
-              <label className="block text-xs font-semibold text-secondary mb-1">改派原因 *</label>
+              <label className="block text-xs font-semibold text-secondary mb-1">改派原因（仅内部可见，新师不可见） *</label>
               <textarea
                 required
                 rows={2}
@@ -1788,7 +2169,7 @@ export default function MentorManagementPage() {
                   onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
                   className="input-refined w-full px-3 py-2"
                 />
-                <p className="text-[11px] text-muted mt-1">改名后将同步反写其名下新师档案的带教导师名</p>
+                <p className="text-[11px] text-muted mt-1">改名后将同步更新其名下新师档案的带教导师名</p>
               </div>
               <SelectField
                 label="归属项目"
@@ -1875,7 +2256,7 @@ export default function MentorManagementPage() {
             {deleteTarget.activeCount > 0 ? (
               <div className="p-3 rounded-xl surface-danger-soft text-xs font-semibold space-y-1">
                 <div>「{deleteTarget.name}」当前仍有 {deleteTarget.activeCount} 名在带新师，无法直接删除。</div>
-                <div>请先在「导师团队」卡片中将名下新师改派给其他导师后再删除。</div>
+                <div>请先在「导师资源池」卡片中将名下新师改派给其他导师后再删除。</div>
               </div>
             ) : (
               <div className="p-3 rounded-xl surface-subtle text-xs text-secondary space-y-1">

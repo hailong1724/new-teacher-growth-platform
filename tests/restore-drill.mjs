@@ -154,7 +154,7 @@ async function role(base, cookie) {
   return result.user?.role ?? null;
 }
 
-function pdf(tag) {
+export function pdf(tag) {
   const stream = "BT /F1 18 Tf 30 130 Td (KT synthetic restore " + tag + ") Tj ET";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",

@@ -1,5 +1,8 @@
 "use client";
 
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PeriodPicker, PeriodSearch, PeriodTabs } from "./CohortFilter";
 import { batchChanges, findPeriods, reflectionScope, rulesLocked, type PeriodStatus } from "./cohort-filter";
@@ -44,7 +47,8 @@ import {
   UserX,
   Users,
 } from "lucide-react";
-import { IssueActivationButton, useAuth } from "@/components/AuthContext";
+import { useAuth, IssueActivationButton } from "@/components/AuthContext";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import * as XLSX from "xlsx";
@@ -175,7 +179,57 @@ interface LeaveItem {
   teacher: { id: string; name: string; project: string };
 }
 
-type MainTab = "scoring" | "enrollment" | "inbox" | "manage";
+interface ExamDirectoryTeacher {
+  id: string;
+  name: string;
+  project: string;
+  stage: string;
+  cohortId?: string | null;
+  finalDecisionStatus?: string;
+  drawGroup?: string;
+  drawOrder?: number | null;
+  pendingTransferProject?: string | null;
+  blindReviewLocked?: boolean;
+  enrollments?: Array<{ cohortId?: string; round?: number; status?: string }>;
+  examEntry?: { eligible?: boolean; points?: number; hasCurrentScore?: boolean };
+  finalExams?: Array<{
+    id?: string;
+    result?: string;
+    grade?: string;
+    isCurrent?: boolean;
+    countsForAdmission?: boolean;
+    masked?: boolean;
+    judgeName?: string;
+  }>;
+}
+
+const PRESERVICE_PROGRESS_STAGES = [
+  "职前培训中",
+  "职前淘汰",
+  "二培待分班",
+  "待总监审批",
+  "待人力核验",
+  "待校长终审",
+  "待入职",
+  "已放弃入职",
+  "岗前培训中",
+  "项目试用期",
+  "独立阶段",
+  "短期离职",
+  "常规离职",
+  "试用期淘汰",
+];
+const PRESERVICE_COMPLETED_STAGES = new Set([
+  "待总监审批",
+  "待人力核验",
+  "待校长终审",
+  "待入职",
+  "岗前培训中",
+  "项目试用期",
+  "独立阶段",
+]);
+
+type MainTab = "scoring" | "enrollment" | "inbox" | "final_exam" | "manage";
 type ScoringFilter =
   | "all"
   | "active"
@@ -269,8 +323,7 @@ function parseScores(raw?: string | null): Record<string, number> {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const out: Record<string, number> = {};
       for (const [k, v] of Object.entries(parsed)) {
-        const n = Number(v);
-        if (Number.isFinite(n)) out[k] = n;
+        if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
       }
       return out;
     }
@@ -291,6 +344,12 @@ function formatDayHint(day: string): string {
 }
 
 export default function PreServicePage() {
+  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载工作台…</p>}>
+    <PreServiceDesk/>
+  </React.Suspense>;
+}
+
+function PreServiceDesk() {
   const { user, can, hasRole } = useAuth();
   const canScore = can("score_preservice");
   const canExport = can("export_reports");
@@ -300,6 +359,15 @@ export default function PreServicePage() {
   const [deleting, setDeleting] = useState(false);
   const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
+  const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const requestedTab = taskParams.get("tab");
+  useEffect(() => {
+    if (requestedTab === "enrollment" && can("manage_cohorts")) setActiveTab("enrollment");
+    if (requestedTab === "inbox" && canScore) {
+      setActiveTab("inbox");
+      setInboxView("recent");
+    }
+  }, [requestedTab, canScore, can, visitKey]);
   const [dirtyIds, setDirtyIds] = useState<Set<string>>(() => new Set());
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -341,6 +409,17 @@ export default function PreServicePage() {
     matchingPeriods.filter(c => c.status === managementStatus);
   const [inboxView, setInboxView] = useState<"mine" | "recent">("mine");
   const [personalScope, setPersonalScope] = useState<ReturnType<typeof reflectionScope>>(null);
+  const { selectedProject: globalProject } = useProjectScope();
+  const prevGlobalProjectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevGlobalProjectRef.current === null) {
+      prevGlobalProjectRef.current = globalProject;
+      return;
+    }
+    if (prevGlobalProjectRef.current === globalProject) return;
+    prevGlobalProjectRef.current = globalProject;
+    setPersonalScope((prev) => (prev ? { ...prev, project: globalProject } : prev));
+  }, [globalProject]);
   const shared = useScopedFilters({
     userId: user?.id,
     allowedProjects: projects,
@@ -425,6 +504,16 @@ export default function PreServicePage() {
     setLeavePage(1);
   }, [cohortId, project, inboxView]);
   const [rows, setRows] = useState<ScoreRow[]>([]);
+  const [overviewTeachers, setOverviewTeachers] = useState<ExamDirectoryTeacher[] | null>(null);
+  const [finalExamTeachers, setFinalExamTeachers] = useState<ExamDirectoryTeacher[]>([]);
+  const [finalExamLoading, setFinalExamLoading] = useState(false);
+  const [finalExamError, setFinalExamError] = useState("");
+  const [finalExamDraw, setFinalExamDraw] = useState<{
+    drawLocked: boolean;
+    status?: string;
+    drawLockedAt?: string | null;
+  } | null>(null);
+  const [finalExamDrawError, setFinalExamDrawError] = useState("");
   const [allPending, setPendingPool] = useState<PendingCandidate[]>([]);
   const [closedPending,setClosedPending] = useState<ClosedItem[]>([]);
   const [original,setOriginal] = useState<ClosedItem|null>(null);
@@ -557,8 +646,17 @@ export default function PreServicePage() {
         (r) => r.json()
       ),
       fetch("/api/config").then((r) => r.json()),
-    ]).then(([preRes, cfgRes]) => {
+      fetch("/api/teachers", { cache: "no-store" })
+        .then(async (r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([preRes, cfgRes, directoryRes]) => {
       if (request !== requestId.current) return;
+      const directoryTeachers = Array.isArray(
+        (directoryRes as { teachers?: unknown } | null)?.teachers
+      )
+        ? ((directoryRes as { teachers: ExamDirectoryTeacher[] }).teachers)
+        : null;
+      setOverviewTeachers(directoryTeachers);
       setProjects(Array.isArray(cfgRes.projects) && cfgRes.projects.length ? cfgRes.projects : [...PROJECTS]);
       const cList = (preRes.cohorts || []) as CohortItem[];
       const tList = (preRes.templates || []) as TemplateItem[];
@@ -613,7 +711,7 @@ export default function PreServicePage() {
       const mappedRows: ScoreRow[] = campTeachers.map((t) => {
         const curRound = t.trainingRound || 1;
         const activeEnr = t.enrollments?.find(e => e.round === curRound && e.cohortId === t.cohortId);
-        const p = (activeEnr || (curRound === 1 && !t.enrollments?.length) ? t.preService || {} : {}) as Record<string, unknown>;
+        const p = (!activeEnr && curRound === 1 && !t.enrollments?.length ? t.preService || {} : {}) as Record<string, unknown>;
         const tplItems = t.cohort?.template?.itemsJson
           ? parsePreServiceTemplateItems(t.cohort.template.itemsJson, DEFAULT_STANDARD_TEMPLATE_ITEMS)
           : DEFAULT_STANDARD_TEMPLATE_ITEMS;
@@ -621,10 +719,8 @@ export default function PreServicePage() {
         const enrScores = parseScores(activeEnr?.scoresJson);
         const mergedScores: Record<string, number> = { ...enrScores };
         for (const item of tplItems) {
-          if (mergedScores[item.code] === undefined) {
-            mergedScores[item.code] =
-              typeof p[item.code] === "number" ? (p[item.code] as number) : item.defaultScore;
-          }
+          const legacy = p[item.code];
+          if (typeof legacy === "number") mergedScores[item.code] = legacy;
         }
 
         return {
@@ -636,7 +732,7 @@ export default function PreServicePage() {
           trainingRound: curRound,
           cohortId: t.cohortId,
           specialExamOverride: Boolean(t.specialExamOverride && activeEnr?.overrideReason?.trim()),
-          currentScores: !!activeEnr && Object.keys(enrScores).length > 0,
+          currentScores: !!activeEnr && tplItems.length > 0 && tplItems.every(item => enrScores[item.code] !== undefined),
           scores: mergedScores,
           templateOnly:tplItems.filter(item => enrScores[item.code] === undefined && typeof p[item.code] !== "number").map(item => item.code),
           totalPoints: activeEnr?.totalPoints ?? Number(p.totalPoints ?? 0),
@@ -688,6 +784,59 @@ export default function PreServicePage() {
     setLeavePage(1);
     load(cohortId, false);
   }, [cohortId, load]);
+
+  const canDrawFinalExam = can("draw_final_exam");
+  useEffect(() => {
+    if (activeTab !== "final_exam") return;
+    let cancelled = false;
+    const query = cohortId !== "全部" ? `?cohortId=${encodeURIComponent(cohortId)}` : "";
+    setFinalExamLoading(true);
+    setFinalExamError("");
+    setFinalExamDrawError("");
+    fetch(`/api/teachers${query}`, { cache: "no-store", signal: AbortSignal.timeout(20000) })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("teachers");
+        return res.json();
+      })
+      .then((payload: { teachers?: ExamDirectoryTeacher[] }) => {
+        if (cancelled) return;
+        setFinalExamTeachers(Array.isArray(payload.teachers) ? payload.teachers : []);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFinalExamTeachers([]);
+        setFinalExamError("暂时无法读取本批次学员的终试数据，请稍后重试。");
+      })
+      .finally(() => {
+        if (!cancelled) setFinalExamLoading(false);
+      });
+
+    if (canDrawFinalExam && cohortId !== "全部") {
+      fetch(`/api/final-exam?cohortId=${encodeURIComponent(cohortId)}`, { cache: "no-store" })
+        .then(async (res) => {
+          if (!res.ok) throw new Error("draw");
+          return res.json();
+        })
+        .then((payload: { drawLocked?: boolean; status?: string; drawLockedAt?: string | null }) => {
+          if (cancelled) return;
+          setFinalExamDraw({
+            drawLocked: Boolean(payload.drawLocked),
+            status: payload.status,
+            drawLockedAt: payload.drawLockedAt ?? null,
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setFinalExamDraw(null);
+          setFinalExamDrawError("暂未读到抽签锁定状态，可前往终试考核页核对。");
+        });
+    } else {
+      setFinalExamDraw(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, cohortId, project, canDrawFinalExam, rosterVersion]);
 
   const pendingGroups = new Map<string,{first:ClosedItem;count:number}>();
   for (const item of closedPending) {
@@ -749,22 +898,30 @@ export default function PreServicePage() {
     });
   }, []);
 
+  function scorePayload(row: ScoreRow) {
+    // 页面提交整行。显式传空表示清除，其他调用方省略的项目仍保留原分。
+    return {...row, scores:{...row.scores, ...Object.fromEntries(row.templateOnly.map(code => [code, null]))}};
+  }
+
   const updateRowScoreById = (
     teacherId: string,
     code: string,
-    val: number,
+    val: number | "",
     maxScore: number,
     items: PreServiceTemplateItem[] = activeTemplateItems
   ) => {
-    const clean = Math.max(0, Math.min(maxScore, Number.isNaN(val) ? 0 : val));
+    if (val !== "" && (!Number.isFinite(val) || val < 0 || val > maxScore)) return;
     markDirty(teacherId);
     setRows((prev) =>
       prev.map((r) => {
         if (r.teacherId !== teacherId) return r;
-        const nextScores = { ...r.scores, [code]: clean };
+        const nextScores = { ...r.scores };
+        if (val === "") delete nextScores[code];
+        else nextScores[code] = val;
         return {
           ...r,
-          templateOnly: r.templateOnly.filter((c) => c !== code),
+          templateOnly: items.filter(item => nextScores[item.code] === undefined).map(item => item.code),
+          currentScores: items.every(item => nextScores[item.code] !== undefined),
           scores: nextScores,
           totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
@@ -775,7 +932,7 @@ export default function PreServicePage() {
   const updateRowScore = (
     idx: number,
     code: string,
-    val: number,
+    val: number | "",
     maxScore: number,
     items: PreServiceTemplateItem[] = activeTemplateItems
   ) => {
@@ -797,6 +954,7 @@ export default function PreServicePage() {
         return {
           ...r,
           templateOnly: [],
+          currentScores: true,
           scores: nextScores,
           totalPoints: calcDynamicPreServicePoints(items, nextScores),
         };
@@ -881,7 +1039,7 @@ export default function PreServicePage() {
       const res = await fetch("/api/preservice", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: dirtyRows }),
+        body: JSON.stringify({ rows: dirtyRows.map(scorePayload) }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -933,7 +1091,7 @@ export default function PreServicePage() {
   const rowBelowThreshold = (r: ScoreRow) => {
     return (
       r.stage === "职前培训中" &&
-      !rowIsDirect(r) &&
+      !rowIsDirect(r) && r.currentScores && !r.templateOnly.length &&
       r.totalPoints < rowThreshold(r) &&
       !r.specialExamOverride
     );
@@ -997,7 +1155,8 @@ export default function PreServicePage() {
         rowBelowThreshold(r)
     )
     .map((r) => r.teacherId);
-  const scoringInCampCount = scoringRows.filter((r) => r.stage === "职前培训中").length;
+  const fillIds = pagedScoringRows.filter(r => selectedScoringInCampIds.includes(r.teacherId) &&
+    cohortFor(r)?.status === "进行中").map(r => r.teacherId);
   const templateSignatures = new Set(
     filteredRows.map((r) => {
       const c = cohortFor(r);
@@ -1007,7 +1166,20 @@ export default function PreServicePage() {
       return items && items.length > 0 ? items.map((item) => item.code).join(",") : "default";
     })
   );
-  const showMultiTemplateHint = cohortId === "全部" && templateSignatures.size > 1;
+  const defaultTemplateSignature = useMemo(
+    () => DEFAULT_STANDARD_TEMPLATE_ITEMS.map((item) => item.code).join(","),
+    []
+  );
+  const hasNonDefaultTemplate = filteredRows.some((r) => {
+    const c = cohortFor(r);
+    if (c?.template?.isDefault === true) return false;
+    if (c?.template?.isDefault === false) return true;
+    const items = c?.template?.items;
+    if (!items || items.length === 0) return false;
+    return items.map((item) => item.code).join(",") !== defaultTemplateSignature;
+  });
+  const showMultiTemplateHint =
+    cohortId === "全部" && (templateSignatures.size > 1 || hasNonDefaultTemplate);
 
   const toggleRowSelected = (teacherId: string, checked: boolean) => {
     setSelectedRowIds((prev) =>
@@ -1039,12 +1211,9 @@ export default function PreServicePage() {
       setErr("当前模板没有可批量填满的评分项");
       return;
     }
-    const targetIds =
-      selectedScoringInCampIds.length > 0
-        ? selectedScoringInCampIds
-        : scoringRows.filter((r) => r.stage === "职前培训中").map((r) => r.teacherId);
-    if (targetIds.length === 0) {
-      setErr("当前筛选下没有在训学员可批量填分");
+    const targetIds = fillIds;
+    if (!targetIds.length || showMultiTemplateHint) {
+      setErr("请在同一评分模板下，勾选本页进行中期次的学员。");
       return;
     }
     const { nextRows, touchedIds } = applyBatchScoreFill(
@@ -1121,8 +1290,22 @@ export default function PreServicePage() {
   // Navigate in display order, but edit the original row even after a reload.
   const [drawerId, setDrawerId] = useState<string | null>(null);
   const [drawerSaving, setDrawerSaving] = useState(false);
+  const [drawerErr, setDrawerErr] = useState("");
+  const [confirmAction, setConfirmAction] = useState<{
+    kind: "clear_scores" | "revert_enroll" | "restore_dropout";
+    row: ScoreRow;
+    title: string;
+    description: string;
+    confirmLabel: string;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmErr, setConfirmErr] = useState("");
+  useEffect(() => {
+    setDrawerErr("");
+  }, [drawerId]);
   const position = queue.findIndex((r) => r.teacherId === drawerId);
   const activeRow = queue[position];
+  const canEditDrawerRow = Boolean(canScore && activeRow && activeRow.stage === "职前培训中");
   const drawerIdx = rows.indexOf(activeRow);
   const activeRowCohort = activeRow ? cohortFor(activeRow) : null;
   const drawerTemplateItems: PreServiceTemplateItem[] =
@@ -1131,21 +1314,24 @@ export default function PreServicePage() {
       : activeTemplateItems;
 
   const handleDrawerSave = async (opts?: { advance?: boolean }) => {
-    if (!activeRow) return;
+    if (!activeRow || !canEditDrawerRow) return;
     const row = rows[drawerIdx];
     setSaving(true);
     setDrawerSaving(true);
+    setDrawerErr("");
     setMsg("");
     setErr("");
     try {
       const res = await fetch("/api/preservice", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rows: [row] }),
+        body: JSON.stringify({ rows: [scorePayload(row)] }),
       });
       const data = await res.json();
       if (!res.ok) {
-        setErr(data.error || "保存失败");
+        const message = data.error || "保存失败";
+        setDrawerErr(message);
+        setErr(message);
         return;
       }
       setMsg(`已保存「${row.name}」的动态考核积分与带教关注点`);
@@ -1163,15 +1349,18 @@ export default function PreServicePage() {
       setDrawerId(opts?.advance ? queue[position + 1]?.teacherId ?? null : null);
       load(cohortId, true, true);
     } catch {
-      setErr("网络请求失败，请稍后重试");
+      const message = "网络请求失败，请稍后重试";
+      setDrawerErr(message);
+      setErr(message);
     } finally {
       setSaving(false);
       setDrawerSaving(false);
     }
   };
 
-  const handleClearScores = async (row: ScoreRow) => {
+  const handleClearScores = async (row: ScoreRow): Promise<boolean> => {
     setErr("");
+    setDrawerErr("");
     setMsg("");
     try {
       const res = await fetch("/api/preservice", {
@@ -1181,13 +1370,28 @@ export default function PreServicePage() {
       });
       const d = await res.json();
       if (!res.ok) {
-        setErr(d.error || "清空失败");
-        return;
+        const message = d.error || "清空失败";
+        setConfirmErr(message);
+        setDrawerErr(message);
+        return false;
       }
+      if (dirtyIdsRef.current.has(row.teacherId)) {
+        const nextRef = new Set(dirtyIdsRef.current);
+        nextRef.delete(row.teacherId);
+        dirtyIdsRef.current = nextRef;
+      }
+      setDirtyIds((prev) => {
+        if (!prev.has(row.teacherId)) return prev;
+        const next = new Set(prev);
+        next.delete(row.teacherId);
+        return next;
+      });
       setMsg(`已清空「${row.name}」的误录分项，等待重新打分`);
-      load(cohortId);
+      load(cohortId, true, true);
+      return true;
     } catch {
-      setErr("网络请求失败，请稍后重试");
+      setConfirmErr("网络请求失败，请稍后重试");
+      return false;
     }
   };
 
@@ -1214,6 +1418,7 @@ export default function PreServicePage() {
       setCreatedAccounts(d.createdAccounts || []);
       setSelectedPendingIds([]);
       setCohortId(enrollCohortId);
+      window.dispatchEvent(new Event("work-items-changed"));
       setMsg(`「${d.cohortName}」新入营 ${d.enrolled} 人，已在本期 ${d.unchanged} 人，状态变化或无权限跳过 ${d.rejected} 人`);
       if (cohortId === enrollCohortId) load(cohortId);
     } catch {
@@ -1221,7 +1426,7 @@ export default function PreServicePage() {
     }
   };
 
-  const handleRevertEnroll = async (row: ScoreRow) => {
+  const handleRevertEnroll = async (row: ScoreRow): Promise<boolean> => {
     setErr("");
     setMsg("");
     try {
@@ -1232,17 +1437,19 @@ export default function PreServicePage() {
       });
       const d = await res.json();
       if (!res.ok) {
-        setErr(d.error || "撤回入营失败");
-        return;
+        setConfirmErr(d.error || "撤回入营失败");
+        return false;
       }
       setMsg(`已撤回「${row.name}」的入营记录，退回至「${displayStageLabel(d.stage)}」池`);
       load(cohortId);
+      return true;
     } catch {
-      setErr("网络请求失败，请稍后重试");
+      setConfirmErr("网络请求失败，请稍后重试");
+      return false;
     }
   };
 
-  const handleRestoreDropout = async (row: ScoreRow) => {
+  const handleRestoreDropout = async (row: ScoreRow): Promise<boolean> => {
     setErr("");
     setMsg("");
     try {
@@ -1253,13 +1460,32 @@ export default function PreServicePage() {
       });
       const d = await res.json();
       if (!res.ok) {
-        setErr(d.error || "恢复失败");
-        return;
+        setConfirmErr(d.error || "恢复失败");
+        return false;
       }
       setMsg(`已恢复「${row.name}」在训状态（当前阶段：${displayStageLabel(d.stage)}）`);
       load(cohortId);
+      return true;
     } catch {
-      setErr("网络请求失败，请稍后重试");
+      setConfirmErr("网络请求失败，请稍后重试");
+      return false;
+    }
+  };
+
+  const runConfirmAction = async () => {
+    if (!confirmAction || confirmBusy) return;
+    setConfirmBusy(true);
+    setConfirmErr("");
+    try {
+      const ok =
+        confirmAction.kind === "clear_scores"
+          ? await handleClearScores(confirmAction.row)
+          : confirmAction.kind === "revert_enroll"
+            ? await handleRevertEnroll(confirmAction.row)
+            : await handleRestoreDropout(confirmAction.row);
+      if (ok) setConfirmAction(null);
+    } finally {
+      setConfirmBusy(false);
     }
   };
 
@@ -1360,6 +1586,7 @@ export default function PreServicePage() {
         return next;
       });
       mine.reload();
+      window.dispatchEvent(new Event("work-items-changed"));
       if (selectedCohort.current === cohortId) {
         setMsg((data.unchanged ? "批注未变化。" : "批注已保存，新师可见。") +
           "点评人：" + (data.submission.reviewedBy || "待核对"));
@@ -1392,6 +1619,7 @@ export default function PreServicePage() {
       }
       setClosedPending(items => items.filter(item => item.id !== entry.id));
       setLeaveRequests(rows => rows.map(row => row.id === entry.id ? {...row, ...data.leave} : row));
+      window.dispatchEvent(new Event("work-items-changed"));
       if (selectedCohort.current === cohortId) setMsg("请假申请已处理：" + data.leave.status);
     } catch {
       setErr("未收到处理结果，请刷新核对。");
@@ -1675,6 +1903,9 @@ export default function PreServicePage() {
     leaveSafePage * INBOX_PAGE_SIZE
   );
 
+  const activeInCampCount = filteredRows.filter((r) => r.stage === "职前培训中").length;
+  const droppedInCampCount = filteredRows.filter((r) => r.stage === "职前淘汰").length;
+  const recentPendingSubmissionCount = submissions.filter(reflectionNeedsReview).length;
   const passedCount = filteredRows.filter((r) => {
     const rowCohort = cohorts.find((c) => c.id === r.cohortId);
     return r.currentScores && rowCohort && rowCohort.template?.passMode !== "none" &&
@@ -1682,8 +1913,105 @@ export default function PreServicePage() {
   }).length;
   const waivedCount = filteredRows.filter(r => cohortFor(r)?.template?.passMode === "none").length;
   const pendingReviews =
-    submissions.filter(reflectionNeedsReview).length +
+    recentPendingSubmissionCount +
     leaveRequests.filter((l) => l.status === "待审批").length;
+
+  const scopedOverviewTeachers = overviewTeachers
+    ? overviewTeachers.filter((t) => project === "全部" || t.project === project)
+    : null;
+  const scopedCohorts = cohorts.filter(
+    (cohort) =>
+      project === "全部" ||
+      !cohort.projects?.length ||
+      cohort.projects.includes(project)
+  );
+  const participantIds = new Set<string>();
+  if (scopedOverviewTeachers) {
+    for (const teacher of scopedOverviewTeachers) {
+      if (
+        teacher.cohortId ||
+        (teacher.enrollments?.length ?? 0) > 0 ||
+        PRESERVICE_PROGRESS_STAGES.includes(teacher.stage)
+      ) {
+        participantIds.add(teacher.id);
+      }
+    }
+  }
+  const totalBatches = scopedCohorts.length;
+  const totalParticipants = scopedOverviewTeachers
+    ? participantIds.size
+    : scopedCohorts.reduce(
+        (sum, cohort) =>
+          sum + (cohort._count?.enrollments ?? cohort._count?.teachers ?? 0),
+        0
+      );
+  const participantNote = scopedOverviewTeachers
+    ? "按当前筛选范围去重，跨期复训不重复计入"
+    : "接口仅返回各期报名人次，跨期复训可能重复计入";
+  const completedPreserviceCount = scopedOverviewTeachers
+    ? scopedOverviewTeachers.filter(
+        (teacher) =>
+          PRESERVICE_COMPLETED_STAGES.has(teacher.stage) ||
+          ["短期离职", "常规离职", "试用期淘汰"].includes(teacher.stage) ||
+          (teacher.enrollments ?? []).some((e) => e.status === "完成") ||
+          (teacher.stage === "职前培训中" && teacher.finalDecisionStatus === "通过")
+      ).length
+    : null;
+  const activePreserviceCount = scopedOverviewTeachers
+    ? scopedOverviewTeachers.filter((teacher) => teacher.stage === "职前培训中").length
+    : activeInCampCount;
+
+  const examProjectMatched = finalExamTeachers.filter(
+    (teacher) =>
+      project === "全部" ||
+      teacher.project === project ||
+      teacher.pendingTransferProject === project
+  );
+  const finalExamQueue = examProjectMatched
+    .filter(
+      (teacher) =>
+        teacher.examEntry?.eligible &&
+        !["待入营", "二培待分班"].includes(teacher.stage)
+    )
+    .slice()
+    .sort((a, b) => {
+      const groupA = a.drawGroup || "";
+      const groupB = b.drawGroup || "";
+      if (groupA !== groupB) return groupA.localeCompare(groupB);
+      return (a.drawOrder ?? 9999) - (b.drawOrder ?? 9999);
+    });
+  const finalExamScoredCount = finalExamQueue.filter(
+    (teacher) => teacher.examEntry?.hasCurrentScore
+  ).length;
+  const finalExamEligibleCount = finalExamQueue.length;
+  const finalExamProgress = finalExamEligibleCount
+    ? Math.min(
+        100,
+        Math.round((finalExamScoredCount / finalExamEligibleCount) * 100)
+      )
+    : 0;
+  const finalExamGroups = new Map<string, ExamDirectoryTeacher[]>();
+  for (const teacher of finalExamQueue) {
+    const group = teacher.drawGroup || teacher.project || "素养综合组";
+    const members = finalExamGroups.get(group) ?? [];
+    members.push(teacher);
+    finalExamGroups.set(group, members);
+  }
+  const finalExamGroupList = Array.from(finalExamGroups.entries())
+    .map(([group, members]) => ({
+      group,
+      members: members
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.drawOrder ?? 9999) - (b.drawOrder ?? 9999) ||
+            a.name.localeCompare(b.name)
+        ),
+    }))
+    .sort((a, b) => a.group.localeCompare(b.group));
+  const finalExamHref = `/final-exam${
+    cohortId !== "全部" ? `?cohortId=${encodeURIComponent(cohortId)}&` : "?"
+  }project=${encodeURIComponent(project === "全部" ? "全部" : project)}`;
 
   return (
     <PageWrapper className="space-y-6">
@@ -1693,10 +2021,14 @@ export default function PreServicePage() {
             职前训练营工作台
           </h1>
           <p className="basis-full text-sm text-secondary">{activeTab === "manage"
-            ? "查找进行中或往期的培训班，核对本期学员和培养方案。"
-            : activeTab === "scoring"
-              ? "按项目和职前批次查找学员，可在全班快录表里直接填分，或点姓名查看档案。"
-              : "按项目和职前批次查找学员，点击姓名查看档案，或在操作栏录入评分。"}</p>
+            ? "查找进行中或往期培训班，新建期次、核对学员或复制调整培养方案。"
+            : activeTab === "inbox"
+              ? "及时点评学员每日心得并审批请假，回应内容提交后新师可见。"
+              : activeTab === "enrollment"
+                ? "勾选左侧待入营或二培学员安排入营，并在右侧办理调期、撤回或恢复在训。"
+                : activeTab === "final_exam"
+                  ? "查看本批次终试资格、评分进度与分组结论，点按钮进入完整评委打分台。"
+                  : "按项目和职前批次查找学员，在全班快录表里填分或点右侧按钮录入详细评价。"}</p>
           {activeTab !== "manage" && activeCohort && (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
@@ -1759,6 +2091,41 @@ export default function PreServicePage() {
         </div>
       </div>
 
+      <BentoCard padding="sm" className="space-y-3" ariaLabel="职前培训总览">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-extrabold text-(--page-text)">职前培训总览</h2>
+          <span className="text-[11px] text-muted">按当前可见范围自动汇总</span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <BentoCard padding="sm" tone="brand">
+            <div className="text-[11px] font-semibold text-secondary">总批次数</div>
+            <div className="mt-1 text-xl font-extrabold tabular-nums">{totalBatches}</div>
+            <p className="text-[11px] text-secondary">当前可见的职前批次总数</p>
+          </BentoCard>
+          <BentoCard padding="sm">
+            <div className="text-[11px] font-semibold text-secondary">累计参训学员数</div>
+            <div className="mt-1 text-xl font-extrabold tabular-nums">{totalParticipants}</div>
+            <p className="text-[11px] leading-relaxed text-secondary">{participantNote}</p>
+          </BentoCard>
+          <BentoCard padding="sm" tone="growth">
+            <div className="text-[11px] font-semibold text-secondary">完成职前培训人数</div>
+            <div className="mt-1 text-xl font-extrabold tabular-nums">
+              {completedPreserviceCount == null ? "—" : completedPreserviceCount}
+            </div>
+            <p className="text-[11px] leading-relaxed text-secondary">
+              已进入录用审批、待入职、岗前、试用、独立阶段或本轮完成
+            </p>
+          </BentoCard>
+          <BentoCard padding="sm" tone="subtle">
+            <div className="text-[11px] font-semibold text-secondary">当前在训人数</div>
+            <div className="mt-1 text-xl font-extrabold tabular-nums">
+              {activePreserviceCount}
+            </div>
+            <p className="text-[11px] text-secondary">当前处于职前培训中的学员</p>
+          </BentoCard>
+        </div>
+      </BentoCard>
+
       {activeTab !== "manage" && <>
       <ScopeFilterBar
         projects={projects} projectCounts={projectCounts} projectValue={project} onProjectChange={(value) => { setSelectedPendingIds([]); setProject(value); }}
@@ -1790,9 +2157,12 @@ export default function PreServicePage() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <BentoCard padding="sm">
           <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" /> 在营学员
+            <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" /> 在训学员
           </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{filteredRows.length}</div>
+          <div className="mt-1 text-xl font-extrabold tabular-nums">{activeInCampCount}</div>
+          <p className="text-xs text-secondary">
+            {droppedInCampCount > 0 ? `另有已结束未通过 ${droppedInCampCount} 人` : "当前范围均在训中"}
+          </p>
         </BentoCard>
         <BentoCard padding="sm" tone="growth">
           <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
@@ -1855,6 +2225,12 @@ export default function PreServicePage() {
             label: "学员分班",
             badge: pendingPool.length,
             icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+          },
+          {
+            value: "final_exam",
+            label: "终试考核",
+            badge: finalExamEligibleCount || undefined,
+            icon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
           },
           {
             value: "inbox",
@@ -1992,13 +2368,14 @@ export default function PreServicePage() {
                 </SelectField>
                 <button
                   type="button"
-                  disabled={saving || scoringInCampCount === 0}
+                  disabled={saving || !fillIds.length || showMultiTemplateHint}
                   onClick={handleBatchFill}
                   className="surface-brand-soft border border-(--brand-soft-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                  批量填满分
+                  批量填满分（本页 {fillIds.length} 人）
                 </button>
+                <span className="text-xs text-secondary">仅填写本页勾选的进行中期次，已结营记录请逐人核对。{showMultiTemplateHint && "请先选择同一评分模板的期次。"}</span>
                 {dirtyIds.size > 0 && (
                   <>
                     <button
@@ -2036,7 +2413,7 @@ export default function PreServicePage() {
 
           {showMultiTemplateHint && (
             <div className="surface-brand-soft rounded-xl border border-(--brand-soft-border) px-4 py-2.5 text-xs">
-              提示：全班快录表建议在上方选择单个期次后显示该期次专属列，当前按默认标准项展示
+              当前处于「全部职前批次」且包含非默认培养方案模板，请先在上方选择具体期次后再使用全班快录表或批量填满分。
             </div>
           )}
 
@@ -2346,22 +2723,21 @@ export default function PreServicePage() {
                                       min={0}
                                       max={item.maxScore}
                                       step={1}
-                                      disabled={!canScore || !inCamp}
-                                      value={r.scores[item.code] ?? 0}
+                                      disabled={!canScore || !inCamp || showMultiTemplateHint}
+                                      placeholder="待评" value={r.scores[item.code] ?? ""}
                                       data-grid-col={item.code}
                                       aria-label={`${r.name} ${item.label}`}
                                       title={
                                         r.templateOnly.includes(item.code)
-                                          ? "模板预置分，请对照核对"
+                                          ? "尚未评分"
                                           : undefined
                                       }
                                       onChange={(e) => {
                                         const raw = e.target.value;
-                                        const parsed = raw === "" ? 0 : Number(raw);
                                         updateRowScoreById(
                                           r.teacherId,
                                           item.code,
-                                          Number.isFinite(parsed) ? parsed : 0,
+                                          raw === "" ? "" : Number(raw),
                                           item.maxScore,
                                           activeTemplateItems
                                         );
@@ -2380,7 +2756,7 @@ export default function PreServicePage() {
                                     type="number"
                                     min={0}
                                     max={100}
-                                    disabled={!canScore || !inCamp}
+                                    disabled={!canScore || !inCamp || showMultiTemplateHint}
                                     value={r.subjectTestScore === "" ? "" : r.subjectTestScore}
                                     data-grid-col="subjectTestScore"
                                     aria-label={`${r.name} 功底测成绩`}
@@ -2405,9 +2781,9 @@ export default function PreServicePage() {
                                     tone={
                                       dropped
                                         ? "danger"
-                                        : !rowCohort
+                                        : direct || !rowCohort || !r.currentScores
                                           ? "neutral"
-                                          : direct || passed
+                                          : passed
                                             ? "success"
                                             : r.specialExamOverride
                                               ? "brand"
@@ -2416,10 +2792,10 @@ export default function PreServicePage() {
                                     label={
                                       dropped
                                         ? "已结束未通过"
-                                        : !rowCohort
-                                          ? "待核对"
-                                          : direct
-                                            ? "免门槛"
+                                        : direct
+                                          ? (r.currentScores ? "免门槛" : "免门槛 · 分数待核对")
+                                          : !rowCohort || !r.currentScores
+                                            ? (r.specialExamOverride ? "特批 · 分数待核对" : "本期积分待核对")
                                             : passed
                                               ? "已达标"
                                               : r.specialExamOverride
@@ -2429,7 +2805,7 @@ export default function PreServicePage() {
                                   />
                                   {inCamp && r.templateOnly.length > 0 && (
                                     <div className="mt-1 text-[10px] text-muted">
-                                      含预置分待核
+                                      还有项目待评
                                     </div>
                                   )}
                                 </td>
@@ -2510,7 +2886,7 @@ export default function PreServicePage() {
           }
           subtitle={`第 ${activeRow.trainingRound} 轮 · ${displayStageLabel(activeRow.stage)}`}
           headerExtra={
-            canScore ? (
+            canEditDrawerRow ? (
               <button
                 type="button"
                 onClick={() => fillFullPoints(drawerIdx, drawerTemplateItems)}
@@ -2544,7 +2920,7 @@ export default function PreServicePage() {
                 >
                   关闭
                 </button>
-                {canScore && (
+                {canEditDrawerRow && (
                   <>
                     <button
                       type="button"
@@ -2571,23 +2947,33 @@ export default function PreServicePage() {
           }
         >
           <div className="space-y-5">
+            {drawerErr && (
+              <div role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
+                {drawerErr}
+              </div>
+            )}
+            {activeRow.stage !== "职前培训中" && (
+              <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+                该学员已结束培训（{displayStageLabel(activeRow.stage)}），当前仅支持只读查看记录。
+              </div>
+            )}
             {/* Section 1: 分项积分打分 */}
             <section className="space-y-3">
               <h3 className="text-sm font-extrabold">分项积分打分</h3>
-              <p className="text-xs text-secondary">模板预置分不是实评。已存分数可能沿用预置值，请对照实际观察核对后再保存。</p>
+              <p className="text-xs text-secondary">没观察到的项目可以留空。填写 0 分表示已经评过，保存评语不会替其他项目打分。</p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {drawerTemplateItems.map((item) => (
                   <ScoreStepper
                     key={item.code}
-                    value={activeRow.scores[item.code] ?? 0}
+                    allowEmpty placeholder="待评" value={activeRow.scores[item.code] ?? ""}
                     onChange={(v) =>
-                      updateRowScore(drawerIdx, item.code, v === "" ? 0 : v, item.maxScore, drawerTemplateItems)
+                      updateRowScore(drawerIdx, item.code, v, item.maxScore, drawerTemplateItems)
                     }
                     min={0}
                     max={item.maxScore}
-                    disabled={!canScore}
+                    disabled={!canEditDrawerRow}
                     label={item.label}
-                    hint={`${formatDayHint(item.day)} · 满分 ${item.maxScore}${activeRow.templateOnly.includes(item.code) ? " · 模板预置，待核对" : ""}`}
+                    hint={`${formatDayHint(item.day)} · 满分 ${item.maxScore}${activeRow.templateOnly.includes(item.code) ? " · 待评" : ""}`}
                     quickValues={[{ label: "0", value: 0 }, { label: "满分", value: item.maxScore }]}
                   />
                 ))}
@@ -2603,7 +2989,7 @@ export default function PreServicePage() {
                 min={0}
                 max={100}
                 allowEmpty
-                disabled={!canScore}
+                disabled={!canEditDrawerRow}
                 label="学科功底测成绩"
                 hint="0–100 分"
                 placeholder="未录入"
@@ -2621,7 +3007,7 @@ export default function PreServicePage() {
                     <button
                       key={tag}
                       type="button"
-                      disabled={!canScore}
+                      disabled={!canEditDrawerRow}
                       onClick={() => toggleRowTag(drawerIdx, tag)}
                       className={`px-3 py-1.5 rounded-lg text-xs border cursor-pointer transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         selected
@@ -2636,7 +3022,7 @@ export default function PreServicePage() {
               </div>
               <textarea
                 rows={3}
-                disabled={!canScore}
+                disabled={!canEditDrawerRow}
                 value={activeRow.first4WeeksFocus}
                 onChange={(e) => updateRowField(drawerIdx, "first4WeeksFocus", e.target.value)}
                 placeholder="前 4 周带教重点建议（如课堂节奏、家校沟通、板书规范...）"
@@ -2652,7 +3038,7 @@ export default function PreServicePage() {
                   <label className="text-secondary mb-1 block text-xs font-semibold">课堂 / 阶段表现</label>
                   <textarea
                     rows={2}
-                    disabled={!canScore}
+                    disabled={!canEditDrawerRow}
                     value={activeRow.trainerStageEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerStageEval", e.target.value)}
                     placeholder="课堂/阶段表现观察..."
@@ -2662,7 +3048,7 @@ export default function PreServicePage() {
                 <div>
                   <label className="text-secondary mb-1 block text-xs font-semibold">态度与抗压能力</label>
                   <input
-                    disabled={!canScore}
+                    disabled={!canEditDrawerRow}
                     value={activeRow.trainerAttitudeEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerAttitudeEval", e.target.value)}
                     placeholder="态度与抗压能力观察..."
@@ -2672,7 +3058,7 @@ export default function PreServicePage() {
                 <div>
                   <label className="text-secondary mb-1 block text-xs font-semibold">沟通与团队融入</label>
                   <input
-                    disabled={!canScore}
+                    disabled={!canEditDrawerRow}
                     value={activeRow.trainerSocialEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerSocialEval", e.target.value)}
                     placeholder="沟通与团队融入观察..."
@@ -2683,14 +3069,23 @@ export default function PreServicePage() {
             </section>
 
             {/* Section 5: 例外与清理 */}
-            {(canScore || canException) && (
+            {(canEditDrawerRow || (canException && activeRow.stage === "职前培训中")) && (
               <section className="space-y-3 border-t border-(--border-subtle) pt-4">
                 <h3 className="text-sm font-extrabold">例外与清理</h3>
                 <div className="flex flex-wrap items-center gap-2">
-                  {canScore && (
+                  {canEditDrawerRow && (
                     <button
                       type="button"
-                      onClick={() => handleClearScores(activeRow)}
+                      onClick={() => {
+                        setConfirmErr("");
+                        setConfirmAction({
+                          kind: "clear_scores",
+                          row: activeRow,
+                          title: `确认清空「${activeRow.name}」的误录分项？`,
+                          description: "将清空该学员本轮已录入的分项积分，等待重新打分；不会影响快录表中其他学员尚未保存的改动。",
+                          confirmLabel: "确认清空",
+                        });
+                      }}
                       className="btn-secondary border px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
                     >
                       <Eraser className="w-3 h-3 inline mr-1" aria-hidden="true" /> 清空误录
@@ -2729,6 +3124,232 @@ export default function PreServicePage() {
         </SlideDrawer>
       )}
 
+      {/* 终试考核 */}
+      {activeTab === "final_exam" && (
+        <div className="space-y-4">
+          <BentoCard className="space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                  <UserCheck className="h-4 w-4 text-brand" aria-hidden="true" />
+                  终试考核总览
+                </h2>
+                <p className="mt-1 text-xs text-secondary">
+                  当前范围：{project === "全部" ? "全部项目" : project}
+                  {activeCohort ? ` · ${activeCohort.name}` : ""}
+                </p>
+              </div>
+              <Link
+                href={finalExamHref}
+                className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+              >
+                进入完整评委打分台 →
+              </Link>
+            </div>
+
+            <div
+              className={`grid gap-3 ${
+                canDrawFinalExam ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2"
+              }`}
+            >
+              <div className="surface-brand-soft rounded-xl border p-3">
+                <div className="text-[11px] font-semibold text-secondary">终试资格人数</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {finalExamEligibleCount}
+                </div>
+                <p className="text-[11px] text-secondary">已完成本期报名并取得终试资格</p>
+              </div>
+              <div className="surface-growth-soft rounded-xl border p-3">
+                <div className="text-[11px] font-semibold text-secondary">已评分人数</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {finalExamScoredCount}
+                  <span className="ml-1 text-xs font-semibold text-secondary">
+                    / {finalExamEligibleCount} 人
+                  </span>
+                </div>
+                <p className="text-[11px] text-secondary">至少收到一份当轮评委评分</p>
+              </div>
+              {canDrawFinalExam && (
+                <div className="surface-subtle rounded-xl border p-3">
+                  <div className="text-[11px] font-semibold text-secondary">抽签锁定状态</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    {cohortId === "全部" ? (
+                      <span className="text-xs text-secondary">请选择具体批次查看</span>
+                    ) : finalExamDraw ? (
+                      <StatusBadge
+                        tone={finalExamDraw.drawLocked ? "success" : "warm"}
+                        label={finalExamDraw.drawLocked ? "抽签已锁定" : "尚未锁定"}
+                      />
+                    ) : (
+                      <span className="text-xs text-secondary">状态待核对</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-secondary">
+                    {finalExamDraw?.drawLocked && finalExamDraw.drawLockedAt
+                      ? `锁定时间：${String(finalExamDraw.drawLockedAt).replace("T", " ").slice(0, 16)}`
+                      : "锁定后按顺位开展评分"}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
+                <span>评分进度</span>
+                <span className="font-bold tabular-nums text-(--page-text)">
+                  {finalExamProgress}%
+                </span>
+              </div>
+              <div
+                className="h-2.5 w-full overflow-hidden rounded-full border border-(--border-subtle) bg-(--surface-subtle)"
+                role="progressbar"
+                aria-label="终试评分进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={finalExamProgress}
+              >
+                <div
+                  className="h-full rounded-full bg-(--brand-color)"
+                  style={{ width: `${finalExamProgress}%` }}
+                />
+              </div>
+            </div>
+            {canDrawFinalExam && finalExamDrawError && (
+              <p role="alert" className="surface-danger-soft rounded-xl border p-2.5 text-xs">
+                {finalExamDrawError}
+              </p>
+            )}
+          </BentoCard>
+
+          {finalExamError && (
+            <div
+              role="alert"
+              className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+            >
+              <span>{finalExamError}</span>
+              <button
+                type="button"
+                className="btn-secondary px-3 py-1.5 text-xs font-semibold"
+                onClick={() => setActiveTab("scoring")}
+              >
+                返回成绩录入
+              </button>
+            </div>
+          )}
+
+          {finalExamLoading ? (
+            <BentoCard>
+              <p role="status" className="py-8 text-center text-sm text-secondary">
+                正在读取本批次终试数据…
+              </p>
+            </BentoCard>
+          ) : finalExamGroupList.length === 0 ? (
+            <BentoCard>
+              <EmptyState
+                compact
+                illustration="caught-up"
+                title="当前范围暂无具备终试资格的学员"
+                description="可先在成绩录入中核对积分与报名，或切换项目与批次后再查看。"
+              />
+            </BentoCard>
+          ) : (
+            <div className="space-y-4">
+              {finalExamGroupList.map(({ group, members }) => {
+                const pendingCount = members.filter((t) => !t.examEntry?.hasCurrentScore).length;
+                return (
+                  <BentoCard key={group} padding="sm" className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold">{group}</h3>
+                      <span className="text-xs text-secondary tabular-nums">
+                        共 {members.length} 人 · 待评分 {pendingCount} 人
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[560px] text-xs">
+                        <thead>
+                          <tr className="border-b border-(--border-subtle) text-left text-secondary">
+                            <th className="py-2 pr-3 font-bold">顺位</th>
+                            <th className="py-2 pr-3 font-bold">学员</th>
+                            <th className="py-2 pr-3 font-bold">项目</th>
+                            <th className="py-2 pr-3 font-bold">资格</th>
+                            <th className="py-2 pr-3 font-bold">评分进度</th>
+                            <th className="py-2 font-bold">结论汇总</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {members.map((t) => {
+                            const locked = Boolean(t.blindReviewLocked);
+                            const currentExams = locked
+                              ? []
+                              : (t.finalExams || []).filter(
+                                  (exam) => exam.isCurrent && !exam.masked && exam.countsForAdmission !== false
+                                );
+                            const passCount = currentExams.filter(
+                              (exam) => exam.result === "通过"
+                            ).length;
+                            const conclusion = locked
+                              ? "盲评进行中"
+                              : t.finalDecisionStatus &&
+                                  t.finalDecisionStatus !== "待定"
+                                ? t.finalDecisionStatus === "待目标项目确认接收"
+                                  ? "待目标项目确认接收"
+                                  : t.finalDecisionStatus
+                                : currentExams.length > 0
+                                  ? `已收 ${currentExams.length} 份评定（通过 ${passCount} 份）`
+                                  : "待评分";
+                            return (
+                              <tr key={t.id} className="border-b border-(--border-subtle) last:border-b-0">
+                                <td className="py-2.5 pr-3 font-bold tabular-nums text-secondary">
+                                  {t.drawOrder ?? "—"}
+                                </td>
+                                <td className="py-2.5 pr-3">
+                                  <Link
+                                    href={`/teachers/${t.id}?tab=preservice`}
+                                    className="font-bold text-(--page-text) hover:text-brand hover:underline"
+                                  >
+                                    {t.name}
+                                  </Link>
+                                </td>
+                                <td className="py-2.5 pr-3 text-secondary">{t.project}</td>
+                                <td className="py-2.5 pr-3">
+                                  <StatusBadge
+                                    tone={t.examEntry?.eligible ? "brand" : "neutral"}
+                                    label={t.examEntry?.eligible ? "已具资格" : "待核对"}
+                                  />
+                                </td>
+                                <td className="py-2.5 pr-3">
+                                  <StatusBadge
+                                    tone={
+                                      t.examEntry?.hasCurrentScore ? "success" : "warm"
+                                    }
+                                    label={
+                                      t.examEntry?.hasCurrentScore ? "已评分" : "待评分"
+                                    }
+                                  />
+                                </td>
+                                <td className="py-2.5">
+                                  {locked ? (
+                                    <span className="surface-warm-soft inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+                                      盲评进行中，暂不展示其他评委意见与结论
+                                    </span>
+                                  ) : (
+                                    <span className="font-semibold">{conclusion}</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </BentoCard>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* TAB 2: 分班与二培待入营池 */}
       {activeTab === "enrollment" && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2751,7 +3372,7 @@ export default function PreServicePage() {
                 <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                   <SelectField
                     value={enrollCohortId}
-                    onChange={e => { setSelectedPendingIds([]); setEnrollCohortId(e.target.value); }}
+                    onChange={e => setEnrollCohortId(e.target.value)}
                     aria-label="入营目标期次"
                     wrapperClassName="min-w-0 max-w-full"
                     className="!w-auto max-w-full text-xs font-semibold"
@@ -2966,8 +3587,17 @@ export default function PreServicePage() {
                         canException && (
                           <button
                             type="button"
-                            onClick={() => handleRestoreDropout(r)}
-                            className="btn-secondary px-2.5 py-1 rounded-lg font-semibold"
+                            onClick={() => {
+                              setConfirmErr("");
+                              setConfirmAction({
+                                kind: "restore_dropout",
+                                row: r,
+                                title: `确认恢复「${r.name}」在训状态？`,
+                                description: "将恢复该学员在当前期次的在训资格，可继续参与后续评分与终试。",
+                                confirmLabel: "确认恢复",
+                              });
+                            }}
+                            className="btn-secondary px-2.5 py-1 rounded-lg font-semibold cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3 inline mr-1" /> 恢复误标
                           </button>
@@ -2978,8 +3608,17 @@ export default function PreServicePage() {
                           {canManageCohort && r.examCount === 0 && (
                             <button
                               type="button"
-                              onClick={() => handleRevertEnroll(r)}
-                              className="btn-secondary px-2 py-1 rounded-lg font-semibold"
+                              onClick={() => {
+                                setConfirmErr("");
+                                setConfirmAction({
+                                  kind: "revert_enroll",
+                                  row: r,
+                                  title: `确认撤回「${r.name}」的入营记录？`,
+                                  description: "将把该学员从当前期次移出，并退回到待入营或二培待分班池。",
+                                  confirmLabel: "确认撤回",
+                                });
+                              }}
+                              className="btn-secondary px-2 py-1 rounded-lg font-semibold cursor-pointer"
                             >
                               撤回入营
                             </button>
@@ -3122,9 +3761,9 @@ export default function PreServicePage() {
                 </button>
               </div>
             )}
-            {!showMine && submissionsTotal > submissions.length && (
+            {!showMine && cohortId === "全部" && submissionsTotal > allSubmissions.length && (
               <p className="surface-subtle rounded-xl px-3 py-2 text-xs leading-5 text-secondary">
-                当前显示最近 {submissions.length} 条，共 {submissionsTotal} 条；请切换到具体期次查看更早记录。
+                当前共拉取最近 {allSubmissions.length} 条记录（总计 {submissionsTotal} 条）；请切换到具体期次查看更早记录。
               </p>
             )}
             {showMine && (
@@ -3151,8 +3790,21 @@ export default function PreServicePage() {
                 description={!showMine
                   ? (submissions.length > 0 ? "可清空姓名搜索或关闭「仅看待处理」。"
                     : "学员在职前训练营提交心得后，将在这里等待审阅。")
-                  : mine.data?.assignedCount ? "你负责的新师提交新心得后，会出现在这里。"
-                  : "可切换期次和项目，或联系师训主管核对安排。"}
+                  : recentPendingSubmissionCount > 0
+                    ? `当前「项目近期心得」有 ${recentPendingSubmissionCount} 份待点评，可切换查看协助处理。`
+                    : mine.data?.assignedCount ? "你负责的新师提交新心得后，会出现在这里。"
+                    : "可切换期次和项目，或联系师训主管核对安排。"}
+                action={
+                  showMine && mine.data && mine.data.total === 0 && recentPendingSubmissionCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setInboxView("recent")}
+                      className="btn-primary-glow px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      切换到项目近期心得（{recentPendingSubmissionCount} 份待点评）
+                    </button>
+                  ) : undefined
+                }
               />
             ) : (
               <div key={showMine ? "mine-" + minePage : "recent-" + recentSafePage} className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
@@ -3258,9 +3910,9 @@ export default function PreServicePage() {
               <Calendar className="w-4 h-4 text-(--warm-color)" aria-hidden="true" />
               职前在线请假审批（{filteredLeaveRequests.length} 条）
             </h2>
-            {leaveRequestsTotal > leaveRequests.length && (
+            {cohortId === "全部" && leaveRequestsTotal > allLeaves.length && (
               <p className="surface-subtle rounded-xl px-3 py-2 text-xs leading-5 text-secondary">
-                当前显示最近 {leaveRequests.length} 条，共 {leaveRequestsTotal} 条；请切换到具体期次查看更早记录。
+                当前共拉取最近 {allLeaves.length} 条记录（总计 {leaveRequestsTotal} 条）；请切换到具体期次查看更早记录。
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
@@ -3570,7 +4222,7 @@ export default function PreServicePage() {
                   <div className="flex flex-wrap gap-1.5">
                     {t.items.map((it) => (
                       <span key={it.code} className="px-2 py-0.5 rounded bg-(--surface-card) border border-(--border-subtle) text-secondary">
-                        {it.day}·{it.label}({it.maxScore})
+                        {formatDayHint(it.day)}·{it.label}({it.maxScore})
                       </span>
                     ))}
                   </div>
@@ -3631,6 +4283,38 @@ export default function PreServicePage() {
           load(cohortId);
         }}
       />
+
+      <ModalPortal open={Boolean(confirmAction)} onClose={() => { if (!confirmBusy) setConfirmAction(null); }} maxWidth="max-w-md">
+        {confirmAction && (
+          <div role="alertdialog" aria-modal="true" className="space-y-4">
+            <h2 className="text-lg font-extrabold">{confirmAction.title}</h2>
+            <p className="text-sm text-secondary leading-relaxed">{confirmAction.description}</p>
+            {confirmErr && (
+              <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
+                {confirmErr}
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmAction(null)}
+                className="btn-secondary px-4 py-2 rounded-xl text-sm cursor-pointer disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => void runConfirmAction()}
+                className="surface-danger-soft rounded-xl border border-(--danger-border) px-4 py-2 text-sm font-bold cursor-pointer disabled:opacity-50"
+              >
+                {confirmBusy ? "处理中…" : confirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalPortal>
 
       <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
         <h2 className="text-lg font-bold">删除{deleteTarget?.kind === "cohort" ? "空培训期次" : "职前方案模板"}？</h2>
@@ -3987,7 +4671,7 @@ export default function PreServicePage() {
                         ),
                       })
                     }
-                    placeholder="Day"
+                    placeholder="如 第 1 天"
                     className="input-refined col-span-2 px-2 py-1"
                   />
                   <input

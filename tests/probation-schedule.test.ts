@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { businessDate } from "../src/lib/retention";
-import { isMentorProbationDue, probationReviewVersion, probationSubmissionWindow, shiftProbationDate } from "../src/lib/probation-schedule";
+import { teacherReviewProgress, isMentorProbationDue, probationReviewVersion, probationSubmissionWindow, shiftProbationDate } from "../src/lib/probation-schedule";
 
 const extension = { status:"延期观察中", extendUntil:"2026-12-31", round:2 };
 
@@ -45,4 +45,16 @@ test("延期按日历日计算，跨闰日、月界和夏令时所在日期不�
   assert.equal(shiftProbationDate("2027-10-29",7),"2027-11-05");
   assert.equal(shiftProbationDate("2026-12-31",30),"2027-01-30");
   for(const count of [NaN,Infinity,7.5,100_000_000]) assert.equal(shiftProbationDate("2026-12-31",count),null);
+});
+
+test("新师看到实际负责的下一步，未确认的延期和已过期的日期不再误导", () => {
+  const progress = (status: string, now = "2026-12-30") =>
+    teacherReviewProgress({...extension, status}, "项目试用期", now);
+  assert.doesNotMatch(progress("待复核"), /2026|观察至/);
+  assert.match(progress("待主管审批"), /项目主管/);
+  assert.match(progress("已退回重评"), /导师需要补充/);
+  assert.match(progress("延期观察中","2026-12-31"), /2027-01-01/);
+  assert.match(progress("延期观察中","2027-01-01"), /观察期已结束/);
+  assert.doesNotMatch(progress("已锁定"), /通过|已锁定/);
+  assert.match(teacherReviewProgress({status:"已锁定"},"独立阶段","2027-01-01"), /已通过/);
 });

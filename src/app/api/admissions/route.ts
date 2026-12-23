@@ -136,12 +136,12 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const body = await req.json();
-    const gate = String(body.gate || "") as AdmissionGate;
-    const decision = String(body.decision || "") as AdmissionDecision;
-    const comment = String(body.comment || "");
+    const gate = (typeof body.gate === "string" ? body.gate : "") as AdmissionGate;
+    const decision = (typeof body.decision === "string" ? body.decision : "") as AdmissionDecision;
+    const comment = (typeof body.comment === "string" ? body.comment : "");
     const suggestedTransferProject = String(body.suggestedTransferProject || "");
     const finalClassRole = body.finalClassRole ? String(body.finalClassRole) : undefined;
-    const hrVerifyNote = body.hrVerifyNote !== undefined ? String(body.hrVerifyNote) : undefined;
+    const hrVerifyNote = typeof body.hrVerifyNote === "string" ? body.hrVerifyNote : undefined;
 
     if (!["trainer", "director", "hr", "principal"].includes(gate)) {
       return NextResponse.json({ error: "无效的审批关口 gate" }, { status: 400 });

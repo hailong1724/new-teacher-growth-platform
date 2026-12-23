@@ -89,10 +89,15 @@ export function MentorSelectPopover({
     });
   }, [mentors, query, filter, targetProject]);
 
+  const hasUnavailableOrFull = useMemo(
+    () => mentors.some((mentor) => isUnavailableStatus(mentor.status) || remainingOf(mentor) <= 0),
+    [mentors]
+  );
+
   const filterPills: Array<{ key: QuickFilter; label: string }> = [
     { key: "all", label: "全部" },
     ...(targetProject ? [{ key: "same" as const, label: "仅同项目" }] : []),
-    { key: "free", label: "仅看有空余" },
+    ...(hasUnavailableOrFull ? [{ key: "free" as const, label: "仅看有空余" }] : []),
   ];
 
   return (

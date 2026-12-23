@@ -53,7 +53,7 @@ try {
   const outside=await as("other","trainer","人文素养"), self=await as("self","new_teacher",project,t.id);
   const hr=await as("hr","hr_specialist"), trainer=await as("trainer","trainer");
   const panel = async who => (await who("teachers?cohortId="+cohort.id)).teachers.find(p=>p.id===t.id);
-  const rubric={teachingContent:"优秀",teachingForm:"合格",teachingState:"优秀"};
+  const rubric={result: "通过", grade: "B+", teachingContent:"优秀",teachingForm:"合格",teachingState:"优秀"};
   const post = (who,extra={},status=201) => who("final-exam","POST",{
     teacherId:t.id,cohortId:cohort.id,trainingRound:1,drawLockedAt:null,...rubric,...extra,
   },status);

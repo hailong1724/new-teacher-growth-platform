@@ -1,3 +1,4 @@
+import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 function validateRuntime() {
@@ -14,8 +15,24 @@ function validateRuntime() {
   if (process.env.STORAGE_PROVIDER !== undefined && process.env.STORAGE_PROVIDER !== "local") {
     throw new Error("This image supports only local attachment storage.");
   }
-  if (!isAbsolute(process.env.STORAGE_LOCAL_DIR ?? "")) {
+  const { SSO_ENABLED: enabled = "false", STAFF_IDENTITY_MODE: mode } = process.env;
+  // Production must not enter the legacy header-based login path.
+  const passwordOnly = enabled === "false" && mode === undefined;
+  const gateway = (mode === "prepare" && enabled === "false") || (mode === "verified" && enabled === "true");
+  const configured = ["STAFF_IDENTITY_ISSUER", "STAFF_IDENTITY_AUDIENCE", "STAFF_IDENTITY_PUBLIC_KEY"]
+    .every(name => process.env[name]?.trim());
+  if (!passwordOnly && !(gateway && configured)) {
+    throw new Error("Check staff identity settings. Disable SSO or configure prepare/verified with the matching SSO_ENABLED value.");
+  }
+  const dir = process.env.STORAGE_LOCAL_DIR ?? "";
+  if (!isAbsolute(dir) || dir !== dir.trim()) {
     throw new Error("Set STORAGE_LOCAL_DIR to an absolute, separately mounted upload directory.");
+  }
+  try {
+    if (!statSync(dir).isDirectory()) throw new Error();
+    accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
+  } catch {
+    throw new Error("STORAGE_LOCAL_DIR must be an existing directory with read, write and traversal access.");
   }
 }
 

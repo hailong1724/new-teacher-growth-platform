@@ -1,11 +1,22 @@
 "use client";
 
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
 import { MentorDraft } from "@/components/GrowthAssistant";
 import { ObservationFields } from "@/components/ObservationFields";
-import { courses, type Observation, type PracticeQueue } from "@/lib/practice";
+import { courses, practiceHref, practiceTitle, type Observation, type PracticeQueue } from "@/lib/practice";
 import { displayRate, measures, type MonthData } from "@/lib/month-report";
-import { businessDate } from "@/lib/retention";
-import { isMentorProbationDue, probationSubmissionWindow } from "@/lib/probation-schedule";
+import { supervisionDelay } from "@/lib/workbench";
+import { businessDate, isCalendarDate } from "@/lib/retention";
+import { probationBlock, isMentorProbationDue, probationSubmissionWindow } from "@/lib/probation-schedule";
+import {
+  MENTORSHIP_RUBRIC_ITEMS,
+  parseRubricScoresJson,
+  sumRubricScores,
+  validateRubricScores,
+  type RubricKey,
+  type RubricScores,
+} from "@/lib/mentorship-rubric";
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import { GrowthPlan } from "@/components/GrowthPlan";
 
@@ -13,9 +24,21 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  BookOpenCheck,
+  ClipboardCheck,
+  ChevronRight,
   Eye,
   HeartHandshake,
   Lock,
@@ -33,24 +56,25 @@ import {
   MENTOR_ASSIST_OPTIONS,
   MENTOR_QUICK_IMPROVEMENTS,
   MENTOR_QUICK_STRENGTHS,
-  getMentorOverdueThresholdDays,
 } from "@/lib/domain";
 import { AnimatedNumber, PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
-  InfoTip,
+  SmoothDisclosure,
   ScoreStepper,
   SegmentedTabs,
   SelectField,
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
-import { growthStages, type GrowthSummary } from "@/lib/growth";
+import { displayStageLabel } from "@/lib/ui-copy";
+import { needsFirstPractice, growthStages, type GrowthSummary } from "@/lib/growth";
 
 interface MentorTeacher {
   mentorId: string | null;
   formalRecordReason?: string;
+  bookingBlocked?: boolean;
   growthSummary?: GrowthSummary;
   practiceQueue?: PracticeQueue;
   id: string;
@@ -71,6 +95,9 @@ interface MentorTeacher {
     id: string;
     logType: string;
     courseLevel: string;
+    unitTopic?: string;
+    rubricScoresJson?: string;
+    studyReflection?: string;
     score: number | null;
     strengths: string;
     improvements: string;
@@ -87,10 +114,9 @@ interface MentorTeacher {
   }>;
 }
 
-type MenteeFocus = "all" | "reply" | "follow" | "month";
+type MenteeFocus = "all" | "reply" | "follow" | "month" | "eval" | "plan" | "overdue";
 const menteeFocusOptions = [
   ["all", "全部"],
-  ["reply", "待我回复"],
   ["follow", "待跟进"],
   ["month", "本月入职"],
 ] as const;
@@ -107,38 +133,114 @@ function MenteeBadges({ teacher: t }: { teacher: MentorTeacher }) {
 const stageToneOf = (stage: string) =>
   stage === "项目试用期" ? "warm" : stage === "独立阶段" ? "success" : "brand";
 
-/** 新师待办数 = 未交接 + 待验证目标 + 导师负责的上岗复查任务 */
+/** 新师待办数 = 未交接或待安排首次练习 + 待验证目标 + 导师负责的上岗复查任务 */
 function mentorTodoCount(t: MentorTeacher): number {
   return (
-    (t.growthSummary && !t.growthSummary.received ? 1 : 0) +
+    (needsFirstPractice(t) || (t.growthSummary && !t.growthSummary.received) ? 1 : 0) +
     (t.growthSummary?.pending ?? 0) +
     (t.practiceQueue?.filter((item) => item.owner === "导师").length ?? 0)
   );
 }
 
+type RubricDraft = Record<RubricKey, number | "">;
+
+const emptyRubric: RubricDraft = {
+  teachingGoal: "",
+  contentDesign: "",
+  materialsBoard: "",
+  languageAccuracy: "",
+  interactionMgmt: "",
+};
+
 const emptyQuick = {
   observation: null as Observation | null,
   logType: "磨课记录",
   courseLevel: "体验课",
+  unitTopic: "",
+  scoreMode: "rubric" as "rubric" | "total",
   score: "",
+  rubric: emptyRubric,
   strengths: "",
   improvements: "",
+  studyReflection: "",
   prevIssueImproved: "",
   scenarioSimulated: false,
   assistType: "",
 };
 
+function rubricScoresFromDraft(draft: RubricDraft): RubricScores | null {
+  if (MENTORSHIP_RUBRIC_ITEMS.some((item) => draft[item.key] === "")) return null;
+  const scores = {} as RubricScores;
+  for (const item of MENTORSHIP_RUBRIC_ITEMS) {
+    scores[item.key] = draft[item.key] as number;
+  }
+  return scores;
+}
+
+function LogRubricDetail({ rubricScoresJson }: { rubricScoresJson?: string }) {
+  const scores = parseRubricScoresJson(rubricScoresJson ?? "");
+  if (!scores) return <span className="text-muted">未记录分项</span>;
+  return (
+    <SmoothDisclosure
+      summary={`展开查看 5 维得分明细 · 合计 ${sumRubricScores(scores)} 分`}
+      summaryClassName="py-1 !text-xs text-brand"
+    >
+      <dl className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
+        {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
+          <div
+            key={item.key}
+            className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) px-2 py-1"
+          >
+            <dt className="text-secondary">{item.label}</dt>
+            <dd className="font-bold tabular-nums">
+              {scores[item.key]} / {item.max}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </SmoothDisclosure>
+  );
+}
+
+const CLASSROOM_GUIDANCE = [
+  { key: "content", label: "教学内容", phrase: "教学内容：知识点讲解清晰，能结合学生易错点举例" },
+  { key: "form", label: "教学形式", phrase: "教学形式：活动设计贴合目标，环节衔接自然" },
+  { key: "state", label: "课堂状态", phrase: "课堂状态：关注每位学生状态，节奏把控从容" },
+  { key: "rhythm", label: "互动节奏", phrase: "互动节奏：提问与回应留出等待时间，互动充分" },
+] as const;
+
 export default function MentorWorkbenchPage() {
+  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载带教待办…</p>}>
+    <MentorDesk/>
+  </React.Suspense>;
+}
+
+function MentorDesk() {
+  const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const replyRequested = taskParams.get("focus") === "reply";
   const { user, can } = useAuth();
   const [teachers, setTeachers] = useState<MentorTeacher[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [projectFilter, setProjectFilter] = useState("");
   const [stageGroup, setStageGroup] = useState<
     "全部" | "待入职" | "岗前培训中" | "项目试用期" | "独立阶段"
   >("全部");
   const [menteeQuery, setMenteeQuery] = useState("");
-  const [menteeFocus, setMenteeFocus] = useState<MenteeFocus>("all");
+  const [menteeFocus, setMenteeFocus] = useState<MenteeFocus>(replyRequested ? "reply" : "all");
+  useEffect(() => {
+    if (replyRequested) {
+      setStageGroup("全部");
+      setProjectFilter("");
+      setMenteeFocus("reply");
+      setMenteeQuery("");
+    }
+  }, [replyRequested, visitKey]);
   const [mentorOverdueDays, setMentorOverdueDays] = useState(7);
   const [mentorOverdueDaysLate, setMentorOverdueDaysLate] = useState(14);
+  const [probationReviewEnabled, setProbationReviewEnabled] = useState(false);
+  const workspace = useRef<HTMLDivElement>(null);
+  const resultMessage = useRef<HTMLDivElement>(null);
   const [activeId, setActiveId] = useState("");
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [mentorTab, setMentorTab] = useState<"quick" | "plan">("quick");
@@ -149,9 +251,11 @@ export default function MentorWorkbenchPage() {
   const router = useRouter();
   const [draft, setDraft] = useState<{ owner: string; form: typeof emptyQuick } | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<{ from: string; proceed: () => void } | null>(null);
+  const [replySaving, setReplySaving] = useState("");
   const [replyDraftMap, setReplyDraftMap] = useState<Record<string, string>>({});
   const [toast, setToast] = useState("");
   const [err, setErr] = useState("");
+  const [guidanceTarget, setGuidanceTarget] = useState<"strengths" | "improvements">("strengths");
 
   // 带教日志 24 小时内本人修订 / 删除（或 unlock_locked_records 权限处理）
   const canUnlockLogs = can("unlock_locked_records");
@@ -166,10 +270,16 @@ export default function MentorWorkbenchPage() {
     log: MentorTeacher["mentorshipLogs"][number];
     teacherName: string;
   } | null>(null);
+  const [editLogErr, setEditLogErr] = useState("");
+  const [editLogSaving, setEditLogSaving] = useState(false);
   const [editLogForm, setEditLogForm] = useState({
     observation: null as Observation | null,
     courseLevel: "体验课",
+    unitTopic: "",
+    studyReflection: "",
+    scoreMode: "total" as "rubric" | "total",
     score: "",
+    rubric: emptyRubric as RubricDraft,
     strengths: "",
     improvements: "",
     prevIssueImproved: "",
@@ -182,25 +292,41 @@ export default function MentorWorkbenchPage() {
   } | null>(null);
 
   const load = () => {
-    Promise.all([
-      fetch("/api/teachers").then((r) => r.json()),
-      fetch("/api/config").then((r) => r.json()),
-    ]).then(([tRes, cRes]) => {
-      const list = ((tRes.teachers || []) as MentorTeacher[]).filter((t) =>
-        growthStages.includes(t.stage) && !!user?.mentorProfileId && t.mentorId === user.mentorProfileId &&
-        (!user.roleProjects || user.roleProjects.mentor.includes(t.project))
-      );
-      setTeachers(list);
-      if ((!activeId || !list.some((t) => t.id === activeId)) && list[0]) {
-        setActiveId(list[0].id);
-      }
-      if (typeof cRes?.config?.mentorOverdueDays === "number") {
-        setMentorOverdueDays(cRes.config.mentorOverdueDays);
-      }
-      if (typeof cRes?.config?.mentorOverdueDaysLate === "number") {
-        setMentorOverdueDaysLate(cRes.config.mentorOverdueDaysLate);
-      }
-    });
+    setLoadError("");
+    return Promise.all([
+      fetch("/api/teachers").then(async (r) => {
+        if (!r.ok) throw new Error("teachers");
+        return r.json();
+      }),
+      fetch("/api/config").then(async (r) => {
+        if (!r.ok) throw new Error("config");
+        return r.json();
+      }),
+    ])
+      .then(([tRes, cRes]) => {
+        const list = ((tRes.teachers || []) as MentorTeacher[]).filter((t) =>
+          !t.bookingBlocked && growthStages.includes(t.stage) && !!user?.mentorProfileId && t.mentorId === user.mentorProfileId &&
+          (!user.roleProjects || user.roleProjects.mentor.includes(t.project))
+        );
+        setTeachers(list);
+        if ((!activeId || !list.some((t) => t.id === activeId)) && list[0]) {
+          setActiveId(list[0].id);
+        }
+        if (typeof cRes?.config?.mentorOverdueDays === "number") {
+          setMentorOverdueDays(cRes.config.mentorOverdueDays);
+        }
+        if (typeof cRes?.config?.mentorOverdueDaysLate === "number") {
+          setMentorOverdueDaysLate(cRes.config.mentorOverdueDaysLate);
+        }
+        const flags = cRes?.moduleFlags ?? cRes?.config?.moduleFlags;
+        setProbationReviewEnabled(flags?.probationReview === true);
+      })
+      .catch(() => {
+        setLoadError("暂时无法读取带教名单，请检查网络后重试。");
+      })
+      .finally(() => {
+        setLoaded(true);
+      });
   };
 
   useEffect(() => {
@@ -228,11 +354,30 @@ export default function MentorWorkbenchPage() {
     });
   };
   const dirty = (Object.keys(emptyQuick) as (keyof typeof emptyQuick)[]).some(k => logForm[k] !== emptyQuick[k]);
+  const logRubricScores = rubricScoresFromDraft(logForm.rubric);
+  const filledRubricCount = MENTORSHIP_RUBRIC_ITEMS.filter(item => logForm.rubric[item.key] !== "").length;
+  const logRubricTotal = logRubricScores ? sumRubricScores(logRubricScores) : null;
   const requestSwitch = (nextId: string | undefined, proceed: () => void) => {
-    if (quickSending.current) return;
+    if (quickSending.current || replySaving) return;
     if (!dirty || nextId === owner) return proceed();
     setPendingSwitch({ from: activeTeacher.name, proceed });
   };
+  const chooseTeacher = (id: string) => requestSwitch(id, () => {
+    setActiveId(id);
+    requestAnimationFrame(() => {
+      const section = workspace.current;
+      if (!section) return;
+      const top = section.getBoundingClientRect().top;
+      if (top < 64 || top > window.innerHeight / 2) section.scrollIntoView({block:"start"});
+    });
+  });
+  useEffect(() => {
+    if (!toast && !err) return;
+    const rect = resultMessage.current?.getBoundingClientRect();
+    if (rect && (rect.top < 64 || rect.bottom > window.innerHeight)) {
+      resultMessage.current?.scrollIntoView({block:"start"});
+    }
+  }, [toast,err]);
   const filterTeachers = (nextProject: string, nextStage: typeof stageGroup) => {
     const matches = teachers.filter(t =>
       (!nextProject || t.project === nextProject) && (nextStage === "全部" || t.stage === nextStage));
@@ -246,7 +391,7 @@ export default function MentorWorkbenchPage() {
   const openProfile = (event: React.MouseEvent<HTMLAnchorElement>) => {
     event.stopPropagation();
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    if (!dirty && !quickSending.current) return;
+    if (!dirty && !quickSending.current && !replySaving) return;
     event.preventDefault();
     const href = event.currentTarget.getAttribute("href");
     if (href) requestSwitch(undefined, () => router.push(href));
@@ -258,65 +403,110 @@ export default function MentorWorkbenchPage() {
     setPendingSwitch(null);
     setToast("");
     setErr("");
+    setGuidanceTarget("strengths");
   }, [owner]);
 
-  const nowMs = Date.now();
-  const probationTeachers = projectTeachers.filter((t) => t.stage === "项目试用期");
-  // 与「超期未交记录」指标保持一致：项目试用期新师按两段式阈值判断。
-  const isMentorOverdue = (t: MentorTeacher) => {
-    if (t.stage !== "项目试用期") return false;
-    const threshold = getMentorOverdueThresholdDays(
-      t.onboardWeeks,
-      mentorOverdueDays,
-      mentorOverdueDaysLate
-    );
-    const latest = t.mentorshipLogs.find(l => l.logType !== "新师自打卡");
-    if (!latest) return true;
-    const diffDays = (nowMs - new Date(latest.logDate).getTime()) / (1000 * 86400);
-    return diffDays > threshold;
-  };
-  const overdueCount = probationTeachers.filter(isMentorOverdue).length;
   const today = businessDate();
+  const isMentorOverdue = (t: MentorTeacher) => {
+    const latest = t.mentorshipLogs.find(l => l.logType !== "新师自打卡");
+    return !probationBlock(t, today) && supervisionDelay(latest?.logDate, t.onboardWeeks,
+      mentorOverdueDays, mentorOverdueDaysLate, today);
+  };
   const currentMonth = today.slice(0, 7);
   const menteeNeedle = menteeQuery.trim().toLowerCase();
   const matchesMenteeSearch = (t: MentorTeacher) =>
     !menteeNeedle || [t.name, t.project, t.targetCampus || ""]
       .some(value => value.toLowerCase().includes(menteeNeedle));
   // 与页面内已有的待回复入口、超期指标和待办动作保持同一套判断。
-  const needsMentorReply = (t: MentorTeacher) =>
-    !t.formalRecordReason && t.mentorshipLogs.some(l =>
-      l.logType === "新师自打卡" && !!l.improvements?.trim() && !l.mentorReply);
+  const canReply = (t: MentorTeacher, l: MentorTeacher["mentorshipLogs"][number]) =>
+    !t.formalRecordReason && !!t.onboardDate && isCalendarDate(l.logDate) &&
+    l.logDate >= t.onboardDate && l.logDate <= today && l.logType === "新师自打卡" && !!l.improvements?.trim();
+  const needsMentorReply = (t: MentorTeacher) => t.mentorshipLogs.some(l => canReply(t,l) && !l.mentorReply);
+  const needsProbationEval = (t: MentorTeacher) =>
+    can("submit_probation") && !probationBlock(t, today) && isMentorProbationDue(t.probationReview, today);
   const needsMentorFollowUp = (t: MentorTeacher) =>
     isMentorOverdue(t) || mentorTodoCount(t) > 0;
   const joinedThisMonth = (t: MentorTeacher) =>
     (t.onboardDate || "").startsWith(currentMonth);
   const matchesMenteeFocus = (t: MentorTeacher) => {
+    if (menteeFocus === "eval") return needsProbationEval(t);
+    if (menteeFocus === "overdue") return isMentorOverdue(t);
+    if (menteeFocus === "plan") return mentorTodoCount(t) > 0;
     if (menteeFocus === "reply") return needsMentorReply(t);
     if (menteeFocus === "follow") return needsMentorFollowUp(t);
     if (menteeFocus === "month") return joinedThisMonth(t);
     return true;
   };
   const focusTeachers = visibleTeachers.filter(t => matchesMenteeSearch(t) && matchesMenteeFocus(t));
-  const focusCounts: Record<MenteeFocus, number> = {
+  const activeVisible = focusTeachers.some(t => t.id === owner);
+  const firstFocusId = focusTeachers[0]?.id ?? "";
+  useEffect(() => {
+    if (!dirty && !activeVisible && firstFocusId) {
+      setActiveId(firstFocusId);
+    }
+  }, [dirty, activeVisible, firstFocusId]);
+  const focusCounts = {
     all: visibleTeachers.length,
     reply: visibleTeachers.filter(needsMentorReply).length,
     follow: visibleTeachers.filter(needsMentorFollowUp).length,
     month: visibleTeachers.filter(joinedThisMonth).length,
   };
-  const needsProbationEval = (t: MentorTeacher) =>
-    t.stage === "项目试用期" && isMentorProbationDue(t.probationReview, today);
-  const pendingEvalCount = can("submit_probation") ? probationTeachers.filter(needsProbationEval).length : 0;
   const activeWindow = probationSubmissionWindow(activeTeacher?.probationReview, today);
-  // 待办动作 = 未交接 + 待验证目标 + 导师负责的上岗复查任务（按名下在途新师实时汇总）
-  const todoActionCount = projectTeachers.reduce(
-    (sum, t) => sum + mentorTodoCount(t),
-    0
-  );
+  const showProbationShortcut = can("submit_probation") && probationReviewEnabled;
+  const shortcuts = [
+    {value:"reply", icon:MessageSquareReply, label:"回复新师留言", count:focusCounts.reply},
+    {value:"plan", icon:Target, label:"交接练习与复查", count:visibleTeachers.filter(t => mentorTodoCount(t) > 0).length},
+    {value:"eval", icon:ClipboardCheck, label:"转正评估", count:visibleTeachers.filter(needsProbationEval).length},
+    {value:"overdue", icon:BookOpenCheck, label:"更新带教记录", count:visibleTeachers.filter(isMentorOverdue).length},
+  ] as const;
+  const report = activeTeacher?.teachingMetrics[0];
+  const currentPlan = activeTeacher?.growthSummary;
+  const activeLogs = activeTeacher?.mentorshipLogs ?? [];
+  const displayLogs = menteeFocus === "reply" && activeTeacher
+    ? activeLogs.filter(l => canReply(activeTeacher, l) && !l.mentorReply)
+    : mentorTab === "quick" && !showAllLogs ? activeLogs.slice(0, 5) : activeLogs;
+  const scorePoints = activeLogs
+    .filter((log) => log.logType !== "新师自打卡" && typeof log.score === "number" && Number.isFinite(log.score))
+    .map((log) => ({
+      id: log.id,
+      date: log.logDate,
+      score: log.score as number,
+      courseLevel: log.courseLevel,
+      createdAt: log.createdAt || "",
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const nextRehearsalNumber = activeLogs.filter((log) => log.logType === "磨课记录").length + 1;
 
-  const appendPhrase = (field: "strengths" | "improvements", phrase: string) => {
+  // 课堂维度引导只向所选文本框末尾追加短语，不覆盖已有输入，也不进入提交字段。
+  const appendGuidance = (phrase: string) => {
+    setLogForm((prev) => {
+      const current = prev[guidanceTarget];
+      if (current.includes(phrase)) return prev;
+      if (!current.trim()) return { ...prev, [guidanceTarget]: phrase };
+      const separator = /[；;]\s*$/.test(current) ? "" : "；";
+      return { ...prev, [guidanceTarget]: `${current}${separator}${phrase}` };
+    });
+  };
+
+  const togglePhrase = (field: "strengths" | "improvements", phrase: string) => {
     setLogForm((prev) => {
       const cur = prev[field].trim();
-      if (cur.includes(phrase)) return prev;
+      const parts = cur.split(/[；;]/).map((s) => s.trim()).filter(Boolean);
+      if (parts.includes(phrase)) {
+        return {
+          ...prev,
+          [field]: parts.filter((p) => p !== phrase).join("；"),
+        };
+      }
+      if (cur.includes(phrase)) {
+        return {
+          ...prev,
+          [field]: cur
+            .replace(phrase, "")
+            .replace(/^[；;\s]+|[；;\s]+$/g, "")
+            .replace(/[；;]{2,}/g, "；"),
+        };
+      }
       return {
         ...prev,
         [field]: cur ? `${cur}；${phrase}` : phrase,
@@ -324,26 +514,32 @@ export default function MentorWorkbenchPage() {
     });
   };
 
-  const handleReplyCheckin = async (logId: string) => {
+  const handleReplyCheckin = async (log: MentorTeacher["mentorshipLogs"][number]) => {
+    const logId = log.id;
     const mentorReply = replyDraftMap[logId]?.trim();
-    if (!mentorReply) return;
+    if (!mentorReply || replySaving) return;
+    setReplySaving(logId);
     setErr("");
-    const res = await fetch("/api/mentorship", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "reply_checkin",
-        id: logId,
-        mentorReply,
-      }),
-    });
-    if (res.ok) {
-      setToast("已回复新师自打卡疑问");
-      setReplyDraftMap((prev) => ({ ...prev, [logId]: "" }));
-      load();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      setErr((data as { error?: string }).error || "回复打卡提问失败");
+    setToast("");
+    try {
+      const res = await fetch("/api/mentorship", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reply_checkin", id: logId, mentorReply,
+          previousReply: log.mentorReply ?? "", question: log.improvements }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setErr(data.error || "回复未发送，请核对后再试。");
+        return;
+      }
+      setToast("已回复，新师可以在自己的打卡记录中查看。");
+      window.dispatchEvent(new Event("work-items-changed"));
+      setReplyDraftMap(prev => ({ ...prev, [logId]: "" }));
+      await load().catch(() => setErr("已回复，待办列表暂时无法更新，请刷新查看。"));
+    } catch {
+      setErr("暂时无法确认回复是否成功，已保留内容。请先核对记录。");
+    } finally {
+      setReplySaving("");
     }
   };
 
@@ -351,10 +547,25 @@ export default function MentorWorkbenchPage() {
     l: MentorTeacher["mentorshipLogs"][number],
     teacherName: string
   ) => {
+    setEditLogErr("");
+    const parsedRubric = parseRubricScoresJson(l.rubricScoresJson ?? "");
+    const rubricDraft: RubricDraft = parsedRubric
+      ? {
+          teachingGoal: parsedRubric.teachingGoal,
+          contentDesign: parsedRubric.contentDesign,
+          materialsBoard: parsedRubric.materialsBoard,
+          languageAccuracy: parsedRubric.languageAccuracy,
+          interactionMgmt: parsedRubric.interactionMgmt,
+        }
+      : emptyRubric;
     setEditLogForm({
       observation: l.observation ?? null,
       courseLevel: l.courseLevel || "体验课",
+      unitTopic: l.unitTopic || "",
+      studyReflection: l.studyReflection || "",
+      scoreMode: parsedRubric ? "rubric" : "total",
       score: l.score != null ? String(l.score) : "",
+      rubric: rubricDraft,
       strengths: l.strengths || "",
       improvements: l.improvements || "",
       prevIssueImproved: l.prevIssueImproved || "",
@@ -366,32 +577,71 @@ export default function MentorWorkbenchPage() {
 
   const handleEditLogSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editLogTarget) return;
-    const res = await fetch("/api/mentorship", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "edit_log",
-        observation: editLogTarget.log.logType === "新师自打卡" ? undefined : editLogForm.observation,
-        id: editLogTarget.log.id,
-        courseLevel: editLogForm.courseLevel,
-        score: editLogForm.score,
-        strengths: editLogForm.strengths,
-        improvements: editLogForm.improvements,
-        prevIssueImproved: editLogForm.prevIssueImproved,
-        assistType: editLogForm.assistType,
-        logDate: editLogForm.logDate,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setToast(data.error || "修改带教记录失败");
-      return;
+    if (!editLogTarget || editLogSaving) return;
+    setEditLogErr("");
+    const isSelfCheckin = editLogTarget.log.logType === "新师自打卡";
+    let scorePayload: string | number = editLogForm.score;
+    let rubricPayload: RubricScores | null | undefined = undefined;
+    if (!isSelfCheckin) {
+      if (editLogForm.scoreMode === "rubric") {
+        const filled = MENTORSHIP_RUBRIC_ITEMS.filter((item) => editLogForm.rubric[item.key] !== "").length;
+        if (filled > 0 && filled < MENTORSHIP_RUBRIC_ITEMS.length) {
+          setEditLogErr(`请补齐 5 项分项评分（当前已填 ${filled}/5 项），或切换回「仅填总分」。`);
+          return;
+        }
+        const parsed = rubricScoresFromDraft(editLogForm.rubric);
+        if (parsed) {
+          const check = validateRubricScores(parsed);
+          if (!check.ok || !check.scores || check.total === null) {
+            setEditLogErr(check.ok ? "分项评分格式有误，请核对后重试。" : check.error);
+            return;
+          }
+          rubricPayload = check.scores;
+          scorePayload = check.total;
+        } else {
+          rubricPayload = null;
+          scorePayload = "";
+        }
+      } else {
+        rubricPayload = null;
+      }
     }
-    setEditLogTarget(null);
-    setEditVersion(v => v + 1);
-    setToast(`已修订 ${editLogTarget.teacherName} 的「${editLogTarget.log.logType}」`);
-    load();
+    setEditLogSaving(true);
+    try {
+      const res = await fetch("/api/mentorship", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "edit_log",
+          observation: isSelfCheckin ? undefined : editLogForm.observation,
+          id: editLogTarget.log.id,
+          courseLevel: editLogForm.courseLevel,
+          unitTopic: editLogForm.unitTopic,
+          studyReflection: editLogForm.studyReflection,
+          score: isSelfCheckin ? undefined : scorePayload,
+          ...(rubricPayload !== undefined ? { rubricScores: rubricPayload } : {}),
+          strengths: editLogForm.strengths,
+          improvements: editLogForm.improvements,
+          prevIssueImproved: editLogForm.prevIssueImproved,
+          assistType: editLogForm.assistType,
+          logDate: editLogForm.logDate,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setEditLogErr(data.error || "修改带教记录失败，请核对内容后重试。");
+        return;
+      }
+      setEditLogTarget(null);
+      setEditLogErr("");
+      setEditVersion(v => v + 1);
+      setToast(`已修订 ${editLogTarget.teacherName} 的「${editLogTarget.log.logType}」`);
+      load();
+    } catch {
+      setEditLogErr("网络异常，暂时无法确认修订结果，请稍后重试。");
+    } finally {
+      setEditLogSaving(false);
+    }
   };
 
   const handleDeleteLog = async () => {
@@ -401,7 +651,7 @@ export default function MentorWorkbenchPage() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setToast(data.error || "删除带教记录失败");
+      setErr(data.error || "删除带教记录失败");
       setDeleteLogTarget(null);
       return;
     }
@@ -413,16 +663,48 @@ export default function MentorWorkbenchPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetId = activeTeacher?.id;
-    if (!targetId) return;
+    if (!targetId || !activeVisible) return;
     if (!logForm.observation && !logForm.strengths.trim() && !logForm.improvements.trim()) {
-      setErr("请至少填写一项观察、亮点或待改进项。");
+      document.getElementById("feedback-strengths")?.focus();
+      setErr("请至少填写一项观察、亮点或建议。");
       return;
     }
-    if (quickSending.current) return;
+    if (quickSending.current || replySaving) return;
+    const rubricDraftScores = rubricScoresFromDraft(logForm.rubric);
+    if (logForm.scoreMode === "rubric" && filledRubricCount > 0 && !rubricDraftScores) {
+      setErr("请完整填写 5 项分项评分，或切换到「仅填总分」。");
+      return;
+    }
+    if (logForm.scoreMode === "rubric" && rubricDraftScores) {
+      const check = validateRubricScores(rubricDraftScores);
+      if (!check.ok) {
+        setErr(check.error);
+        return;
+      }
+    }
     quickSending.current = true;
     setSavingQuick(true);
+    setToast("");
     setErr("");
-    const payload = JSON.stringify({ teacherId: targetId, ...logForm });
+    const requestBody = {
+      teacherId: targetId,
+      observation: logForm.observation,
+      logType: logForm.logType,
+      courseLevel: logForm.courseLevel,
+      unitTopic: logForm.unitTopic,
+      studyReflection: logForm.studyReflection,
+      strengths: logForm.strengths,
+      improvements: logForm.improvements,
+      prevIssueImproved: logForm.prevIssueImproved,
+      scenarioSimulated: logForm.scenarioSimulated,
+      assistType: logForm.assistType,
+      ...(logForm.scoreMode === "rubric"
+        ? rubricDraftScores
+          ? { rubricScores: rubricDraftScores }
+          : {}
+        : { score: logForm.score }),
+    };
+    const payload = JSON.stringify(requestBody);
     try {
       let attempt = pendingQuickAttempts.current.get(payload);
       if (!attempt) {
@@ -443,6 +725,7 @@ export default function MentorWorkbenchPage() {
       });
       if (res.ok) {
         pendingQuickAttempts.current.delete(payload);
+        window.dispatchEvent(new Event("work-items-changed"));
         setToast(`已保存 ${activeTeacher?.name} 的「${logForm.logType}」`);
         setDraft(prev => prev?.owner === targetId && prev.form === logForm ? null : prev);
         load();
@@ -461,7 +744,7 @@ export default function MentorWorkbenchPage() {
   };
 
   const quickChip = (field: "strengths" | "improvements", active: boolean) =>
-    `inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors md:px-2 md:py-0.5 md:text-[10px] ${
+    `inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold text-left transition-colors ${
       active
         ? field === "strengths"
           ? "surface-growth-soft font-bold"
@@ -470,100 +753,68 @@ export default function MentorWorkbenchPage() {
     }`;
 
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <PageWrapper className="space-y-3 sm:space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-extrabold tracking-tight flex items-center gap-2">
-            <HeartHandshake className="size-6 text-(--warm-color)" />
-            我的带教工作台（{teachers.length} 人）
+          <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight sm:text-2xl">
+            <HeartHandshake className="size-6 text-brand" aria-hidden="true"/>我的带教工作台
+            {loaded && <span className="text-sm font-medium text-secondary">{teachers.length} 人</span>}
           </h1>
-          <p className="mt-1.5 text-sm text-secondary">选择新师查看成长进度，记录带教或回复打卡。</p>
+          <p className="mt-1 text-sm text-secondary">选一位新师写反馈，或点待办筛选需要帮助的人。</p>
         </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        {projects.length > 1 && (
-          <div role="group" aria-label="按项目筛选带教新师" className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-pressed={!project}
-              onClick={() => filterTeachers("", stageGroup)}
-              className="btn-secondary rounded-full px-3 py-1 text-xs font-semibold aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-            >
-              全部
-            </button>
-            {projects.map((p) => (
-              <button
-                key={p}
-                type="button"
-                aria-pressed={project === p}
-                onClick={() => filterTeachers(project === p ? "" : p, stageGroup)}
-                className="cursor-pointer rounded-full hover:shadow-sm aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-              >
-                <ProjectBadge project={p} size="sm" />
+        <div className="flex max-w-full gap-2">
+          {projects.length > 1 && <SelectField aria-label="按项目筛选带教新师" wrapperClassName="min-w-0"
+            value={project} onChange={e => filterTeachers(e.target.value, stageGroup)}>
+            <option value="">全部项目</option>
+            {projects.map(p => <option key={p}>{p}</option>)}
+          </SelectField>}
+          <SelectField aria-label="按阶段筛选带教新师" wrapperClassName="min-w-0"
+            value={stageGroup} onChange={e => filterTeachers(project,e.target.value as typeof stageGroup)}>
+            <option value="全部">全部阶段 · {projectTeachers.length}</option>
+            {["待入职","岗前培训中","项目试用期","独立阶段"].map(stage => <option key={stage} value={stage}>
+              {displayStageLabel(stage,"staff")} · {projectTeachers.filter(t => t.stage === stage).length}
+            </option>)}
+          </SelectField>
+        </div>
+      </header>
+      {loadError && (
+        <div role="alert" className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm">
+          <span>{loadError}</span>
+          <button type="button" className="btn-secondary text-xs" onClick={load}>重试</button>
+        </div>
+      )}
+      {!loaded ? (
+        <BentoCard as="section" ariaLabel="正在加载带教工作台">
+          <p role="status" className="py-10 text-center text-sm text-secondary">正在加载带教名单与待办…</p>
+        </BentoCard>
+      ) : (
+      <>
+      <section aria-label="我的带教待办" className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-bold">待我处理</h2>
+          <span className="text-xs text-secondary">仅内部可见，新师不可见</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
+          {shortcuts.filter(s => s.value !== "eval" || showProbationShortcut).map(({value,label,count,icon:Icon}) =>
+            <BentoCard key={value} padding="none" tone={menteeFocus === value ? "brand" : "default"} interactive>
+              <button type="button" aria-pressed={menteeFocus === value}
+                className="flex h-full w-full items-center justify-between gap-1 rounded-2xl px-3 py-2.5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color) sm:px-4 xl:py-4"
+                onClick={() => {
+                  const next = menteeFocus === value ? "all" : value;
+                  setMenteeQuery("");
+                  setMenteeFocus(next);
+                  if (next === "plan") setMentorTab("plan");
+                }}>
+                <span className="flex items-center gap-2 text-xs font-semibold sm:text-sm">
+                  <Icon className="hidden size-4 text-brand sm:block" aria-hidden="true"/>{label}
+                </span>
+                <span className="shrink-0 text-lg font-bold tabular-nums sm:text-xl">
+                  <AnimatedNumber value={count}/><span className="ml-1 text-xs font-medium text-muted">人</span>
+                </span>
               </button>
-            ))}
-          </div>
-        )}
-        <SegmentedTabs
-          ariaLabel="按阶段筛选带教新师"
-          size="sm"
-          value={stageGroup}
-          onChange={value => filterTeachers(project, value)}
-          options={[
-            { value: "全部", label: "全部", badge: projectTeachers.length },
-            {
-              value: "待入职",
-              label: "待入职",
-              badge: projectTeachers.filter((t) => t.stage === "待入职").length,
-            },
-            {
-              value: "岗前培训中",
-              label: "岗前培训中",
-              badge: projectTeachers.filter((t) => t.stage === "岗前培训中").length,
-            },
-            {
-              value: "项目试用期",
-              label: "试用期在带",
-              badge: probationTeachers.length,
-            },
-            {
-              value: "独立阶段",
-              label: "已转正归档",
-              badge: projectTeachers.filter((t) => t.stage === "独立阶段").length,
-            },
-          ]}
-        />
-      </div>
-
-      {/* 导师专属 4 KPI */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <BentoCard as="section" tone="brand" ariaLabel="名下试用期在带">
-          <div className="text-secondary text-xs font-semibold">名下试用期在带</div>
-          <div className="text-2xl font-extrabold mt-1">
-            <AnimatedNumber value={probationTeachers.length} suffix=" 人" />
-          </div>
-        </BentoCard>
-        <BentoCard as="section" ariaLabel="超期未交记录人数">
-          <div className="text-secondary text-xs font-semibold">
-            超期未交记录（两段式：{mentorOverdueDays}/{mentorOverdueDaysLate}天）
-          </div>
-          <div className="text-(--danger-text) text-2xl font-extrabold mt-1">
-            <AnimatedNumber value={overdueCount} suffix=" 人" />
-          </div>
-        </BentoCard>
-        <BentoCard as="section" tone="warm" ariaLabel="待我提交或重评转正人数">
-          <div className="text-secondary text-xs font-semibold">待我提交/重评转正</div>
-          <div className="text-2xl font-extrabold mt-1">
-            <AnimatedNumber value={pendingEvalCount} suffix=" 人" />
-          </div>
-        </BentoCard>
-        <BentoCard as="section" tone="growth" ariaLabel="待办动作数量">
-          <div className="text-secondary text-xs font-semibold">待办动作（交接/验证/复查）</div>
-          <div className="text-2xl font-extrabold mt-1">
-            <AnimatedNumber value={todoActionCount} suffix=" 项" />
-          </div>
-        </BentoCard>
-      </div>
+            </BentoCard>)}
+        </div>
+      </section>
 
       {visibleTeachers.length === 0 ? (
         <BentoCard as="section" ariaLabel="当前分组暂无带教新师">
@@ -578,297 +829,206 @@ export default function MentorWorkbenchPage() {
           />
         </BentoCard>
       ) : (
-        <>
-          <BentoCard as="section" ariaLabel="聚焦筛选带教新师" padding="sm" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-0 flex-1 sm:max-w-sm">
-                <Search
-                  aria-hidden="true"
-                  className="text-muted pointer-events-none absolute left-2.5 top-3 size-3.5"
-                />
-                <input
-                  type="search"
-                  value={menteeQuery}
-                  onChange={(e) => setMenteeQuery(e.target.value)}
-                  aria-label="搜索带教新师的姓名、校区或项目"
-                  placeholder="搜索姓名 / 校区 / 项目"
-                  className="input-refined w-full py-2 pl-8 pr-3 text-sm"
-                />
+        <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)] xl:gap-5">
+          <BentoCard as="section" ariaLabel="聚焦筛选带教新师" padding="none"
+            className="min-w-0 overflow-hidden lg:sticky lg:top-20">
+            <div className="space-y-2 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold">带教名单 <span className="ml-1 text-xs font-medium text-muted">{focusTeachers.length} / {visibleTeachers.length} 人</span></h2>
+                {(menteeQuery || menteeFocus !== "all") &&
+                  <button type="button" className="text-xs font-semibold text-brand" onClick={() => {
+                    setMenteeQuery(""); setMenteeFocus("all");
+                  }}>重置筛选</button>}
               </div>
-              <p className="text-muted text-xs">
-                当前显示 {focusTeachers.length} / {visibleTeachers.length} 位新师
-              </p>
-              {(menteeQuery || menteeFocus !== "all") && (
-                <button
-                  type="button"
-                  className="btn-secondary px-3 py-2 text-xs font-semibold"
-                  onClick={() => {
-                    setMenteeQuery("");
-                    setMenteeFocus("all");
-                  }}
-                >
-                  重置筛选
-                </button>
-              )}
+              <label className="relative block">
+                <Search aria-hidden="true" className="text-muted pointer-events-none absolute left-2.5 top-3 size-4"/>
+                <input type="search" value={menteeQuery} onChange={e => setMenteeQuery(e.target.value)}
+                  aria-label="搜索带教新师的姓名、校区或项目" placeholder="搜索姓名、校区或项目"
+                  className="input-refined w-full py-2 pl-9 pr-2 text-base lg:text-sm"/>
+              </label>
+              <div role="group" aria-label="按关注重点筛选带教新师" className="flex flex-wrap gap-1">
+                {menteeFocusOptions.map(([value,label]) => <button key={value} type="button"
+                  aria-pressed={menteeFocus === value} onClick={() => setMenteeFocus(value)}
+                  className="rounded-lg px-2 py-1.5 text-xs text-secondary hover:bg-(--surface-hover) aria-pressed:bg-(--brand-soft) aria-pressed:font-bold aria-pressed:text-(--brand-text)">
+                  {label} {focusCounts[value]}
+                </button>)}
+              </div>
             </div>
-            <div role="group" aria-label="按关注重点筛选带教新师" className="flex flex-wrap items-center gap-1.5">
-              {menteeFocusOptions.map(([value, label]) => {
-                const active = menteeFocus === value;
-                return (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setMenteeFocus(value)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                      active
-                        ? "surface-brand-soft border-(--brand-color) text-brand font-bold"
-                        : "surface-subtle text-secondary hover:border-(--brand-soft-border)"
-                    }`}
-                  >
-                    {label}
-                    <span className="tabular-nums opacity-70">{focusCounts[value]}</span>
+            {!focusTeachers.length ? (
+              <EmptyState compact illustration="compass" title="没有找到匹配的新师" description="请检查关键词或重置筛选。"/>
+            ) : <div className="flex snap-x gap-2 overflow-x-auto border-t border-(--border-subtle) p-2 lg:block lg:max-h-[max(15rem,calc(100dvh-16rem))] lg:space-y-1 lg:overflow-y-auto"
+              role="group" aria-label="选择带教新师">
+              {focusTeachers.map(t => {
+                const selected = t.id === owner;
+                const plan = t.growthSummary;
+                const tasks = t.practiceQueue?.filter(item => item.owner === "导师") ?? [];
+                const summary = tasks.some(item => item.helpRequested) ? "接班需要帮忙" :
+                  needsMentorReply(t) ? "有留言待回复" :
+                  plan?.pending ? `${plan.pending} 项练习待反馈` :
+                  tasks.length ? `${tasks.length} 项待复查` :
+                  needsFirstPractice(t) ? "待安排首次练习" :
+                  plan && !plan.received ? "待确认交接" :
+                  isMentorOverdue(t) ? "待更新记录" : displayStageLabel(t.stage,"staff");
+                return <div key={t.id} className={`w-40 shrink-0 snap-start rounded-xl border lg:w-full ${selected ?
+                  "surface-brand-soft border-(--brand-color)" : "border-(--border-subtle) hover:bg-(--surface-hover) lg:border-transparent"}`}>
+                  <button type="button" aria-pressed={selected} className="flex w-full items-center gap-2 rounded-xl p-2.5 text-left"
+                    onClick={() => chooseTeacher(t.id)}>
+                    <span aria-hidden="true" className={`hidden size-8 shrink-0 place-items-center rounded-full text-sm font-bold lg:grid ${selected ? "bg-(--brand-color) text-white" : "surface-subtle text-secondary"}`}>{t.name.slice(0,1)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold">{t.name}</span>
+                      <span className="mt-1 block truncate text-xs text-secondary">{summary}</span>
+                      <span className="mt-1 hidden truncate text-xs text-muted lg:block">{t.targetCampus || t.project} · {t.onboardDate ? `第 ${t.onboardWeeks} 周` : "待核实入职"}</span>
+                    </span>
+                    {selected ? <Check className="size-4 text-brand" aria-hidden="true"/> : <ChevronRight className="size-4 text-muted" aria-hidden="true"/>}
                   </button>
-                );
+                  {tasks.length > 0 && !selected && <div className="hidden px-3 pb-2 lg:block">
+                    {tasks.map(item => <Link key={item.handoffId ?? item.course}
+                      href={practiceHref(t.id,item.course,item.handoffId)} onClick={openProfile}
+                      className="block py-1 text-xs text-brand hover:underline">{practiceTitle(item)} →</Link>)}
+                  </div>}
+                </div>;
               })}
-            </div>
+            </div>}
           </BentoCard>
-
-          {focusTeachers.length === 0 ? (
-            <BentoCard as="section" ariaLabel="没有匹配的带教新师">
-              <EmptyState
-                illustration="compass"
-                title="没有找到匹配的新师"
-                description="换个姓名、校区或关注重点试试，也可以重置筛选查看全部新师。"
-                action={
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => {
-                      setMenteeQuery("");
-                      setMenteeFocus("all");
-                    }}
-                  >
-                    重置筛选
-                  </button>
-                }
-              />
-            </BentoCard>
-          ) : <>
-          {/* 手机端 H5 快速横向切人条 */}
-          <div className="snap-strip md:hidden -mx-1 px-1 gap-2 pb-2">
-            {focusTeachers.map((t) => {
-              const selected = t.id === activeTeacher?.id;
-              const todo = mentorTodoCount(t);
-              const mentorQueue = t.practiceQueue?.filter((item) => item.owner === "导师") ?? [];
-              return (
-                <button
-                  key={`m-${t.id}`}
-                  type="button"
-                  onClick={() => requestSwitch(t.id, () => setActiveId(t.id))}
-                  aria-pressed={selected}
-                  className={`w-44 cursor-pointer rounded-xl border p-3 text-left transition-colors ${
-                    selected
-                      ? "surface-brand-soft border-(--brand-color) shadow-xs"
-                      : "border-(--control-border) bg-(--surface-card) hover:border-(--brand-soft-border)"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-bold">{t.name}</span>
-                    {todo > 0 ? (
-                      <span className="surface-warm-soft inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold">
-                        <AlertTriangle className="size-3" aria-hidden="true" />
-                        {todo}
-                      </span>
-                    ) : (
-                      <span className="text-muted text-[10px] font-semibold shrink-0">第{t.onboardWeeks}周</span>
-                    )}
+          <div className="min-w-0">
+          {(toast || err) && <div ref={resultMessage} className="mb-3 scroll-mt-20">
+            {err ? <p role="alert" className="surface-danger-soft flex items-center gap-2 rounded-xl border p-3 text-sm">
+              <AlertTriangle className="size-4 shrink-0"/>{err}</p> :
+              <p role="status" className="surface-growth-soft flex items-center gap-2 rounded-xl border p-3 text-sm">
+                <CheckCircle2 className="size-4 shrink-0"/>{toast}</p>}
+          </div>}
+          {activeTeacher && !activeVisible && <p role="status" className="surface-subtle rounded-xl border p-3 text-sm">
+            {focusTeachers.length ? "请从筛选结果中选择要处理的新师。" : "可以重置筛选，查看其他新师。"}
+            {dirty && "刚才的快录草稿已保留。"}
+          </p>}
+          {activeTeacher && (
+            <div ref={workspace} hidden={!activeVisible} className="min-w-0 scroll-mt-20 space-y-3">
+              <BentoCard padding="sm" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-bold [overflow-wrap:anywhere]">{activeTeacher.name}</h2>
+                    <StatusBadge label={displayStageLabel(activeTeacher.stage,"staff")} tone={stageToneOf(activeTeacher.stage)} />
+                    <MenteeBadges teacher={activeTeacher}/>
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <MenteeBadges teacher={t} />
-                    <StatusBadge label={t.stage} tone={stageToneOf(t.stage)} />
-                  </div>
-                  <div className="text-secondary mt-1.5 truncate text-[10px]">
-                    {mentorQueue.length
-                      ? `${mentorQueue[0].course} · ${mentorQueue[0].label}`
-                      : t.growthSummary?.pending
-                        ? `待验证 ${t.growthSummary.pending}`
-                        : t.growthSummary?.due
-                          ? `到期 ${t.growthSummary.due}`
-                          : t.growthSummary && !t.growthSummary.received
-                            ? "待交接"
-                            : `第${t.onboardWeeks}周`}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="hidden md:grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {focusTeachers.map((t) => {
-              const m = t.teachingMetrics[0];
-              const selected = t.id === activeTeacher?.id;
-              return (
-                <div
-                  key={t.id}
-                  tabIndex={0}
-                  onKeyDown={e => {
-                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                      e.preventDefault();
-                      requestSwitch(t.id, () => setActiveId(t.id));
-                    }
-                  }}
-                  onClick={() => requestSwitch(t.id, () => setActiveId(t.id))}
-                  className={`card-surface card-interactive p-4 cursor-pointer transition-all ${
-                    selected ? "border-(--brand-color) ring-2 ring-(--brand-color)" : ""
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="from-(--brand-color) to-(--growth-color) w-10 h-10 rounded-xl bg-gradient-to-br text-white font-bold flex items-center justify-center shrink-0">
-                        {t.name.slice(0, 1)}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="font-bold text-sm truncate">{t.name}</div>
-                        <div className="text-muted text-[11px] truncate">
-                          第{t.onboardWeeks}周
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {can("submit_probation") && needsProbationEval(t) && (
-                        <Link
-                          href={`/teachers/${t.id}?tab=probation`}
-                          onClick={openProfile}
-                          className="surface-warm-soft hover:border-(--warm-color) text-[11px] px-2 py-1 rounded-md border font-semibold whitespace-nowrap"
-                        >
-                          {t.probationReview?.status === "已退回重评" ? "退回待改" : "去填转正评估"}
-                        </Link>
-                      )}
-                      <Link
-                        href={`/teachers/${t.id}?tab=mentor`}
-                        onClick={openProfile}
-                        className="surface-subtle hover:bg-(--brand-color) hover:text-white text-[11px] px-2.5 py-1 rounded-md border font-semibold whitespace-nowrap transition-colors"
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                    {menteeFocus === "reply" && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenteeFocus("all");
+                          setMenteeQuery("");
+                          if (replyRequested) router.replace("/mentor", { scroll: false });
+                        }}
+                        className="btn-secondary cursor-pointer"
                       >
-                        详情
-                      </Link>
-                    </div>
-                  </div>
-
-                  <div className="mt-2"><MenteeBadges teacher={t} /></div>
-                  {m && <p className="mt-2 text-xs text-secondary">{m.period} 月报{m.period===today.slice(0,7) && " · 截至 "+today+"，当月待结算"}</p>}
-                  <div className="grid grid-cols-3 gap-1.5 mt-3 text-center text-[11px]">
-                    <div className="surface-subtle rounded-lg border p-2">
-                      <div className="text-muted">学员量</div>
-                      <div className="font-bold">
-                        {m && m.s1Students!=null && m.s2Students!=null && m.l1Students!=null ? (m.s1Students+m.s2Students+m.l1Students)+"人":"—"}
-                      </div>
-                    </div>
-                    <div className="surface-brand-soft rounded-lg border p-2">
-                      <div>体验转化</div>
-                      <div className="font-bold">
-                        {m ? displayRate(m,measures[0]) : "暂无月报"}
-                      </div>
-                    </div>
-                    <div className="surface-growth-soft rounded-lg border p-2">
-                      <div>续班率</div>
-                      <div className="font-bold">
-                        {m ? displayRate(m,measures[1]) : "暂无月报"}
-                      </div>
-                    </div>
-                  </div>
-
-                  {t.growthSummary && <p className="text-brand mt-3 text-xs font-semibold">
-                    {t.growthSummary.received ? "已交接" : "待交接"} · {t.growthSummary.open} 项进行中
-                    {t.growthSummary.pending > 0 && ` · ${t.growthSummary.pending} 项待验证`}
-                    {t.growthSummary.due > 0 && ` · ${t.growthSummary.due} 项到期`}
-                  </p>}
-                  {t.practiceQueue?.filter(item => item.owner === "导师").map(item =>
-                    <p key={item.course} className="text-(--warm-text) mt-2 text-xs font-semibold">
-                      {item.course} · {item.label} · {item.dueDate} 复查
-                    </p>)}
-                  {/* 徽章降噪：只保留阶段 + 至多 1 条最紧要的待办徽章（转正评估已由右上角入口承载） */}
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <StatusBadge label={t.stage} tone={stageToneOf(t.stage)} />
-                    {mentorTodoCount(t) > 0 && (
-                      <span className="surface-warm-soft text-[10px] px-2 py-0.5 rounded-full border font-semibold">
-                        {mentorTodoCount(t)} 项待办
-                      </span>
+                        返回完整带教视图
+                      </button>
                     )}
+                    <Link href={`/teachers/${activeTeacher.id}?tab=mentor`} className="btn-secondary" onClick={openProfile}>查看档案</Link>
+                    {menteeFocus !== "reply" && probationReviewEnabled && needsProbationEval(activeTeacher) &&
+                      <Link href={`/teachers/${activeTeacher.id}?tab=probation`} onClick={openProfile}
+                        className="surface-warm-soft rounded-lg border px-3 py-2">
+                        {activeTeacher.probationReview?.status === "已退回重评" ? "补充转正评估" : "填写转正评估"} →
+                      </Link>}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-          </>}
-
-          {activeTeacher && (
-            <div className="space-y-4">
-              {!focusTeachers.some((t) => t.id === activeTeacher.id) && (
-                <p role="status" className="surface-subtle rounded-xl border border-(--border-subtle) p-3 text-xs text-secondary">
-                  当前选中的 {activeTeacher.name} 不在筛选结果中，这里仍保留这位新师的详情。可重置筛选查看全部新师，或从上方列表选择其他新师。
-                </p>
-              )}
-              <h2 className="flex flex-wrap items-center gap-2 font-bold">
-                {activeTeacher.name}
-                <MenteeBadges teacher={activeTeacher} />
-              </h2>
-              {can("submit_probation") && activeTeacher.stage === "项目试用期" && (
-                activeWindow.state !== "open" ? (
-                  <p className="surface-warm-soft rounded-xl border p-3 text-xs leading-relaxed">{activeWindow.message}</p>
-                ) : needsProbationEval(activeTeacher) && (
-                  <Link href={`/teachers/${activeTeacher.id}?tab=probation`} onClick={openProfile}
-                    className="btn-secondary inline-flex rounded-xl px-3 py-2 text-xs font-semibold md:hidden">
-                    {activeTeacher.probationReview?.status === "已退回重评" ? "退回待改" : "去填转正评估"}
-                  </Link>
-                )
-              )}
-              {/* 2 Tab 切换：切换徒弟时保留当前 Tab */}
-              <SegmentedTabs
-                ariaLabel="带教工作模式切换"
-                value={mentorTab}
-                onChange={setMentorTab}
-                options={[
-                  { value: "quick", label: "1 分钟快录与今日待办", icon: <Zap className="size-4" aria-hidden="true" /> },
-                  { value: "plan", label: "培养计划与成长轨迹", icon: <Target className="size-4" aria-hidden="true" /> },
-                ]}
-              />
-
-              {/* 当前徒弟待办提示条 */}
-              {mentorTab === "quick" &&
-                (Boolean(activeTeacher.growthSummary && !activeTeacher.growthSummary.received) ||
-                  (activeTeacher.growthSummary?.pending ?? 0) > 0 ||
-                  activeTeacher.practiceQueue?.some((item) => item.owner === "导师")) && (
-                  <BentoCard tone="warm" className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2 font-semibold">
-                      <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
-                      <span>{activeTeacher.name} 的待办：</span>
-                      {activeTeacher.growthSummary && !activeTeacher.growthSummary.received && (
-                        <span>待确认带教交接</span>
-                      )}
-                      {(activeTeacher.growthSummary?.pending ?? 0) > 0 && (
-                        <span>{activeTeacher.growthSummary!.pending} 项目标待验证</span>
-                      )}
-                      {activeTeacher.practiceQueue
-                        ?.filter((item) => item.owner === "导师")
-                        .map((item) => (
-                          <span key={item.course}>
-                            {item.course} · {item.label} · {item.dueDate} 复查
-                          </span>
-                        ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setMentorTab("plan")}
-                      className="btn-primary-glow rounded-lg px-3 py-1.5 font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      切换到培养计划处理 →
-                    </button>
-                  </BentoCard>
+                {menteeFocus !== "reply" && can("submit_probation") && !probationBlock(activeTeacher,today) &&
+                  probationReviewEnabled &&
+                  activeWindow.state !== "open" && <p className="text-xs text-secondary">{activeWindow.message}</p>}
+                {menteeFocus !== "reply" && <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SegmentedTabs ariaLabel="带教工作模式切换" value={mentorTab} onChange={setMentorTab} size="sm"
+                    options={[
+                      {value:"quick", label:"带教快录", icon:<Zap size={15} aria-hidden="true"/>},
+                      {value:"plan", label:"培养计划与成长轨迹", icon:<Target size={15} aria-hidden="true"/>},
+                    ]}/>
+                  {currentPlan && mentorTab === "quick" && <button type="button"
+                    className="py-1 text-xs font-semibold text-brand hover:underline" onClick={() => setMentorTab("plan")}>
+                    {!currentPlan.received ? "确认带教交接" : needsFirstPractice(activeTeacher) ? "安排首次练习" :
+                      currentPlan.pending ? `${currentPlan.pending} 项练习待反馈` :
+                      currentPlan.open ? `${currentPlan.open} 项练习中${currentPlan.due ? " · " + currentPlan.due + " 项到期" : ""}` : "查看已交接资料"} →
+                  </button>}
+                </div>}
+                {menteeFocus !== "reply" && activeTeacher.practiceQueue?.some(item => item.owner === "导师") &&
+                  <div className="flex flex-wrap gap-2 border-t border-(--border-subtle) pt-2">
+                    {activeTeacher.practiceQueue.some(item => item.owner === "导师" && item.helpRequested) &&
+                      <p className="w-full text-xs leading-5 text-secondary">新师接班时提出了求助。点对应交接单填写反馈，回访进展会直接交给项目主管。</p>}
+                    {activeTeacher.practiceQueue.filter(item => item.owner === "导师").map(item =>
+                      <Link key={item.handoffId ?? item.course} href={practiceHref(activeTeacher.id,item.course,item.handoffId)}
+                        onClick={openProfile} className="text-xs font-semibold text-brand underline underline-offset-2">
+                        {practiceTitle(item)} · {item.dueDate} →
+                      </Link>)}
+                  </div>}
+                {report && <SmoothDisclosure key={owner} summary={report.period + " 月报" +
+                  (report.period === today.slice(0,7) ? " · 当月待结算" : "")} summaryClassName="text-xs text-secondary">
+                  <div className="mt-2 flex flex-wrap gap-4 text-xs">
+                    <span>学员量　{report.s1Students != null && report.s2Students != null && report.l1Students != null ?
+                      (report.s1Students + report.s2Students + report.l1Students) + " 人" : "—"}</span>
+                    <span>体验转化　{displayRate(report,measures[0])}</span><span>续班率　{displayRate(report,measures[1])}</span>
+                  </div>
+                </SmoothDisclosure>}
+              </BentoCard>
+              <BentoCard as="section" ariaLabel="历次磨课分数进步曲线" className="min-w-0 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold">历次磨课分数进步曲线</h2>
+                    <p className="mt-0.5 text-xs leading-5 text-secondary">
+                      按日期先后展示当前新师带教记录中的有效评分。
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
+                    <Lock size={13} aria-hidden="true" />仅内部可见，新师不可见
+                  </span>
+                </div>
+                {scorePoints.length < 2 ? (
+                  <p className="surface-subtle rounded-xl border border-(--border-subtle) p-3 text-xs text-secondary">
+                    至少记录 2 次评分后，这里会展示进步曲线
+                  </p>
+                ) : (
+                  <div className="h-56 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={scorePoints} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
+                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                        <XAxis
+                          dataKey="date"
+                          tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                          tickLine={false}
+                          axisLine={{ stroke: "var(--chart-grid)" }}
+                        />
+                        <YAxis
+                          domain={[0, 100]}
+                          tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            background: "var(--surface-card)",
+                            border: "1px solid var(--border-subtle)",
+                            borderRadius: "0.65rem",
+                            boxShadow: "var(--card-shadow)",
+                            color: "var(--page-text)",
+                            fontSize: "12px",
+                          }}
+                          labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
+                          itemStyle={{ color: "var(--brand-text)" }}
+                          formatter={(value) => [`${value} 分`, "评分"]}
+                        />
+                        <Line
+                          type="monotone"
+                          dataKey="score"
+                          name="评分"
+                          stroke="var(--chart-primary)"
+                          strokeWidth={2.5}
+                          dot={{ r: 4, fill: "var(--chart-primary)", stroke: "var(--surface-card)", strokeWidth: 2 }}
+                          activeDot={{ r: 6 }}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
                 )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-              {mentorTab === "plan" && (
+              </BentoCard>
+            <div className="min-w-0 space-y-3">
+              {menteeFocus !== "reply" && mentorTab === "plan" && (
                 <GrowthPlan key={activeTeacher.id} teacherId={activeTeacher.id} stage={activeTeacher.stage}
                   name={activeTeacher.name} className="lg:col-span-5" onChanged={load}
                   refreshKey={activeTeacher.mentorshipLogs.length + ":" + editVersion}/>
@@ -878,259 +1038,256 @@ export default function MentorWorkbenchPage() {
                   {activeTeacher.formalRecordReason}
                 </div>
               )}
-              {mentorTab === "quick" && !activeTeacher.formalRecordReason && (
-              <form onSubmit={handleSubmit} className="lg:col-span-2 card-surface p-5 space-y-4">
-                <h2 className="font-extrabold flex items-center gap-2">
-                  <PlusCircle className="size-4 text-(--brand-color)" />
-                  新增带教记录：{activeTeacher.name}
-                </h2>
-
-                {toast && (
-                  <div className="surface-growth-soft rounded-xl border p-3 text-xs font-semibold flex items-center gap-2">
-                    <CheckCircle2 className="size-4 shrink-0" /> {toast}
-                  </div>
-                )}
-                {err && (
-                  <div role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle className="size-4 shrink-0" /> {err}
-                  </div>
-                )}
-
-                <fieldset disabled={savingQuick} className="min-w-0 space-y-3.5">
-                <div className="surface-brand-soft space-y-3.5 rounded-xl border p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold">写给新师的反馈与鼓励</h3>
-                    <StatusBadge
-                      tone="brand"
-                      icon={<Eye className="size-3" aria-hidden="true" />}
-                      label="新师将在成长页直接看到"
-                    />
-                  </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <SelectField
-                    label="类型"
-                    value={logForm.logType}
-                    onChange={(e) => setLogForm({ ...logForm, logType: e.target.value })}
-                  >
-                    <option value="磨课记录">磨课记录</option>
-                    <option value="带教观察">带教观察</option>
-                    <option value="线下督课">线下督课</option>
-                    <option value="线上督课">线上督课</option>
-                  </SelectField>
-                  <SelectField
-                    label="课级"
-                    value={logForm.courseLevel}
-                    onChange={(e) => setLogForm({ ...logForm, courseLevel: e.target.value })}
-                  >
-                    {courses.map((lv) => (
-                      <option key={lv} value={lv}>{lv}</option>
-                    ))}
-                  </SelectField>
-                </div>
-
-                {can("record_mentorship") && <MentorDraft
-                  key={activeTeacher.id + ":" + activeTeacher.mentorshipLogs.length}
-                  teacherId={activeTeacher.id} course={logForm.courseLevel}
-                  apply={draft => setLogForm(prev => ({ ...prev,
-                    strengths: prev.strengths.trim() ? prev.strengths : draft.strengths,
-                    improvements: prev.improvements.trim() ? prev.improvements : draft.improvements,
-                    observation: prev.observation ?? draft.observation,
-                  }))}/>}
-                <p className="text-secondary text-xs">能力观察、亮点和待改进项至少填写一项，未观察到的内容可以留空。</p>
-                {logForm.logType==="磨课记录" && <p className="text-(--warm-text) text-xs leading-5">磨课按演练记录。观察实际家长反馈、协同交接等任务时，请将类型改为“带教观察”。</p>}
-                <ObservationFields role={activeTeacher.classRole} course={logForm.courseLevel} value={logForm.observation} change={observation => setLogForm({ ...logForm, observation })}/>
-                <div>
-                  <SelectField
-                    label="上次重点问题跟进改善情况"
-                    value={logForm.prevIssueImproved}
-                    onChange={(e) => setLogForm({ ...logForm, prevIssueImproved: e.target.value })}
-                    className="text-xs"
-                  >
-                    <option value="">首次记录 / 不适用</option>
-                    <option value="明显改善">明显改善</option>
-                    <option value="部分改善">部分改善</option>
-                    <option value="仍需跟进">仍需跟进</option>
-                  </SelectField>
-                </div>
-
-                <div>
-                  <label className="text-secondary block text-xs font-semibold mb-1">优势亮点（可点击下方短语快填）</label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {MENTOR_QUICK_STRENGTHS.map((p) => {
-                      const active = logForm.strengths.includes(p);
-                      return (
-                        <button
-                          key={p}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => appendPhrase("strengths", p)}
-                          className={quickChip("strengths", active)}
-                        >
-                          {active ? <Check className="size-3" aria-hidden="true" /> : <Plus className="size-3" aria-hidden="true" />}
-                          {p}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <textarea
-                    rows={2}
-                    required={!logForm.observation && !logForm.improvements.trim()}
-                    value={logForm.strengths}
-                    onChange={(e) => setLogForm({ ...logForm, strengths: e.target.value })}
-                    className="input-refined w-full px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-secondary block text-xs font-semibold mb-1">待改进项（可点击下方短语快填）</label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {MENTOR_QUICK_IMPROVEMENTS.map((p) => {
-                      const active = logForm.improvements.includes(p);
-                      return (
-                        <button
-                          key={p}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => appendPhrase("improvements", p)}
-                          className={quickChip("improvements", active)}
-                        >
-                          {active ? <Check className="size-3" aria-hidden="true" /> : <Plus className="size-3" aria-hidden="true" />}
-                          {p}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <textarea
-                    rows={2}
-                    required={!logForm.observation && !logForm.strengths.trim()}
-                    value={logForm.improvements}
-                    onChange={(e) => setLogForm({ ...logForm, improvements: e.target.value })}
-                    className="input-refined w-full px-3 py-2 text-xs"
-                  />
-                </div>
-
-                  <TactileCheckbox
-                    checked={logForm.scenarioSimulated}
-                    onChange={(checked) => setLogForm({ ...logForm, scenarioSimulated: checked })}
-                    label="已演练课堂突发情景模拟"
-                  />
-                </div>
-
-                <div className="surface-subtle space-y-2 rounded-xl border border-(--border-subtle) p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold">内部带教评分（选填）</h3>
-                    <StatusBadge
-                      tone="neutral"
-                      icon={<Lock className="size-3" aria-hidden="true" />}
-                      label="单次分对新师隐藏"
-                    />
-                  </div>
-                  <p className="leading-5 text-secondary">
-                    单次评分仅用于内部能力雷达统计，新师不会看到本次具体分数。
-                  </p>
-                  <ScoreStepper
-                    allowEmpty
-                    min={0}
-                    max={100}
-                    label="评分"
-                    hint="（选填）"
-                    placeholder="未评分"
-                    value={logForm.score === "" ? "" : Number(logForm.score)}
-                    onChange={(v) => setLogForm({ ...logForm, score: v === "" ? "" : String(v) })}
-                    quickValues={[
-                      { label: "80", value: 80 },
-                      { label: "90", value: 90 },
-                      { label: "95", value: 95 },
-                    ]}
-                  />
-                </div>
-
-                <div className="surface-warm-soft space-y-2.5 rounded-xl border p-3.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold">需要团队一起帮忙？</h3>
-                    <StatusBadge
-                      tone="warm"
-                      icon={<Lock className="size-3" aria-hidden="true" />}
-                      label="对新师隐藏 · 内部管理协同可见"
-                    />
-                  </div>
-                  <p className="leading-5 text-secondary">
-                    遇到排班压力、教研难点或情绪波动时选一项，将同步给项目主管、导师主管、教管及总监团队协同跟进（若已开启群机器人提醒也会同步推送），新师本人不可见。
-                  </p>
-                  <div>
-                    <SelectField
-                      label="需要哪类协同支持？（选填，默认无需协助）"
-                      value={logForm.assistType}
-                      onChange={(e) => setLogForm({ ...logForm, assistType: e.target.value })}
-                      className="text-xs"
-                    >
-                      <option value="">无需协助（正常带教推进）</option>
-                      {MENTOR_ASSIST_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </SelectField>
-                    <p className="text-muted text-[11px] leading-4 mt-1">
-                      选择后会自动进入管理协同待办提醒，无需另填表单。
+              {menteeFocus !== "reply" && mentorTab === "quick" && !activeTeacher.formalRecordReason && (
+              <form onSubmit={handleSubmit} key={owner}
+                className="card-surface min-w-0 space-y-3 p-3.5 pt-1.5 sm:p-5 sm:pt-3 [&_input]:scroll-mt-36 [&_select]:scroll-mt-36 [&_textarea]:scroll-mt-36">
+                <div className="sticky top-16 z-10 flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--surface-card) py-2">
+                  <div className="min-w-0">
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold sm:text-base">
+                      <PlusCircle size={16} className="shrink-0 text-brand" aria-hidden="true"/>备课 / 磨课评课表
+                    </h2>
+                    <p className="mt-0.5 truncate text-xs text-secondary">
+                      第 {nextRehearsalNumber} 次磨课记录 · 评课人：{user?.name || "带教导师"} · 磨课教师：{activeTeacher.name}{dirty && " · 尚未保存"}
                     </p>
-                    <div className="mt-1">
-                      <InfoTip
-                        content="若连续 2 次“仍需跟进”或评分 < 75 / 骤降 ≥ 10 分，系统会自动提醒主管协同支持，无需导师手动点红。"
-                        label="带教协同说明"
-                      />
-                    </div>
                   </div>
-                </div>
-
-                <div className="sticky bottom-3 z-20 md:static pt-1">
-                  <button
-                    type="submit"
-                    className="btn-primary-glow w-full py-3 md:py-2.5 rounded-xl text-sm font-semibold cursor-pointer shadow-lg md:shadow-none"
-                  >
+                  <button type="submit" disabled={savingQuick} className="btn-primary-glow shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold sm:px-6">
                     {savingQuick ? "正在保存…" : "保存记录"}
                   </button>
                 </div>
+                <fieldset disabled={savingQuick} className="min-w-0 space-y-3.5">
+                  <div className="grid grid-cols-2 gap-3">
+                    <SelectField label="记录类型" value={logForm.logType} onChange={e => setLogForm({...logForm,logType:e.target.value})}>
+                      <option>磨课记录</option><option>带教观察</option><option>线下督课</option><option>线上督课</option>
+                    </SelectField>
+                    <SelectField label="课型" value={logForm.courseLevel} onChange={e => setLogForm({...logForm,courseLevel:e.target.value})}>
+                      {courses.map(course => <option key={course}>{course}</option>)}
+                    </SelectField>
+                  </div>
+                  <div>
+                    <label htmlFor="mentorship-unit-topic" className="mb-1.5 block text-sm font-medium text-secondary">单元课型</label>
+                    <input
+                      id="mentorship-unit-topic"
+                      type="text"
+                      maxLength={120}
+                      value={logForm.unitTopic}
+                      onChange={e => setLogForm({...logForm, unitTopic: e.target.value})}
+                      placeholder="如：Unit 1 故事课"
+                      className="input-refined block w-full px-3 py-2 text-base sm:text-sm"
+                    />
+                  </div>
+                  <div className="space-y-3 rounded-xl border border-(--brand-soft-border) p-3.5">
+                  <p className="flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-secondary">
+                    <span className="inline-flex items-center gap-1 font-semibold text-brand"><Eye size={13} aria-hidden="true"/>新师将在成长页直接看到</span>
+                    {logForm.logType === "磨课记录" && "磨课按演练记录。"}
+                    优势、建议、学习心得或能力观察，至少写一项。
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(["strengths","improvements"] as const).map(field => {
+                      const positive = field === "strengths";
+                      const title = positive ? "做得好的地方" : "下次可以试试";
+                      return <div key={field} className="min-w-0 space-y-1">
+                        <label htmlFor={"feedback-"+field} className="block text-sm font-semibold">{title}</label>
+                        <textarea id={"feedback-"+field} rows={3} value={logForm[field]}
+                          onChange={e => setLogForm({...logForm, [field]:e.target.value})}
+                          placeholder={positive ? "哪个具体做法帮助了学生？" : "给新师一个下次上课就能用的建议。"}
+                          className="input-refined block w-full scroll-mt-24 px-3 py-2 text-base sm:text-sm"/>
+                        <SmoothDisclosure summary={positive ? "常用鼓励语" : "常用建议"} summaryClassName="py-1 !text-xs text-brand">
+                          <div className="flex flex-wrap gap-1.5 py-2">
+                            {(positive ? MENTOR_QUICK_STRENGTHS : MENTOR_QUICK_IMPROVEMENTS).map(phrase => {
+                              const included = logForm[field].includes(phrase);
+                              return <button key={phrase} type="button" aria-pressed={included}
+                                onClick={() => togglePhrase(field,phrase)} className={quickChip(field,included)}>
+                                {included ? <Check size={13}/> : <Plus size={13}/>}{phrase}
+                              </button>;
+                            })}
+                          </div>
+                        </SmoothDisclosure>
+                      </div>;
+                    })}
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <label htmlFor="feedback-study-reflection" className="block text-sm font-semibold">学习心得 / 复盘笔记</label>
+                    <textarea
+                      id="feedback-study-reflection"
+                      rows={2}
+                      maxLength={800}
+                      value={logForm.studyReflection}
+                      onChange={e => setLogForm({...logForm, studyReflection: e.target.value})}
+                      placeholder="记录新师这次备课与磨课后的收获、反思和下一步练习计划。"
+                      className="input-refined block w-full scroll-mt-24 px-3 py-2 text-base sm:text-sm"
+                    />
+                  </div>
+                  <div className="surface-subtle space-y-2 rounded-xl border border-(--border-subtle) p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-secondary">
+                        课堂维度引导（点选后追加到所选文字末尾）
+                      </span>
+                      <div role="group" aria-label="选择追加位置" className="flex flex-wrap gap-1">
+                        {(["strengths", "improvements"] as const).map((target) => (
+                          <button
+                            key={target}
+                            type="button"
+                            aria-pressed={guidanceTarget === target}
+                            onClick={() => setGuidanceTarget(target)}
+                            className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                              guidanceTarget === target
+                                ? "surface-brand-soft border-(--brand-color) text-brand"
+                                : "border-(--border-subtle) text-secondary hover:bg-(--surface-hover)"
+                            }`}
+                          >
+                            追加到{target === "strengths" ? "做得好的地方" : "下次可以试试"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {CLASSROOM_GUIDANCE.map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={() => appendGuidance(item.phrase)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-(--border-subtle) bg-(--surface-card) px-3 py-1.5 text-xs font-semibold text-secondary transition-colors hover:border-(--brand-color) hover:text-brand"
+                        >
+                          <Plus size={13} aria-hidden="true" />{item.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                {can("record_mentorship") && <MentorDraft
+                  key={activeTeacher.id + ":" + activeTeacher.mentorshipLogs.length}
+                  teacherId={activeTeacher.id} course={logForm.courseLevel}
+                  apply={draft => setLogForm(prev => {
+                    const hasObs = Boolean(
+                      prev.observation &&
+                        (prev.observation.dimension.trim() ||
+                          prev.observation.setting.trim() ||
+                          prev.observation.level.trim() ||
+                          prev.observation.evidence.trim())
+                    );
+                    return {
+                      ...prev,
+                      strengths: prev.strengths.trim() ? prev.strengths : draft.strengths,
+                      improvements: prev.improvements.trim() ? prev.improvements : draft.improvements,
+                      observation: hasObs ? prev.observation : draft.observation,
+                    };
+                  })}/>}
+                  <ObservationFields role={activeTeacher.classRole} course={logForm.courseLevel}
+                    value={logForm.observation} change={observation => setLogForm({...logForm,observation})}/>
+                  <div className="grid items-center gap-3 sm:grid-cols-2">
+                    <SelectField label="上次问题的改善情况" value={logForm.prevIssueImproved}
+                      onChange={e => setLogForm({...logForm,prevIssueImproved:e.target.value})}>
+                      <option value="">首次记录 / 不适用</option>
+                      <option>明显改善</option><option>部分改善</option><option>仍需跟进</option>
+                    </SelectField>
+                    <TactileCheckbox checked={logForm.scenarioSimulated}
+                      onChange={checked => setLogForm({...logForm,scenarioSimulated:checked})} label="已演练课堂突发情况"/>
+                  </div>
+                  </div>
+                  <div className="surface-subtle space-y-2 rounded-xl border p-3">
+                    <p className="flex items-center gap-1.5 text-xs text-secondary"><Lock size={13} aria-hidden="true"/>仅内部可见，新师不可见</p>
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-secondary">评课评分方式</span>
+                        <SegmentedTabs
+                          ariaLabel="评课评分方式"
+                          size="sm"
+                          value={logForm.scoreMode}
+                          onChange={(mode) => setLogForm({...logForm, scoreMode: mode})}
+                          options={[
+                            { value: "rubric", label: "分项评分（5 项 × 20 分）" },
+                            { value: "total", label: "仅填总分" },
+                          ]}
+                        />
+                      </div>
+                      {logForm.scoreMode === "rubric" ? (
+                        <div className="space-y-3">
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
+                              <ScoreStepper
+                                key={item.key}
+                                allowEmpty
+                                preserveInput
+                                min={0}
+                                max={item.max}
+                                step={0.5}
+                                label={item.label}
+                                hint={`满分 ${item.max} 分`}
+                                placeholder="未评分"
+                                value={logForm.rubric[item.key]}
+                                onChange={(v) =>
+                                  setLogForm({
+                                    ...logForm,
+                                    rubric: { ...logForm.rubric, [item.key]: v },
+                                  })
+                                }
+                              />
+                            ))}
+                          </div>
+                          <div className="surface-card flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--border-subtle) px-3 py-2 text-xs">
+                            <span className="font-semibold text-secondary">分项合计（自动计算，不可手动改写）</span>
+                            {logRubricScores && logRubricTotal !== null ? (
+                              <strong className="text-sm tabular-nums">合计 {logRubricTotal} / 100 分</strong>
+                            ) : (
+                              <span className="text-muted">已填 {filledRubricCount}/5 项</span>
+                            )}
+                          </div>
+                          <p className="text-xs leading-5 text-secondary">新师只能看到汇总表现。低于 75 分或比上次下降 10 分及以上会提醒主管。已开启群提醒时，建议也会发到群里。</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <ScoreStepper allowEmpty preserveInput min={0} max={100} label="总分" placeholder="未评分"
+                            value={logForm.score === "" ? "" : Number(logForm.score)}
+                            onChange={v => setLogForm({...logForm,score:v === "" ? "" : String(v)})}
+                            quickValues={[80,90,95].map(value => ({label:String(value), value}))}/>
+                          <p className="text-xs leading-5 text-secondary">沿用历史快速录入方式。低于 75 分或比上次下降 10 分及以上会提醒主管。已开启群提醒时，建议也会发到群里。</p>
+                        </div>
+                      )}
+                    </div>
+                    <SmoothDisclosure summary={"请团队协助" + (logForm.assistType ? " · " + logForm.assistType : "（选填）")}
+                      className="border-t border-(--border-subtle) pt-1" summaryClassName="justify-between py-1.5">
+                      <SelectField label="需要哪类支持？" value={logForm.assistType}
+                        onChange={e => setLogForm({...logForm,assistType:e.target.value})}>
+                        <option value="">暂不需要</option>
+                        {MENTOR_ASSIST_OPTIONS.map(option => <option key={option}>{option}</option>)}
+                      </SelectField>
+                      <p className="mt-2 text-xs leading-5 text-secondary">会提醒项目主管、导师主管、教管经理及总监，涉及人力协助时也会通知人力负责人。开启群提醒后，建议也会发到群里，请勿填写个人隐私。连续两次选“仍需跟进”也会触发提醒。</p>
+                    </SmoothDisclosure>
+                  </div>
                 </fieldset>
               </form>
               )}
 
-              <div className="lg:col-span-3 space-y-4">
+              <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
                 <BentoCard as="section" ariaLabel="带教与打卡记录" className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold">
-                      {activeTeacher.name} · {mentorTab === "quick"
+                      {activeTeacher.name} · {menteeFocus === "reply" ? "待回复留言" : mentorTab === "quick"
                         ? showAllLogs ? "近期打卡与全部记录" : "近期打卡与最近 5 条记录"
                         : "全部历史带教与自打卡记录"}
                     </h3>
-                    {mentorTab === "quick" && activeTeacher.mentorshipLogs.length > 5 && (
+                    {mentorTab === "quick" && menteeFocus !== "reply" && activeTeacher.mentorshipLogs.length > 5 && (
                       <button
                         type="button"
-                        onClick={() => setMentorTab("plan")}
+                        onClick={() => setShowAllLogs((current) => !current)}
                         className="text-(--brand-text) hover:underline text-xs font-semibold cursor-pointer"
                       >
-                        查看全部历史 →
+                        {showAllLogs ? "收起历史记录" : `展开全部记录（${activeTeacher.mentorshipLogs.length} 条）`}
                       </button>
                     )}
                   </div>
-                  {mentorTab === "quick" && activeTeacher.mentorshipLogs.length === 0 && (
+                  {(activeTeacher.mentorshipLogs.length === 0 || displayLogs.length === 0) && (
                     <EmptyState
                       illustration="caught-up"
                       compact
-                      title="暂无带教与打卡记录"
-                      description="保存第一条后这里会实时更新。"
+                      title={menteeFocus === "reply" ? "当前没有待回复的新师留言" : "暂无带教与打卡记录"}
+                      description={menteeFocus === "reply" ? "新师打卡留言回复后会自动从这里收起。" : "保存第一条后这里会实时更新。"}
                     />
                   )}
                   <div className="divide-y divide-(--border-subtle)">
-                  {(mentorTab === "quick" && !showAllLogs
-                    ? activeTeacher.mentorshipLogs.slice(0, 5)
-                    : activeTeacher.mentorshipLogs
-                  ).map((l) => (
+                  {displayLogs.map((l) => (
                     <div
                       key={l.id}
-                      className={`text-xs space-y-1.5 ${
-                        l.isAlert ? "surface-warm-soft my-1.5 rounded-xl p-3.5" : "py-3"
-                      }`}
+                      className="space-y-2 py-3 text-sm"
                     >
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1138,33 +1295,17 @@ export default function MentorWorkbenchPage() {
                             {l.logType}
                           </span>
                           <span>{l.courseLevel}</span>
+                          {l.unitTopic && (
+                            <span className="text-secondary">{l.unitTopic}</span>
+                          )}
                           {l.prevIssueImproved && (
                             <span className="border-(--border-subtle) bg-(--surface-card) text-secondary px-2 py-0.5 rounded-full border text-[11px]">
                               上次问题：{l.prevIssueImproved}
                             </span>
                           )}
-                          {l.assistType && (
-                            <span className="surface-brand-soft px-2 py-0.5 rounded-full border text-[11px] font-semibold">
-                              需协助：{l.assistType}
-                            </span>
-                          )}
-                          {l.autoAlertReason && (
-                            <span className="surface-warm-soft px-2 py-0.5 rounded-full border text-[11px] font-semibold">
-                              系统提醒：{l.autoAlertReason}
-                            </span>
-                          )}
-                          {l.isAlert && (
-                            <span className="text-(--warm-text) inline-flex items-center gap-1 font-bold">
-                              <AlertTriangle className="size-3.5" aria-hidden="true" />{" "}
-                              {l.alertStatus === "已解除" ? "已协助跟进" : "需协同支持跟进中"}
-                            </span>
-                          )}
                         </div>
-                        <span className="text-muted">
+                        <span className="text-xs text-muted">
                           {l.authorName} · {l.logDate}
-                          {l.score != null && (
-                            <strong className="text-brand ml-2">{l.score}分</strong>
-                          )}
                         </span>
                       </div>
                       <div className="flex justify-end gap-1.5">
@@ -1187,6 +1328,34 @@ export default function MentorWorkbenchPage() {
                           </>
                         )}
                       </div>
+                      {(l.score != null || l.rubricScoresJson || l.assistType || l.autoAlertReason || l.isAlert) &&
+                        <div className="surface-subtle flex flex-wrap items-center gap-2 rounded-xl border p-3 text-xs">
+                          <span className="inline-flex items-center gap-1 font-semibold text-secondary"><Lock size={13} aria-hidden="true"/>仅内部可见，新师不可见</span>
+                          {l.score != null && <strong>评分 {l.score} 分</strong>}
+                          {(l.score != null || l.rubricScoresJson) && (
+                            <div className="w-full">
+                              <LogRubricDetail rubricScoresJson={l.rubricScoresJson} />
+                            </div>
+                          )}
+                          {l.assistType && (
+                            <span className="surface-brand-soft px-2 py-0.5 rounded-full border text-[11px] font-semibold">
+                              需协助：{l.assistType}
+                            </span>
+                          )}
+                          {l.autoAlertReason && (
+                            <span className="surface-warm-soft px-2 py-0.5 rounded-full border text-[11px] font-semibold">
+                              系统提醒：{l.autoAlertReason}
+                            </span>
+                          )}
+                          {l.isAlert && (
+                            <span className="text-(--warm-text) inline-flex items-center gap-1 font-bold">
+                              <AlertTriangle className="size-3.5" aria-hidden="true" />{" "}
+                              {l.alertStatus === "已解除" ? "已协助跟进" : "需协同支持跟进中"}
+                            </span>
+                          )}
+                        </div>}
+                      <div className="space-y-2 rounded-xl border border-(--brand-soft-border) p-3">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand"><Eye size={13} aria-hidden="true"/>新师将在成长页直接看到</span>
                       {l.observation && <p className="text-(--growth-text) break-words">
                         {l.observation.dimension} · {l.observation.setting} · {l.observation.level}　{l.observation.evidence}
                       </p>}
@@ -1195,6 +1364,12 @@ export default function MentorWorkbenchPage() {
                           {l.strengths && <p>{l.strengths}</p>}
                           {l.improvements && <p>{l.improvements}</p>}
                         </>
+                      )}
+                      {l.studyReflection && (
+                        <p className="whitespace-pre-wrap">
+                          <span className="font-semibold">学习心得 / 复盘：</span>
+                          {l.studyReflection}
+                        </p>
                       )}
                       {l.mentorReply && (
                         <div className="space-y-1.5">
@@ -1207,35 +1382,37 @@ export default function MentorWorkbenchPage() {
                           <div className="surface-warm-soft ml-auto max-w-[85%] rounded-2xl rounded-tr-sm border border-(--warm-border) p-2.5">
                             <strong className="flex items-center gap-1 text-(--warm-text)">
                               <HeartHandshake className="size-3.5 shrink-0" aria-hidden="true" />
-                              我的暖心回应{l.mentorReplyAt ? `（${l.mentorReplyAt}）` : ""}：
+                              导师回应{l.mentorReplyAt ? `（${l.mentorReplyAt}）` : ""}：
                             </strong>
                             <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-(--page-text)">{l.mentorReply}</p>
                           </div>
                         </div>
                       )}
-                      {l.logType === "新师自打卡" && !!l.improvements?.trim() && !activeTeacher.formalRecordReason && (
+                      {canReply(activeTeacher, l) && (
                         <div className="flex items-center gap-2 pt-1">
                           <input
-                            value={replyDraftMap[l.id] || ""}
+                            disabled={replySaving === l.id} value={replyDraftMap[l.id] || ""}
                             onChange={(e) =>
                               setReplyDraftMap({ ...replyDraftMap, [l.id]: e.target.value })
                             }
-                            placeholder={l.mentorReply ? "补充/更新回复该打卡..." : "回复新师本条打卡与疑问..."}
-                            className="input-refined flex-1 px-2.5 py-1 text-xs"
+                            aria-label={l.mentorReply ? "更新给新师的回复" : "回复新师留言"}
+                            placeholder={l.mentorReply ? "更新后替换原回复，新师将在成长页直接看到" : "回复内容新师将在成长页直接看到"}
+                            className="input-refined min-w-0 flex-1 px-2.5 py-2 text-base sm:text-sm"
                           />
                           <button
-                            type="button"
-                            onClick={() => handleReplyCheckin(l.id)}
-                            className="btn-primary-glow rounded-lg px-2.5 py-1 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            type="button" disabled={!!replySaving || !replyDraftMap[l.id]?.trim()}
+                            onClick={() => handleReplyCheckin(l)}
+                            className="btn-primary-glow rounded-lg px-2.5 py-2.5 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            <MessageSquareReply className="size-3" /> 回复
+                            <MessageSquareReply className="size-3" /> {replySaving === l.id ? "发送中…" : l.mentorReply ? "更新回复" : "回复"}
                           </button>
                         </div>
                       )}
+                      </div>
                     </div>
                   ))}
                   </div>
-                  {mentorTab === "quick" && activeTeacher.mentorshipLogs.length > 5 && (
+                  {mentorTab === "quick" && menteeFocus !== "reply" && activeTeacher.mentorshipLogs.length > 5 && (
                     <div className="flex justify-center border-t border-(--border-subtle) pt-3">
                       <button
                         type="button"
@@ -1251,116 +1428,223 @@ export default function MentorWorkbenchPage() {
             </div>
             </div>
           )}
-        </>
+          </div>
+        </div>
+      )}
+      </>
       )}
       {/* 修订带教记录 Modal */}
-      <ModalPortal open={Boolean(editLogTarget)} onClose={() => setEditLogTarget(null)}>
+      <ModalPortal open={Boolean(editLogTarget)} onClose={() => { if (!editLogSaving) { setEditLogTarget(null); setEditLogErr(""); } }}>
         {editLogTarget && (
           <form onSubmit={handleEditLogSubmit} className="space-y-4">
-            <h2 className="text-lg font-extrabold">
-              修订带教记录：{editLogTarget.teacherName}
-            </h2>
-            <div className="text-secondary text-xs">
-              {editLogTarget.log.logType} · 原提交人：{editLogTarget.log.authorName} · {editLogTarget.log.logDate}
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <SelectField
-                label="课级"
-                value={editLogForm.courseLevel}
-                onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
-              >
-                {courses.map((lv) => (
-                  <option key={lv} value={lv}>{lv}</option>
-                ))}
-              </SelectField>
-              <label className="block">
-                <span className="text-secondary mb-1 block text-xs font-semibold">记录日期</span>
-                <input
-                  type="date"
-                  required
-                  value={editLogForm.logDate}
-                  onChange={(e) => setEditLogForm({ ...editLogForm, logDate: e.target.value })}
-                  className="input-refined h-11 w-full px-3 text-sm"
-                />
-              </label>
-              <div className="col-span-2">
-                <ScoreStepper
-                  allowEmpty
-                  min={0}
-                  max={100}
-                  label={<span className="text-xs">评分</span>}
-                  placeholder="未评分"
-                  value={editLogForm.score === "" ? "" : Number(editLogForm.score)}
-                  onChange={(v) => setEditLogForm({ ...editLogForm, score: v === "" ? "" : String(v) })}
-                  quickValues={[
-                    { label: "80", value: 80 },
-                    { label: "90", value: 90 },
-                    { label: "95", value: 95 },
-                  ]}
-                />
+            <div>
+              <h2 className="text-lg font-extrabold">
+                修订带教记录：{editLogTarget.teacherName}
+              </h2>
+              <div className="text-secondary mt-1 text-xs">
+                {editLogTarget.log.logType} · 原提交人：{editLogTarget.log.authorName} · {editLogTarget.log.logDate}
               </div>
             </div>
-            {editLogTarget?.log.logType !== "新师自打卡" && <ObservationFields role={activeTeacher?.classRole??""} course={editLogForm.courseLevel} value={editLogForm.observation}
-              change={observation => setEditLogForm({ ...editLogForm, observation })}/>}
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <SelectField
-                label="上次重点问题跟进"
-                value={editLogForm.prevIssueImproved}
-                onChange={(e) =>
-                  setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
-                }
-              >
-                <option value="">首次记录 / 不适用</option>
-                <option value="明显改善">明显改善</option>
-                <option value="部分改善">部分改善</option>
-                <option value="仍需跟进">仍需跟进</option>
-              </SelectField>
-              <SelectField
-                label="需要跨角色协助？"
-                value={editLogForm.assistType}
-                onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
-              >
-                <option value="">无需协助（正常带教推进）</option>
-                {MENTOR_ASSIST_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </SelectField>
-            </div>
-            <div>
-              <label className="text-secondary block text-xs font-semibold mb-1">优势亮点</label>
-              <textarea
-                rows={2}
-                required={!editLogForm.observation && !editLogForm.improvements.trim()}
-                value={editLogForm.strengths}
-                onChange={(e) => setEditLogForm({ ...editLogForm, strengths: e.target.value })}
-                className="input-refined w-full px-3 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label className="text-secondary block text-xs font-semibold mb-1">待改进项</label>
-              <textarea
-                rows={2}
-                required={!editLogForm.observation && !editLogForm.strengths.trim()}
-                value={editLogForm.improvements}
-                onChange={(e) => setEditLogForm({ ...editLogForm, improvements: e.target.value })}
-                className="input-refined w-full px-3 py-2 text-xs"
-              />
-            </div>
+            {editLogErr && (
+              <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
+                {editLogErr}
+              </p>
+            )}
+            <fieldset disabled={editLogSaving} className="space-y-4">
+              <div className="space-y-3 rounded-xl border border-(--brand-soft-border) p-3.5">
+                <p className="inline-flex items-center gap-1 text-xs font-semibold text-brand">
+                  <Eye size={13} aria-hidden="true" /> 新师将在成长页直接看到
+                </p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <SelectField
+                    label="课型"
+                    value={editLogForm.courseLevel}
+                    onChange={(e) => setEditLogForm({ ...editLogForm, courseLevel: e.target.value })}
+                  >
+                    {courses.map((lv) => (
+                      <option key={lv} value={lv}>{lv}</option>
+                    ))}
+                  </SelectField>
+                  <label className="block">
+                    <span className="text-secondary mb-1 block text-xs font-semibold">记录日期</span>
+                    <input
+                      type="date"
+                      required
+                      value={editLogForm.logDate}
+                      onChange={(e) => setEditLogForm({ ...editLogForm, logDate: e.target.value })}
+                      className="input-refined h-11 w-full px-3 text-sm"
+                    />
+                  </label>
+                </div>
+                {editLogTarget.log.logType !== "新师自打卡" && (
+                  <div>
+                    <label className="text-secondary mb-1 block text-xs font-semibold">单元课型</label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={editLogForm.unitTopic}
+                      onChange={(e) => setEditLogForm({ ...editLogForm, unitTopic: e.target.value })}
+                      placeholder="如：Unit 1 故事课"
+                      className="input-refined w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                )}
+                {editLogTarget.log.logType !== "新师自打卡" && (
+                  <ObservationFields
+                    role={activeTeacher?.classRole ?? ""}
+                    course={editLogForm.courseLevel}
+                    value={editLogForm.observation}
+                    change={observation => setEditLogForm({ ...editLogForm, observation })}
+                  />
+                )}
+                <SelectField
+                  label="上次问题的改善情况"
+                  value={editLogForm.prevIssueImproved}
+                  onChange={(e) =>
+                    setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
+                  }
+                >
+                  <option value="">首次记录 / 不适用</option>
+                  <option value="明显改善">明显改善</option>
+                  <option value="部分改善">部分改善</option>
+                  <option value="仍需跟进">仍需跟进</option>
+                </SelectField>
+                <div>
+                  <label className="text-secondary block text-xs font-semibold mb-1">做得好的地方</label>
+                  <textarea
+                    rows={2}
+                    required={!editLogForm.observation && !editLogForm.improvements.trim()}
+                    value={editLogForm.strengths}
+                    onChange={(e) => setEditLogForm({ ...editLogForm, strengths: e.target.value })}
+                    className="input-refined w-full px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-secondary block text-xs font-semibold mb-1">下次可以试试</label>
+                  <textarea
+                    rows={2}
+                    required={!editLogForm.observation && !editLogForm.strengths.trim()}
+                    value={editLogForm.improvements}
+                    onChange={(e) => setEditLogForm({ ...editLogForm, improvements: e.target.value })}
+                    className="input-refined w-full px-3 py-2 text-xs"
+                  />
+                </div>
+                {editLogTarget.log.logType !== "新师自打卡" && (
+                  <div>
+                    <label className="text-secondary mb-1 block text-xs font-semibold">学习心得 / 复盘笔记</label>
+                    <textarea
+                      rows={2}
+                      maxLength={800}
+                      value={editLogForm.studyReflection}
+                      onChange={(e) => setEditLogForm({ ...editLogForm, studyReflection: e.target.value })}
+                      className="input-refined w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="surface-subtle space-y-3 rounded-xl border p-3.5">
+                <p className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
+                  <Lock size={13} aria-hidden="true" /> 仅内部可见，新师不可见
+                </p>
+                {editLogTarget.log.logType !== "新师自打卡" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-secondary">评课评分方式</span>
+                    <SegmentedTabs
+                      ariaLabel="修订评分方式"
+                      size="sm"
+                      value={editLogForm.scoreMode}
+                      onChange={(mode) => setEditLogForm({ ...editLogForm, scoreMode: mode })}
+                      options={[
+                        { value: "rubric", label: "分项评分（5 项 × 20 分）" },
+                        { value: "total", label: "仅填总分" },
+                      ]}
+                    />
+                  </div>
+                )}
+                {editLogTarget.log.logType !== "新师自打卡" && editLogForm.scoreMode === "rubric" ? (() => {
+                  const filledCount = MENTORSHIP_RUBRIC_ITEMS.filter((item) => editLogForm.rubric[item.key] !== "").length;
+                  const parsedEditRubric = rubricScoresFromDraft(editLogForm.rubric);
+                  const editTotal = parsedEditRubric ? sumRubricScores(parsedEditRubric) : null;
+                  return (
+                    <div className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
+                          <ScoreStepper
+                            key={item.key}
+                            allowEmpty
+                            preserveInput
+                            min={0}
+                            max={item.max}
+                            step={0.5}
+                            label={<span className="text-xs">{item.label}</span>}
+                            hint={`满分 ${item.max} 分`}
+                            placeholder="未评分"
+                            value={editLogForm.rubric[item.key]}
+                            onChange={(v) =>
+                              setEditLogForm({
+                                ...editLogForm,
+                                rubric: { ...editLogForm.rubric, [item.key]: v },
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
+                      <div className="surface-card flex flex-wrap items-center justify-between gap-2 rounded-xl border border-(--border-subtle) px-3 py-2 text-xs">
+                        <span className="font-semibold text-secondary">分项合计（自动计算）</span>
+                        {editTotal !== null ? (
+                          <strong className="text-sm tabular-nums">合计 {editTotal} / 100 分</strong>
+                        ) : (
+                          <span className="text-muted">已填 {filledCount}/5 项</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })() : (
+                  <ScoreStepper
+                    allowEmpty
+                    preserveInput
+                    min={0}
+                    max={100}
+                    label={<span className="text-xs">内部评分</span>}
+                    placeholder="未评分"
+                    value={editLogForm.score === "" ? "" : Number(editLogForm.score)}
+                    onChange={(v) => setEditLogForm({ ...editLogForm, score: v === "" ? "" : String(v) })}
+                    quickValues={[
+                      { label: "80", value: 80 },
+                      { label: "90", value: 90 },
+                      { label: "95", value: 95 },
+                    ]}
+                  />
+                )}
+                <SelectField
+                  label="请团队协助"
+                  value={editLogForm.assistType}
+                  onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
+                >
+                  <option value="">暂不需要</option>
+                  {MENTOR_ASSIST_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            </fieldset>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setEditLogTarget(null)}
-                className="btn-secondary rounded-xl px-4 py-2 text-sm cursor-pointer"
+                disabled={editLogSaving}
+                onClick={() => { setEditLogTarget(null); setEditLogErr(""); }}
+                className="btn-secondary rounded-xl px-4 py-2 text-sm cursor-pointer disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                disabled={editLogSaving}
+                className="btn-primary-glow px-5 py-2 rounded-xl text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                保存修订
+                {editLogSaving ? "保存中…" : "保存修订"}
               </button>
             </div>
           </form>
@@ -1374,12 +1658,20 @@ export default function MentorWorkbenchPage() {
             <p className="text-sm text-secondary">现在切换会丢弃这份草稿。你可以先留下来写完并保存。</p>
             <div className="flex flex-wrap justify-end gap-2">
               <button type="button" autoFocus className="btn-secondary rounded-xl px-4 py-2 text-sm"
-                onClick={() => { setPendingSwitch(null); setMentorTab("quick"); }}>
+                onClick={() => {
+                  setPendingSwitch(null);
+                  if (!activeVisible || menteeFocus === "reply") {
+                    setMenteeQuery("");
+                    setMenteeFocus("all");
+                  }
+                  setMentorTab("quick");
+                  chooseTeacher(owner);
+                }}>
                 继续填写
               </button>
               <button type="button" className="surface-danger-soft rounded-xl border px-4 py-2 text-sm"
                 onClick={() => {
-                  if (quickSending.current) return;
+                  if (quickSending.current || replySaving) return;
                   setDraft(null);
                   setPendingSwitch(null);
                   pendingSwitch.proceed();

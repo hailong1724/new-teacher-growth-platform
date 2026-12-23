@@ -146,7 +146,7 @@ interface ContestScoreRow {
   improvements: string;
 }
 
-type CampReceipt = { enrolled?: number; unchanged?: number; skipped?: number; recipient?: string };
+type CampReceipt = { enrolled?: number; unchanged?: number; skipped?: number; recipient?: string; camp?: { id?: string } };
 
 interface CampData {
   ownOnly: boolean;
@@ -196,11 +196,11 @@ function contestDraft(teacherId = "", mine?: ContestScoreRow) {
 }
 
 const TABS = [
+  { key: "roster", label: "全员参训总表", icon: Users },
   { key: "schedule", label: "课表与签到", icon: CalendarCheck },
-  { key: "points", label: "积分与小卖部", icon: ShoppingBag },
-  { key: "redemptions", label: "兑换记录", icon: Ticket },
   { key: "contest", label: "结营赛课", icon: Award },
   { key: "overview", label: "总览统计", icon: Trophy },
+  { key: "rewards", label: "积分兑换（选配）", icon: ShoppingBag },
 ] as const;
 
 const TEAM_OPTIONS = ["笃行一队", "笃行二队", "蓄力一队", "蓄力二队"];
@@ -254,8 +254,10 @@ export default function OnboardingCampPage() {
   const [data, setData] = useState<CampData | null>(null);
   const [configuredProjects, setConfiguredProjects] = useState<string[]>([]);
   const [campId, setCampId] = useState("");
-  const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("schedule");
+  const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("roster");
   const [loadState, setLoadState] = useState<"loading" | "ready" | "denied" | "failed">("loading");
+  const [refreshing, setRefreshing] = useState(false);
+  const hasDataRef = useRef(false);
   const campRequest = useRef({ version: 0, target: "" });
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -301,6 +303,9 @@ export default function OnboardingCampPage() {
   const [attendancePage, setAttendancePage] = useState(1);
   const [leaderboardSearch, setLeaderboardSearch] = useState("");
   const [leaderboardPage, setLeaderboardPage] = useState(1);
+  const [rosterSearch, setRosterSearch] = useState("");
+  const [rosterTeam, setRosterTeam] = useState("全部");
+  const [rewardsView, setRewardsView] = useState<"points" | "redemptions">("points");
   const [showBatchCheckin, setShowBatchCheckin] = useState(false);
 
   const [showPointForm, setShowPointForm] = useState(false);
@@ -323,7 +328,7 @@ export default function OnboardingCampPage() {
   const [reflectionText, setReflectionText] = useState("");
   const [confirmTask, setConfirmTask] = useState<Observation | null>(null);
   const [obsComment, setObsComment] = useState<Record<string, string>>({});
-  const [confirmForm, setConfirmForm] = useState({ awardPoints: true });
+  const [confirmForm, setConfirmForm] = useState({ awardPoints: false });
 
   const [redeemTarget, setRedeemTarget] = useState<OnboardingRedemptionItem | null>(null);
   const [redeemForm, setRedeemForm] = useState({
@@ -341,7 +346,11 @@ export default function OnboardingCampPage() {
       const qs = targetCampId ? `?campId=${encodeURIComponent(targetCampId)}` : "";
       const request = { version: campRequest.current.version + 1, target: targetCampId || "" };
       campRequest.current = request;
-      setLoadState("loading");
+      if (!hasDataRef.current) {
+        setLoadState("loading");
+      } else {
+        setRefreshing(true);
+      }
       try {
         const [res, cfgRes] = await Promise.all([
           fetch(`/api/onboarding-camp${qs}`),
@@ -349,7 +358,9 @@ export default function OnboardingCampPage() {
         ]);
         if (request !== campRequest.current) return;
         if (res.status === 401 || res.status === 403) {
+          hasDataRef.current = false;
           setLoadState("denied");
+          setRefreshing(false);
           return;
         }
         if (!res.ok) throw new Error("camp");
@@ -362,11 +373,25 @@ export default function OnboardingCampPage() {
         if (Array.isArray(cfg?.projects) && cfg.projects.length > 0) {
           setConfiguredProjects(cfg.projects);
         }
+        hasDataRef.current = true;
         setData(d);
+        if (d.ownOnly) {
+          setTab((prev) => (prev === "roster" || prev === "overview" ? "schedule" : prev));
+        }
         setCampId(d.activeCamp?.id || "");
         setLoadState("ready");
       } catch {
-        if (request === campRequest.current) setLoadState("failed");
+        if (request === campRequest.current) {
+          if (!hasDataRef.current) {
+            setLoadState("failed");
+          } else {
+            setErr("刷新失败，已保留当前页面内容，请稍后重试。");
+          }
+        }
+      } finally {
+        if (request === campRequest.current) {
+          setRefreshing(false);
+        }
       }
     },
     []
@@ -377,12 +402,29 @@ export default function OnboardingCampPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!showEnroll) return;
+    setEnrollIds([]);
+  }, [campId]);
+
+  useEffect(() => {
+    setRosterSearch("");
+    setRosterTeam("全部");
+    setRewardsView("points");
+  }, [campId]);
+
+  useEffect(() => {
+    if (!showEnroll) {
+      setEnrollIds([]);
+      return;
+    }
     setEnrollSearch("");
     setEnrollStageFilter("all");
   }, [showEnroll]);
 
-  const post = async (payload: Record<string, unknown>, okMsg: string | ((d: CampReceipt) => string)): Promise<boolean> => {
+  const post = async (
+    payload: Record<string, unknown>,
+    okMsg: string | ((d: CampReceipt) => string),
+    resolveNextCampId?: (d: CampReceipt) => string | undefined
+  ): Promise<boolean> => {
     setBusy(true);
     setMsg("");
     setErr("");
@@ -398,7 +440,8 @@ export default function OnboardingCampPage() {
         return false;
       }
       setMsg(typeof okMsg === "string" ? okMsg : okMsg(d));
-      await load(campId);
+      const nextCampId = resolveNextCampId ? resolveNextCampId(d) : campId;
+      await load(nextCampId);
       return true;
     } catch {
       setErr("未收到操作结果，请先刷新核对，避免重复提交。");
@@ -623,6 +666,20 @@ export default function OnboardingCampPage() {
     safeLeaderboardPage * PAGE_SIZE
   );
 
+  const rosterKeyword = rosterSearch.trim().toLowerCase();
+  const rosterTeams = Array.from(
+    new Set(campers.map((e) => e.teamName).filter((name) => Boolean(name)))
+  );
+  const filteredRoster = enrollments.filter((e) => {
+    if (rosterTeam !== "全部" && e.teamName !== rosterTeam) return false;
+    if (!rosterKeyword) return true;
+    return (
+      e.teacherName.toLowerCase().includes(rosterKeyword) ||
+      e.teamName.toLowerCase().includes(rosterKeyword) ||
+      (e.mentorName || "").toLowerCase().includes(rosterKeyword)
+    );
+  });
+
   const enrollKeyword = enrollSearch.trim().toLowerCase();
   const filteredEligibleTeachers = (data?.eligibleTeachers || [])
     .filter((t) => {
@@ -703,7 +760,11 @@ export default function OnboardingCampPage() {
     if (busy) return;
     const ok =
       campEditMode === "create"
-        ? await post({ action: "create_camp", ...campForm }, "营期已创建")
+        ? await post(
+            { action: "create_camp", ...campForm },
+            "营期已创建",
+            (d) => d.camp?.id || campId
+          )
         : await patch({ action: "update_camp", campId, ...campForm }, "营期已更新");
     if (ok) setShowCampModal(false);
   };
@@ -803,7 +864,7 @@ export default function OnboardingCampPage() {
     );
     if (ok) {
       setConfirmTask(null);
-      setConfirmForm({ awardPoints: true });
+      setConfirmForm({ awardPoints: false });
     }
   };
 
@@ -927,7 +988,15 @@ export default function OnboardingCampPage() {
             allowAll={false}
             projectFilter="全部"
             ariaLabel="切换岗前营期"
+            placeholder="搜营期名称（如 秋季二期）或日期"
+            emptyText="未找到匹配的岗前营期，可尝试输入营期名称或开营日期。"
+            selectLabel="请选择岗前营期"
           />
+          {refreshing && (
+            <span role="status" className="text-[11px] font-semibold text-white/85">
+              正在更新…
+            </span>
+          )}
           {(data?.camps || []).length === 0 && (
             <span className="text-xs font-semibold text-white/85">
               暂无岗前营期，可先新建一个营期。
@@ -976,41 +1045,43 @@ export default function OnboardingCampPage() {
           )}
         </div>
 
-        {/* 4-Day Journey stepper: snap strip on mobile, connected steps on desktop */}
-        <ol className="snap-strip gap-2.5 mt-5 lg:gap-3 lg:overflow-x-visible" aria-label="四天营期旅程">
-          {JOURNEY_STEPS.map((step, idx) => {
-            const day = schedule.find((d) => d.dayKey === step.dayKey);
-            const Icon = step.icon;
-            return (
-              <React.Fragment key={step.dayKey}>
-                {idx > 0 && (
-                  <li
-                    aria-hidden="true"
-                    className="mt-[1.85rem] hidden w-3 -mx-1.5 self-start border-t-2 border-dashed border-white/40 lg:block"
-                  />
-                )}
-                <li className="min-w-[13.5rem] max-w-[80vw] rounded-2xl border border-white/20 bg-(--surface-card)/10 px-3.5 py-3 lg:min-w-0 lg:flex-1 lg:text-center">
-                  <div className="flex items-center gap-2.5 lg:flex-col lg:gap-2">
-                    <span className="grid size-9 shrink-0 place-items-center rounded-full border border-white/35 bg-[color-mix(in_oklab,white_22%,var(--brand-color))] shadow-sm lg:mx-auto">
-                      <Icon className="w-4 h-4" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0 lg:w-full">
-                      <div className="text-sm font-extrabold leading-tight">
-                        {idx + 1}. {step.title}
-                        <span className="ml-1.5 text-[10px] font-semibold text-white/70">
-                          {`第 ${idx + 1} 天`}
-                        </span>
-                      </div>
-                      <div className="text-[11px] leading-snug text-white/85 mt-0.5">
-                        {day ? day.theme : step.hint}
+        {/* Dynamic Journey stepper matched to current camp schedule */}
+        {schedule.length > 0 && (
+          <ol className="snap-strip gap-2.5 mt-5 lg:gap-3 lg:overflow-x-visible" aria-label={`共 ${schedule.length} 天营期旅程`}>
+            {schedule.map((day, idx) => {
+              const style = JOURNEY_STEPS[idx % JOURNEY_STEPS.length];
+              const Icon = style.icon;
+              return (
+                <React.Fragment key={day.dayKey}>
+                  {idx > 0 && (
+                    <li
+                      aria-hidden="true"
+                      className="mt-[1.85rem] hidden w-3 -mx-1.5 self-start border-t-2 border-dashed border-white/40 lg:block"
+                    />
+                  )}
+                  <li className="min-w-[13.5rem] max-w-[80vw] rounded-2xl border border-white/20 bg-(--surface-card)/10 px-3.5 py-3 lg:min-w-0 lg:flex-1 lg:text-center">
+                    <div className="flex items-center gap-2.5 lg:flex-col lg:gap-2">
+                      <span className="grid size-9 shrink-0 place-items-center rounded-full border border-white/35 bg-[color-mix(in_oklab,white_22%,var(--brand-color))] shadow-sm lg:mx-auto">
+                        <Icon className="w-4 h-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 lg:w-full">
+                        <div className="text-sm font-extrabold leading-tight">
+                          {day.title || `第 ${idx + 1} 天`}
+                          <span className="ml-1.5 text-[10px] font-semibold text-white/70">
+                            {day.dateLabel ? `${day.dateLabel}` : `第 ${idx + 1} 天`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] leading-snug text-white/85 mt-0.5">
+                          {day.theme || style.hint}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </li>
-              </React.Fragment>
-            );
-          })}
-        </ol>
+                  </li>
+                </React.Fragment>
+              );
+            })}
+          </ol>
+        )}
       </div>
 
       {err && !confirmModal && !showBatchCheckin && (
@@ -1048,10 +1119,26 @@ export default function OnboardingCampPage() {
           {ownOnly ? (
             <p className="text-sm text-secondary">这里仅显示你自己的记录，积分和赛课成绩不作全营排名。</p>
           ) : (
-            <ScopeFilterBar
-              projects={availableProjects} projectValue={project} projectCounts={projectCounts}
-              onProjectChange={setProject} onResetAll={resetScope} allowCohortGroup={false}
-            />
+            <div className="space-y-2.5">
+              {project !== "全部" && (
+                <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs">
+                  <span className="font-semibold">
+                    当前按「{project}」项目筛选营员、积分与赛课记录
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setProject("全部")}
+                    className="btn-secondary px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer"
+                  >
+                    切回全部项目
+                  </button>
+                </div>
+              )}
+              <ScopeFilterBar
+                projects={availableProjects} projectValue={project} projectCounts={projectCounts}
+                onProjectChange={setProject} onResetAll={resetScope} allowCohortGroup={false}
+              />
+            </div>
           )}
           {/* Tabs */}
           <SegmentedTabs
@@ -1059,12 +1146,169 @@ export default function OnboardingCampPage() {
             ariaLabel="岗前训练营模块"
             value={tab}
             onChange={setTab}
-            options={TABS.filter(t => !ownOnly || t.key !== "overview").map((t) => ({
+            options={TABS.filter(t => !ownOnly || (t.key !== "overview" && t.key !== "roster")).map((t) => ({
               value: t.key,
               label: t.label,
               icon: <t.icon className="w-3.5 h-3.5" aria-hidden="true" />,
             }))}
           />
+
+          {/* 全员参训总表 */}
+          {tab === "roster" && !ownOnly && (
+            <BentoCard className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                  <Users className="h-4 w-4 text-brand" aria-hidden="true" />
+                  全员参训总表
+                </h2>
+                <span className="text-[11px] text-muted">
+                  共 {filteredRoster.length} / {enrollments.length} 位营员 · 出勤列按当前营期日程动态生成
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={rosterSearch}
+                    onChange={(e) => setRosterSearch(e.target.value)}
+                    aria-label="搜索营员姓名、战队或导师"
+                    placeholder="搜索营员姓名、战队或导师"
+                    className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                  />
+                </div>
+                <SelectField
+                  aria-label="按战队筛选营员"
+                  value={rosterTeam}
+                  onChange={(e) => setRosterTeam(e.target.value)}
+                  wrapperClassName="max-w-full"
+                  className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+                >
+                  <option value="全部">全部战队</option>
+                  {rosterTeams.map((team) => (
+                    <option key={team} value={team}>
+                      {team}
+                    </option>
+                  ))}
+                </SelectField>
+                <SelectField
+                  aria-label="按项目筛选营员"
+                  value={project}
+                  onChange={(e) => setProject(e.target.value)}
+                  wrapperClassName="max-w-full"
+                  className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+                >
+                  <option value="全部">全部项目</option>
+                  {availableProjects.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+              {enrollments.length === 0 ? (
+                <EmptyState
+                  compact
+                  illustration="caught-up"
+                  title="暂无营员"
+                  description={canManage ? "点击「添加新师入营」批量入营" : "等待运营批量入营"}
+                />
+              ) : filteredRoster.length === 0 ? (
+                <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
+                  没有找到匹配的营员，可换一个姓名、战队或项目试试。
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[860px] text-xs">
+                    <thead>
+                      <tr className="border-b border-(--border-subtle) text-left text-secondary">
+                        <th className="py-2 pr-3 font-bold">姓名</th>
+                        <th className="py-2 pr-3 font-bold">项目</th>
+                        <th className="py-2 pr-3 font-bold">战队</th>
+                        {schedule.map((day, idx) => (
+                          <th key={day.dayKey} className="py-2 pr-3 text-center font-bold">
+                            <span className="block">第 {idx + 1} 天</span>
+                            <span className="block text-[10px] font-normal text-muted">
+                              {attendanceDate(camp, schedule, day.dayKey) || "日期待核对"}
+                            </span>
+                          </th>
+                        ))}
+                        <th className="py-2 pr-3 text-right font-bold">总积分</th>
+                        <th className="py-2 pr-3 text-center font-bold">已确认听课</th>
+                        <th className="py-2 pr-3 text-right font-bold">赛课均分</th>
+                        <th className="py-2 font-bold">奖项</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredRoster.map((e) => (
+                        <tr key={e.id} className="border-b border-(--border-subtle) last:border-b-0">
+                          <td className="py-2.5 pr-3">
+                            <Link
+                              href={`/teachers/${e.teacherId}`}
+                              className="font-bold text-(--page-text) hover:text-brand hover:underline"
+                            >
+                              {e.teacherName}
+                            </Link>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <ProjectBadge project={e.teacherProject} size="xs" />
+                          </td>
+                          <td className="py-2.5 pr-3 font-semibold text-secondary">{e.teamName}</td>
+                          {schedule.map((day) => {
+                            const status = e.attendance[day.dayKey] || "待签到";
+                            return (
+                              <td key={day.dayKey} className="py-2.5 pr-3 text-center">
+                                {status === "已签到" ? (
+                                  <StatusBadge
+                                    tone="success"
+                                    label="已签到"
+                                    icon={<CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+                                  />
+                                ) : (
+                                  <span
+                                    className={
+                                      status === "待签到"
+                                        ? "text-muted"
+                                        : "font-semibold text-(--warm-text)"
+                                    }
+                                  >
+                                    {status}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="py-2.5 pr-3 text-right font-extrabold tabular-nums text-brand">
+                            {e.totalEarned}
+                          </td>
+                          <td className="py-2.5 pr-3 text-center font-semibold tabular-nums">
+                            {e.confirmedObservations}
+                          </td>
+                          <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">
+                            {e.avgContestScore == null ? "—" : e.avgContestScore}
+                          </td>
+                          <td className="py-2.5">
+                            {e.contestAwards.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {e.contestAwards.map((award) => (
+                                  <StatusBadge key={award} tone="warm" label={award} />
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </BentoCard>
+          )}
 
           {/* 课表与签到 */}
           {tab === "schedule" && (
@@ -1342,7 +1586,7 @@ export default function OnboardingCampPage() {
                               onClick={() => {
                                 setErr("");
                                 setConfirmTask(o);
-                                setConfirmForm({ awardPoints: true });
+                                setConfirmForm({ awardPoints: false });
                               }}
                               className="btn-primary-glow px-3 py-1.5 rounded-lg font-bold cursor-pointer"
                             >
@@ -1539,9 +1783,24 @@ export default function OnboardingCampPage() {
             </div>
           )}
 
-          {/* 积分与小卖部 */}
-          {tab === "points" && (
-            <div className="space-y-5">
+          {/* 积分兑换（选配） */}
+          {tab === "rewards" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <SegmentedTabs<"points" | "redemptions">
+                  size="sm"
+                  ariaLabel="积分兑换内容切换"
+                  value={rewardsView}
+                  onChange={setRewardsView}
+                  options={[
+                    { value: "points", label: "积分与小卖部" },
+                    { value: "redemptions", label: "兑换记录" },
+                  ]}
+                />
+                <span className="text-xs text-secondary">积分兑换为可选活动，按需查看即可。</span>
+              </div>
+              {rewardsView === "points" && (
+                <div className="space-y-5">
               {openCamp && (canManage || (isMentorRole && can("record_mentorship"))) && enrollments.length > 0 && (
                 <div className="surface-brand-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs">
                   <span className="font-semibold">
@@ -1568,18 +1827,26 @@ export default function OnboardingCampPage() {
                   )}
                 </div>
               )}
+              {!canManage && !myEnrollment && (
+                <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+                  当前为只读预览：仅在营新师本人或营期统筹可办理积分兑换。
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
                 {catalog.map((item) => {
                   const ItemIcon = CATALOG_ICONS[item.key] || Gift;
-                  const blocked = !canManage && redeemBlocked(item.key, myTeacherId);
-                  const affordable =
-                    myEnrollment != null && myEnrollment.availablePoints >= item.unitCost;
-                  const eligible =
-                    myEnrollment != null && myEnrollment.totalEarned >= item.minEarned;
+                  const isReadOnlyShop = !canManage && !myEnrollment;
+                  const blocked = !canManage && myEnrollment != null && redeemBlocked(item.key, myTeacherId);
+                  const earnedShortfall =
+                    myEnrollment != null ? Math.max(0, item.minEarned - myEnrollment.totalEarned) : 0;
+                  const availableShortfall =
+                    myEnrollment != null ? Math.max(0, item.unitCost - myEnrollment.availablePoints) : 0;
+                  const notEligible = myEnrollment != null && earnedShortfall > 0;
+                  const notAffordable = myEnrollment != null && availableShortfall > 0;
                   return (
                     <BentoCard
                       key={item.key}
-                      interactive={!blocked}
+                      interactive={!blocked && !isReadOnlyShop}
                       tone={item.key === "pass_card" ? "warm" : "default"}
                       className="space-y-2 flex flex-col"
                     >
@@ -1595,37 +1862,54 @@ export default function OnboardingCampPage() {
                       <div className="font-bold text-sm leading-snug">{item.name}</div>
                       <div className="text-[11px] text-secondary leading-relaxed flex-1">{item.note}</div>
                       <div className="flex flex-wrap gap-1.5">
-                        {blocked ? (
+                        {isReadOnlyShop ? (
+                          item.minEarned > 0 ? (
+                            <StatusBadge tone="neutral" label={`需累计 ≥ ${item.minEarned} 分`} />
+                          ) : (
+                            <StatusBadge tone="neutral" label="仅查看" />
+                          )
+                        ) : blocked ? (
                           <StatusBadge tone="warm" label="已持有" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
-                        ) : myEnrollment != null && !eligible ? (
-                          <StatusBadge tone="warm" label={`需累计 ≥ ${item.minEarned} 分`} />
-                        ) : myEnrollment != null && !affordable ? (
-                          <StatusBadge tone="neutral" label={`可用 ${myEnrollment.availablePoints} 分`} />
+                        ) : notEligible ? (
+                          <StatusBadge tone="warm" label={`需累计 ≥ ${item.minEarned} 分（差 ${earnedShortfall} 分）`} />
+                        ) : notAffordable ? (
+                          <StatusBadge tone="neutral" label={`可用 ${myEnrollment.availablePoints} 分（差 ${availableShortfall} 分）`} />
                         ) : (
                           <StatusBadge tone="success" label="可兑换" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setErr("");
-                          setRedeemTarget(item);
-                          setRedeemForm({
-                            teacherId: myEnrollment ? myTeacherId : "",
-                            quantity: 1,
-                            windowLabel: windows[0] || "",
-                            note: "",
-                          });
-                        }}
-                        disabled={
-                          !openCamp || enrollments.length === 0 ||
-                          (!canManage && !myEnrollment) ||
-                          (!canManage && redeemBlocked(item.key, myTeacherId))
-                        }
-                        className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40"
-                      >
-                        {!openCamp ? "已结营" : blocked ? "已持有" : canManage ? "帮 TA 兑换" : "兑换"}
-                      </button>
+                      {!isReadOnlyShop && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErr("");
+                            setRedeemTarget(item);
+                            setRedeemForm({
+                              teacherId: myEnrollment ? myTeacherId : "",
+                              quantity: 1,
+                              windowLabel: windows[0] || "",
+                              note: "",
+                            });
+                          }}
+                          disabled={
+                            !openCamp || enrollments.length === 0 ||
+                            (!canManage && (blocked || notEligible || notAffordable))
+                          }
+                          className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {!openCamp
+                            ? "已结营"
+                            : blocked
+                              ? "已持有"
+                              : canManage
+                                ? "帮 TA 兑换"
+                                : notEligible
+                                  ? `累计差 ${earnedShortfall} 分`
+                                  : notAffordable
+                                    ? `还差 ${availableShortfall} 分`
+                                    : "兑换"}
+                        </button>
+                      )}
                     </BentoCard>
                   );
                 })}
@@ -1677,11 +1961,11 @@ export default function OnboardingCampPage() {
                   </div>
                 )}
               </BentoCard>
-            </div>
-          )}
+                </div>
+              )}
 
-          {tab === "redemptions" && (
-            <div className="space-y-5">
+              {rewardsView === "redemptions" && (
+                <div className="space-y-5">
               <BentoCard className="space-y-3">
                 <h2 className="font-bold text-sm flex items-center gap-1.5">
                   <ShoppingBag className="w-4 h-4 text-brand" aria-hidden="true" /> 兑换记录
@@ -1756,6 +2040,8 @@ export default function OnboardingCampPage() {
                   </div>
                 )}
               </BentoCard>
+                </div>
+              )}
             </div>
           )}
 
@@ -2140,7 +2426,7 @@ export default function OnboardingCampPage() {
       </ModalPortal>
 
       {/* 添加新师入营 */}
-      <ModalPortal open={showEnroll} onClose={() => !busy && setShowEnroll(false)} maxWidth="max-w-lg">
+      <ModalPortal open={showEnroll} onClose={() => { if (!busy) { setShowEnroll(false); setEnrollIds([]); } }} maxWidth="max-w-lg">
         <form onSubmit={handleEnroll} className="space-y-4 text-xs">
           <h2 className="text-base font-extrabold">批量添加新师</h2>
           {err && <p className="surface-danger-soft rounded-xl p-3" role="alert">{err}</p>}
@@ -2157,7 +2443,7 @@ export default function OnboardingCampPage() {
               ))}
             </SelectField>
             <p className="self-end text-xs leading-5 text-secondary">
-              可以提前安排入营，新师仍显示为「{displayStageLabel("待入职")}」。办理入职时，仍在营的新师将进入「{displayStageLabel("岗前培训中")}」。
+              本轮录用确认后可以提前安排入营，新师仍显示为「{displayStageLabel("待入职")}」。办理入职时，仍在营的新师将进入「{displayStageLabel("岗前培训中")}」。
             </p>
           </div>
           <div className="space-y-2">
@@ -2252,7 +2538,7 @@ export default function OnboardingCampPage() {
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowEnroll(false)}
+              onClick={() => { setShowEnroll(false); setEnrollIds([]); }}
               className="btn-secondary px-4 py-2 rounded-xl font-semibold"
             >
               取消

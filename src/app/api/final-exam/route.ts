@@ -84,9 +84,21 @@ export async function POST(req: NextRequest) {
         !hasCompleteRubric({ teachingContent, teachingForm, teachingState })) {
       return NextResponse.json({ error: "请核对评委姓名，并为教学内容、形式和状态各选择一项评级" }, { status: 400 });
     }
+    if (!["通过", "不通过", "跨项目转岗推荐"].includes(result)) {
+      return NextResponse.json({ error: "请明确选择评委建议，三项评级仅供参考" }, { status: 400 });
+    }
+    if ((grade != null && !["", "A", "B+", "B", "B-", "C"].includes(grade)) ||
+        (examRole != null && !["", "主班", "配班", "转岗评估"].includes(examRole))) {
+      return NextResponse.json({ error: "请核对等级和建议岗位" }, { status: 400 });
+    }
+    const target = typeof transferProject === "string" ? transferProject.trim() : "";
+    if (result === "跨项目转岗推荐" && (!target || target === teacher.project)) {
+      return NextResponse.json({ error: "请选择与当前项目不同的转入项目" }, { status: 400 });
+    }
+    const reason = typeof overrideReason === "string" ? overrideReason.trim() : "";
     const rule = evaluateFinalExamRule(teachingContent, teachingForm, teachingState);
 
-    if (!rule.passed && result !== "不通过" && !String(overrideReason || "").trim()) {
+    if (!rule.passed && result !== "不通过" && !reason) {
       return NextResponse.json(
         { error: "当前三项评级不符合通过标准，若需特批通过/转岗请填写特批理由" },
         { status: 400 }
@@ -97,15 +109,15 @@ export async function POST(req: NextRequest) {
       round: scope.round,
       drawGroup: teacher.drawGroup || teacher.project || "素养综合组",
       drawOrder: teacher.drawOrder || 1,
-      examRole: examRole || teacher.classRole || "主班",
+      examRole: examRole || "",
       teachingContent,
       teachingForm,
       teachingState,
       rulePassed: rule.passed,
-      grade: grade || (rule.passed ? "B+" : "C"),
-      result: result || (rule.passed ? "通过" : "不通过"),
-      transferProject: result === "跨项目转岗推荐" ? transferProject || null : null,
-      overrideReason: String(overrideReason || "").trim(),
+      grade: grade || "",
+      result,
+      transferProject: result === "跨项目转岗推荐" ? target : null,
+      overrideReason: reason,
       strengths: strengths || "",
       improvements: improvements || "",
     };
@@ -455,12 +467,11 @@ export async function PATCH(req: NextRequest) {
 
     // 兼容旧版「跨项目转岗」和最新「通过 + 附带转岗」
     const normalizedDecision = decision === "跨项目转岗" ? "通过" : decision;
-    const suggestedProj =
-      decision === "跨项目转岗"
-        ? String(finalProject || "")
-        : finalProject && finalProject !== existing.project
-          ? String(finalProject)
-          : "";
+    const project = typeof finalProject === "string" ? finalProject.trim() : "";
+    const suggestedProj = project !== existing.project ? project : "";
+    if ((decision === "跨项目转岗" && !suggestedProj) || (finalProject != null && typeof finalProject !== "string")) {
+      return NextResponse.json({ error: "转岗须明确选择不同的目标项目" }, { status: 400 });
+    }
 
     if (!["通过", "二培", "不通过"].includes(normalizedDecision)) {
       return NextResponse.json({ error: "终试结论仅支持「通过 / 二培 / 不通过」" }, { status: 400 });
@@ -477,7 +488,7 @@ export async function PATCH(req: NextRequest) {
       trainingRound:body.trainingRound, cohortId:body.cohortId,
       observedAt:body.observedAt, decisionVersion:body.decisionVersion,
       decision: normalizedDecision as "通过" | "二培" | "不通过",
-      comment: String(note || ""),
+      comment: typeof note === "string" ? note : "",
       finalClassRole,
       suggestedTransferProject: suggestedProj,
     });

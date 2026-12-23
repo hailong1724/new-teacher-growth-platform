@@ -1,5 +1,6 @@
 "use client";
 import { EmptyState, InfoTip, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import {useEffect,useState} from "react";
 import {Play, BookmarkPlus} from "lucide-react";
 import {courses,dimensions as items} from "@/lib/practice";
@@ -11,9 +12,13 @@ type Plan={name:string;id:string;config:Study};
 type Catalog={projects:string[];roles:string[];plans:Plan[]};
 const input="input-refined mt-1.5 block w-full min-w-0 px-3 py-2.5 text-sm";
 const endpoint="/api/analytics/research";
-export function ResearchCenter(){
+export function ResearchCenter({ defaultOpen = true }: { defaultOpen?: boolean } = {}){
+  const { effectiveProject } = useProjectScope();
   const [catalog,setCatalog]=useState<Catalog>({projects:[],roles:[],plans:[]});
-  const [c,set]=useState(defaults);
+  const [c,set]=useState<Study>(()=>({
+    ...defaults,
+    project: effectiveProject && effectiveProject !== "全部" ? effectiveProject : "",
+  }));
   const [name,setName]=useState("");
   const [id,select]=useState("");
   const [result,show]=useState<StudyResult|CoverageResult>();
@@ -33,6 +38,16 @@ export function ResearchCenter(){
     }).catch(()=>{if(!abort.signal.aborted)fail("专题列表暂不可用，请检查权限或重试。");});
     return ()=>abort.abort();
   },[reload]);
+  useEffect(()=>{
+    const scoped = effectiveProject && effectiveProject !== "全部" ? effectiveProject : "";
+    const nextProject =
+      scoped && catalog.projects.length > 0 && !catalog.projects.includes(scoped) ? "" : scoped;
+    set(prev=>{
+      if(prev.project===nextProject) return prev;
+      return {...prev,project:nextProject};
+    });
+    show(undefined);
+  },[effectiveProject,catalog.projects]);
   function change(patch:Partial<Study>){
     set({...c,...patch,...(patch.axis==="preservice_evidence"?{goal:"exit",days:90,months:3,anchor:"入职"}:{})});show(undefined);fail("");notify("");
   }
@@ -63,8 +78,8 @@ export function ResearchCenter(){
     return <label className="min-w-0 text-secondary text-sm font-medium">{label}<input type="number" min={key==="threshold"?0:key==="months" && sustained?2:key==="days" && early?15:1} max={max} step={key==="threshold"?"any":1}
       aria-label={label} value={Number.isNaN(c[key])?"":c[key]} onChange={e=>change({[key]:e.target.valueAsNumber})} className={input}/></label>;
   }
-  return <SmoothDisclosure defaultOpen={false} className="card-surface min-w-0 scroll-mt-24 p-4 sm:p-5" id="research"
-    summary={<span className="text-brand font-bold">进阶专题探索：自定义条件对比各组新师表现（默认收起，按需展开）</span>}>
+  return <SmoothDisclosure defaultOpen={defaultOpen} className="card-surface min-w-0 scroll-mt-24 p-4 sm:p-5" id="research"
+    summary={<span className="text-brand font-bold">{defaultOpen ? "进阶专题探索：自定义条件对比各组新师表现" : "进阶专题探索：自定义条件对比各组新师表现（默认收起，按需展开）"}</span>}>
     <fieldset disabled={busy} className="mt-4 min-w-0 space-y-4 text-xs text-secondary">
       <div className="grid gap-3 sm:grid-cols-2">
         <SelectField label="我的专题" wrapperClassName="min-w-0" className="text-sm" value={id} onChange={e=>load(e.target.value)}>

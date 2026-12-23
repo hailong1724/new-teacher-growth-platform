@@ -1,4 +1,6 @@
 import { CHURN_STAGES, parseStringListJson } from "./domain";
+import { businessDate, isCalendarDate } from "./retention";
+import { teacherReviewProgress } from "./probation-schedule";
 import { displayStageLabel } from "./ui-copy";
 
 export type TeacherGrowthBoardAudience = "teacher" | "staff";
@@ -6,6 +8,8 @@ export type TeacherGrowthBoardAudience = "teacher" | "staff";
 export type GrowthDimensionTone = "growth" | "brand" | "warm" | "danger" | "neutral";
 
 export type GrowthExamRecord = {
+  isCurrent?: boolean;
+  masked?: boolean;
   round?: number;
   judgeName?: string;
   grade?: string;
@@ -28,6 +32,7 @@ export type TeacherGrowthBoardInput = {
   onboardDate?: string | null;
   onboardWeeks?: number | null;
   mentorName?: string | null;
+  growthEvidence?: { received: boolean; taught: boolean };
   cohort?: { name?: string | null; status?: string | null } | null;
   learningScores?: {
     points?: number | null;
@@ -103,7 +108,6 @@ const LEVEL_RANK: Record<RubricLevel, number> = {
 const PRE_SERVICE_STAGES = ["待入营", "职前培训中", "二培待分班"];
 const ADMISSION_STAGES = ["待总监审批", "待人力核验", "待校长终审", "待入职"];
 const ONBOARDED_STAGES = ["岗前培训中", "项目试用期", "独立阶段"];
-const PRE_ONBOARDED_PROBATION_STATUSES = ["待主管审批", "待复核", "延期观察中", "已锁定", "已退回重评"];
 const EMPTY_VALUES = "暂未录入，待补充";
 
 // 只在反馈文本汇总时过滤明显不适合展示的内部/生硬词，避免把底层字段原样带到界面。
@@ -302,8 +306,8 @@ function journeyGoalFor(stage: string, teacherLabel: string): string {
   if (stage === "二培待分班") return "复盘上一轮重点，等待下一轮培训安排";
   if (ADMISSION_STAGES.includes(stage)) return "终试已完成，安心等待入职审核结果";
   if (stage === "岗前培训中") return "熟悉校区与班级情况，把首课准备扎实";
-  if (stage === "项目试用期") return "结合带教建议打磨课堂，稳步迈向顺利转正";
-  if (stage === "独立阶段") return "已顺利转正进入独立带班阶段，持续沉淀课堂口碑";
+  if (stage === "项目试用期") return "结合带教建议打磨课堂，稳步迈向独立带班";
+  if (stage === "独立阶段") return "已进入独立带班阶段，持续沉淀课堂口碑";
   if (teacherLabel === "本轮培训已结束") return "本轮培训已结束，回顾收获，有需要随时联系师训老师";
   if (teacherLabel === "试用期已结束") return "试用期已结束，感谢这段成长的付出，档案会继续保留";
   if (teacherLabel === "已离职") return "感谢在岗位上的付出，这里保留了历史成长足迹";
@@ -368,33 +372,22 @@ function buildChecklist(
   const isEndedPreservice = teacherLabel === "本轮培训已结束";
   const isAbandoned = stage === "已放弃入职";
   const mentorAssigned = Boolean(input.mentorName?.trim());
-  const probationSubmitted =
-    Boolean(input.probationReview) && PRE_ONBOARDED_PROBATION_STATUSES.includes(probationStatus);
-  const probationApproved =
-    stage === "独立阶段" ||
-    (stage === "项目试用期" &&
-      !wasOnboarded &&
-      probationStatus === "已锁定" &&
-      (!input.probationReview?.mentorRecommend ||
-        /转正|同意/.test(input.probationReview.mentorRecommend)));
+  const probationApproved = stage === "独立阶段";
 
   const examSource =
     audience === "teacher" ? (input.examFeedback ?? []) : (input.finalExams ?? []);
-  const examPassedByRecord = examSource.some((exam) => exam.result === "通过");
+  const current = currentRoundRecords(examSource.filter(ex => ex.isCurrent !== false && !ex.masked), input.trainingRound);
+  const examPassedByRecord = current.length > 0 && current.every(ex => ex.result === "通过");
   const step0Done =
     isAdmission ||
     isAdmitted ||
     wasOnboarded ||
     (!isPreService && !isEndedPreservice && !isAbandoned &&
       (input.finalDecisionStatus === "通过" || examPassedByRecord));
-  const step1Done = isAdmitted || wasOnboarded;
-  const step2Done =
-    step1Done && (mentorAssigned || stage === "项目试用期" || stage === "独立阶段" || wasOnboarded);
-  const step3Done =
-    stage === "独立阶段" ||
-    wasOnboarded ||
-    (stage === "项目试用期" && probationSubmitted);
-  const step4Done = probationApproved;
+  const step1Done = (isAdmitted || wasOnboarded) && isCalendarDate(input.onboardDate) && input.onboardDate <= businessDate();
+  const step2Done = input.growthEvidence?.received === true;
+  const step3Done = input.growthEvidence?.taught === true;
+  const step4Done = probationApproved && step1Done;
 
   const doneFlags = [step0Done, step1Done, step2Done, step3Done, step4Done];
 
@@ -418,31 +411,32 @@ function buildChecklist(
     {
       key: "mentor",
       label: "导师对接",
-      done: "已与带教导师完成对接",
-      current: "等待安排带教导师，对接后开始带教",
+      done: "导师已确认接收带教资料",
+      current: mentorAssigned ? "已安排导师，等待确认接收带教资料" : "等待安排带教导师",
       pending: "入职并完成导师对接后自动点亮",
     },
     {
       key: "classroom",
-      label: "课堂打磨与带班",
-      done: "已积累课堂打磨与带班记录",
-      current: "结合带教建议打磨课堂，持续积累带班记录",
-      pending: "开始带班授课后，会持续汇总课堂打磨记录",
+      label: "真实授课",
+      done: "项目已确认真实授课经历",
+      current: "暂未收到真实授课记录，可以和导师一起确认安排",
+      pending: "项目确认实际授课后，这里会更新",
     },
     {
       key: "regularization",
-      label: "转正评估通过",
-      done: "已顺利转正，进入独立授课阶段",
-      current:
-        probationStatus === "延期观察中" && input.probationReview?.extendUntil
-          ? `观察至 ${input.probationReview.extendUntil}，按带教建议稳步提升`
-          : "按带教计划积累课堂表现，准备转正评估",
-      pending: "完成课堂打磨与带班评估后水到渠成",
+      label: "独立带班阶段",
+      done: "已进入独立授课与带班阶段",
+      current: probationStatus
+        ? teacherReviewProgress(input.probationReview, stage, businessDate())
+        : "按带教计划积累课堂表现，稳步迈向独立授课",
+      pending: probationStatus && stage === "项目试用期"
+        ? teacherReviewProgress(input.probationReview, stage, businessDate())
+        : "完成带教练习后逐步进入独立带班",
     },
   ];
 
   let currentIndex = doneFlags.findIndex((done) => !done);
-  if (currentIndex === -1) currentIndex = doneFlags.length - 1;
+  if (step4Done || wasOnboarded || isAbandoned) currentIndex = -1;
 
   return hints.map((item, index) => {
     const done = doneFlags[index];
@@ -469,7 +463,7 @@ export function buildTeacherGrowthBoard(
   const examRecords =
     audience === "teacher"
       ? currentRoundRecords(input.examFeedback ?? [], input.trainingRound)
-      : currentRoundRecords(input.finalExams ?? [], input.trainingRound);
+      : currentRoundRecords((input.finalExams ?? []).filter(ex => ex.isCurrent !== false && !ex.masked), input.trainingRound);
 
   const dimensions: GrowthDimension[] = [
     buildExamDimension("教学内容", "teachingContent", examRecords, audience),
@@ -481,7 +475,7 @@ export function buildTeacherGrowthBoard(
   const strengths: string[] = [];
   for (const exam of examRecords) pushUniqueCopy(strengths, exam.strengths);
   for (const log of input.mentorshipLogs ?? []) {
-    if (log.strengths === "已完成今日出勤与磨课打卡") continue;
+    if (log.logType === "新师自打卡") continue;
     pushUniqueCopy(strengths, log.strengths);
   }
   if (canShowMentorComment(input, audience)) {
@@ -495,7 +489,10 @@ export function buildTeacherGrowthBoard(
     if (audience === "teacher" && TEACHER_TAG_BLOCK_PATTERN.test(tag)) continue;
     pushUniqueCopy(focusGaps, tag);
   }
-  for (const log of input.mentorshipLogs ?? []) pushUniqueCopy(focusGaps, log.improvements);
+  for (const log of input.mentorshipLogs ?? []) {
+    if (log.logType === "新师自打卡") continue;
+    pushUniqueCopy(focusGaps, log.improvements);
+  }
 
   return {
     audience,

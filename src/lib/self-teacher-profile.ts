@@ -1,3 +1,26 @@
+import { isCalendarDate } from "./retention";
+
+function ownProgress(value: unknown) {
+  if (!value || typeof value !== "object" || !("status" in value)) return null;
+  const status = value.status;
+  if (typeof status !== "string") return null;
+  const end = "extendUntil" in value ? value.extendUntil : null;
+  return { status, extendUntil: status === "延期观察中" && isCalendarDate(end) ? end : null };
+}
+
+function ownFeedback(value: unknown) {
+  if (!value || typeof value !== "object") return null;
+  const { id, teacherId, logType, courseLevel, strengths, improvements, mentorReply, mentorReplyAt,
+    authorName, authorRole, logDate, createdAt } = value as Record<string, unknown>;
+  const log = value as Record<string, unknown>;
+  return { id, teacherId, logType, courseLevel,
+    unitTopic: typeof log.unitTopic === "string" ? log.unitTopic : "",
+    studyReflection: typeof log.studyReflection === "string" ? log.studyReflection : "",
+    strengths, improvements, mentorReply, mentorReplyAt,
+    authorName, authorRole, logDate, createdAt, score: null, isAlert: false, alertStatus: "",
+    assistType: "", autoAlertReason: "", alertActionNote: "", alertResolvedBy: "", alertResolvedAt: null };
+}
+
 type ProfileViewer = {
   roles?: readonly string[];
   role?: string;
@@ -31,8 +54,12 @@ export function selfTeacherProfile<T extends Record<string, unknown> & { id: str
   viewer: ProfileViewer, profile: T,
 ): T {
   if (!isSelfTeacherProfile(viewer, profile)) return profile;
-  return replacePresent(profile, {
+  const output = replacePresent(profile, {
     assessment: null, finalExams: [], admissionApprovals: [],
+    probationReview: ownProgress(profile.probationReview),
+    probationDecisionVersion: undefined, assignmentLogs: [],
+    mentorshipLogs: Array.isArray(profile.mentorshipLogs) ? profile.mentorshipLogs.map(ownFeedback) : [],
+
     finalDecisionNote: "", finalDecisionBy: "",
     hrVerifyNote: "", hrVerifiedBy: "", hrVerifiedAt: null, hrReviewId: null,
     pendingSupplement: null, hrDispute: null,
@@ -43,5 +70,10 @@ export function selfTeacherProfile<T extends Record<string, unknown> & { id: str
     preService: hideInternalTrainingAssessment(profile.preService),
     enrollments: Array.isArray(profile.enrollments)
       ? profile.enrollments.map(hideInternalTrainingAssessment) : profile.enrollments,
-  }) as T;
+  }) as Record<string, unknown>;
+  // 阶段摘要与训练营原始明细绝不下发给新师本人，即使上层忘记提前移除也在这里兜底。
+  delete output.onboardingEnrollments;
+  delete output.contestScores;
+  delete output.stageSummary;
+  return output as T;
 }

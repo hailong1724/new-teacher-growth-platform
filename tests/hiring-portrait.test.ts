@@ -22,7 +22,10 @@ function makeTeacher(
     channel: "校招",
     isExcellent: false,
     onboardDate: "2026-07-01",
-    churnRecord: null,
+    churnRecord: overrides.stage === "短期离职" || overrides.stage === "常规离职" ? {
+      onboardDate: "2026-07-01", leaveDate: overrides.stage === "短期离职" ? "2026-07-30" : "2026-10-28",
+      tenureDays: overrides.stage === "短期离职" ? 30 : 120, churnWindow: "合成测试",
+    } : null,
     assessment: null,
     ...overrides,
   };
@@ -85,6 +88,7 @@ function buildSyntheticTeachers(): HiringPortraitTeacherInput[] {
 
 test("语言专业 × 在校未毕业的组合集中出现离职，而教育师范稳定转正", () => {
   const result = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: buildSyntheticTeachers(),
     churnRecords: [],
     showSensitiveGpi: false,
@@ -161,6 +165,7 @@ test("开启测评维度后按安全文案展示推荐、适应倾向与分数�
   });
 
   const result = buildHiringPortrait({
+    today: "2026-12-20",
     teachers,
     churnRecords: [],
     showSensitiveGpi: true,
@@ -215,6 +220,7 @@ test("不足 5 人的组合严格隐去不展示，且离职获评优秀不计�
     }),
   ];
   const smallResult = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: smallTeachers,
     churnRecords: [],
     showSensitiveGpi: false,
@@ -229,6 +235,7 @@ test("不足 5 人的组合严格隐去不展示，且离职获评优秀不计�
   );
 
   const mixedResult = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: [...buildSyntheticTeachers(), ...smallTeachers.map((t) => ({ ...t, id: `${t.id}-extra` }))],
     churnRecords: [],
     showSensitiveGpi: false,
@@ -268,6 +275,7 @@ test("未关联档案的历史离职低于 5 条时隐去细分，达标且大�
     }),
   ];
   const smallUnlinked = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: [],
     churnRecords: smallChurns,
     showSensitiveGpi: false,
@@ -304,6 +312,7 @@ test("未关联档案的历史离职低于 5 条时隐去细分，达标且大�
     }),
   ];
   const result = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: [],
     churnRecords: bigChurns,
     showSensitiveGpi: false,
@@ -331,6 +340,7 @@ test("未关联档案的历史离职低于 5 条时隐去细分，达标且大�
   assert.ok(result.hrTakeaways.dataNextSteps.length > 0);
 
   const rich = buildHiringPortrait({
+    today: "2026-12-20",
     teachers: buildSyntheticTeachers().map((t) => ({
       ...t,
       assessment:
@@ -353,4 +363,350 @@ test("未关联档案的历史离职低于 5 条时隐去细分，达标且大�
   for (const banned of ["短离", "口径", "样本量", "淘汰", "GPI心理风险", "留痕", "API", "JSON"]) {
     assert.ok(!serialized.includes(banned), `画像文案不应包含：${banned}`);
   }
+});
+
+test("招聘分组剔除未满观察期和离职日期缺失的档案，不按阶段猜日期", () => {
+  const teachers = [
+    makeTeacher({stage:"短期离职"}),
+    makeTeacher({stage:"短期离职",churnRecord:null}),
+    makeTeacher({onboardDate:null}),
+    ...Array.from({length:4},()=>makeTeacher({onboardDate:"2026-12-19"})),
+  ];
+  const result=buildHiringPortrait({teachers,today:"2026-12-20",churnRecords:[],showSensitiveGpi:false});
+  assert.equal(result.sampleSummary.onboardedCount,6);
+  assert.equal(result.sampleSummary.observedCount,1);
+  assert.equal(result.sampleSummary.shortChurnCount,1);
+  assert.deepEqual(result.patterns,[]);
+});
+
+test("档案批次按完整编号前缀区分，期次相同不混入其他编号，评分按档案计",async()=>{
+  const { selectHiringBatch } = await import("../src/lib/hiring-portrait");
+  const rows = [
+    {candidateCode:"FY27Q1-A",finalExams:[{},{}]}, {candidateCode:"FY27Q1-B",finalExams:[]},
+    {candidateCode:"FY27Q10-C",finalExams:[]}, {candidateCode:"C000",finalExams:[{}]},
+    {candidateCode:"FY27Q2-D",finalExams:[{}]},
+  ];
+  const result=selectHiringBatch(rows,"FY27Q1");
+  assert.deepEqual(result.options,["FY27Q2","FY27Q1"]);
+  assert.deepEqual(result.teachers,rows.slice(0,2));
+  assert.equal(result.evaluated,1);
+  assert.equal(selectHiringBatch(rows,"").teachers.length,5);
+  assert.equal(selectHiringBatch(rows,"FY27Q3").teachers.length,0);
+});
+
+test("大基数高转正群体不进入离职风险榜，且红绿两榜严格互斥", () => {
+  // 整体 26 人：已转正 16 人（61.5%），短期离职 3 人（11.5%）
+  // 教育师范 × 已毕业 20 人：转正 16 人（80%），短期离职 3 人（15% > 11.5%）-> 高留任主导，不得进离职风险榜
+  // 其余 6 人：均在试用期 -> 保证整体离职率低于主流群体 15%，复现旧逻辑误把主流高转正群体排进红榜第 1 的场景
+  const teachers: HiringPortraitTeacherInput[] = [];
+  for (let i = 0; i < 20; i++) {
+    teachers.push(
+      makeTeacher({
+        id: `main-${i}`,
+        majorCategory: "教育师范",
+        isUngraduated: false,
+        education: "本科",
+        schoolTag: "普通本科",
+        isLocal: true,
+        certStatus: "已持证",
+        channel: "校招",
+        stage: i < 16 ? "独立阶段" : i < 19 ? "短期离职" : "项目试用期",
+      })
+    );
+  }
+  for (let i = 0; i < 6; i++) {
+    teachers.push(
+      makeTeacher({
+        id: `other-${i}`,
+        majorCategory: "理科专业",
+        isUngraduated: true,
+        education: "硕士",
+        schoolTag: "211",
+        isLocal: false,
+        certStatus: "笔试已通过",
+        channel: "内推",
+        stage: "项目试用期",
+      })
+    );
+  }
+
+  const result = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers,
+    churnRecords: [],
+    showSensitiveGpi: false,
+  });
+
+  const mainKey = "major_ungraduated::教育师范 × 已毕业";
+  assert.ok(result.successSignals.some((row) => row.key === mainKey));
+  assert.equal(
+    result.churnSignals.some((row) => row.key === mainKey),
+    false,
+    "大基数高转正群体不应进入离职风险榜"
+  );
+
+  // 严格校验红绿两榜 key 互斥
+  const churnKeys = new Set(result.churnSignals.map((row) => row.key));
+  for (const row of result.successSignals) {
+    assert.equal(churnKeys.has(row.key), false, `特征 ${row.key} 不应同时出现在两榜`);
+  }
+
+  // 再叠加一个真实高离职低转正群体，验证红榜正常命中且两榜仍互斥
+  const withHighChurn: HiringPortraitTeacherInput[] = [
+    ...teachers,
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeTeacher({
+        id: `risk-${i}`,
+        majorCategory: "艺术专业",
+        isUngraduated: true,
+        education: "专科",
+        schoolTag: "民办",
+        isLocal: false,
+        certStatus: "无教资",
+        channel: "智联",
+        stage: i < 4 ? "短期离职" : "项目试用期",
+      })
+    ),
+  ];
+  const res2 = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers: withHighChurn,
+    churnRecords: [],
+    showSensitiveGpi: false,
+  });
+  const riskKey = "major_ungraduated::艺术专业 × 在校未毕业";
+  assert.equal(res2.churnSignals[0]?.key, riskKey);
+  assert.ok(res2.successSignals.some((row) => row.key === mainKey));
+  const churnKeys2 = new Set(res2.churnSignals.map((row) => row.key));
+  for (const row of res2.successSignals) {
+    assert.equal(churnKeys2.has(row.key), false, `特征 ${row.key} 不应同时出现在两榜`);
+  }
+});
+
+test("portraits.retention 结合个人背景与 GPI 五维/风险/价值观并生成互斥交叉共性", () => {
+  const teachers: HiringPortraitTeacherInput[] = [
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeTeacher({
+        id: `pos-${i}`,
+        age: 26,
+        majorCategory: "教育师范",
+        isUngraduated: false,
+        certStatus: "已持证",
+        hasCivilServicePlan: false,
+        isLocal: true,
+        stage: "独立阶段",
+        assessment: {
+          gpiRecommendation: "优先推荐",
+          gpiRiskLevel: "低",
+          gpiBaseScore: 8.2,
+          gpiStressScore: 7.8,
+          gpiWillpowerScore: 7.5,
+          gpiEmpathyScore: 8.4,
+          gpiLearningScore: 7.9,
+          gpiRiskDetailsJson: JSON.stringify({ "*焦虑": 2.1, "*过度情绪化": 1.8 }),
+          gpiValuesJson: JSON.stringify({ 成就与成长: 9.0, 稳定性: 6.0 }),
+        },
+      })
+    ),
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeTeacher({
+        id: `neg-${i}`,
+        age: 22,
+        majorCategory: "语言专业",
+        isUngraduated: true,
+        certStatus: "无教资",
+        hasCivilServicePlan: true,
+        isLocal: false,
+        stage: "短期离职",
+        assessment: {
+          gpiRecommendation: "谨慎推荐",
+          gpiRiskLevel: "高",
+          gpiBaseScore: 5.4,
+          gpiStressScore: 4.2,
+          gpiWillpowerScore: 4.8,
+          gpiEmpathyScore: 7.1,
+          gpiLearningScore: 6.0,
+          gpiRiskDetailsJson: JSON.stringify({ "*焦虑": 5.3, "*过度情绪化": 4.0 }),
+          gpiValuesJson: JSON.stringify({ 稳定性: 9.2, 成就与成长: 5.5 }),
+        },
+      })
+    ),
+  ];
+
+  const result = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers,
+    churnRecords: [],
+    showSensitiveGpi: true,
+  });
+
+  const ret = result.portraits.retention;
+  assert.equal(ret.poolCount, 12);
+  assert.equal(ret.positiveCount, 6);
+  assert.equal(ret.negativeCount, 6);
+  assert.equal(ret.canCompareGroups, true);
+  assert.ok(ret.backgroundContrast.length > 0);
+  assert.ok(Math.abs(ret.backgroundContrast[0].shareGapPct) >= Math.abs(ret.backgroundContrast[ret.backgroundContrast.length - 1].shareGapPct));
+
+  assert.ok(ret.gpiComparison);
+  const stressMetric = ret.gpiComparison.coreScores.find((s) => s.key === "stress");
+  assert.equal(stressMetric?.positiveAvg, 7.8);
+  assert.equal(stressMetric?.negativeAvg, 4.2);
+  assert.equal(stressMetric?.delta, 3.6);
+
+  const anxietyTrait = ret.gpiComparison.riskTraits.find((t) => t.label === "焦虑");
+  assert.ok(anxietyTrait);
+  assert.equal(anxietyTrait.positiveAvg, 2.1);
+  assert.equal(anxietyTrait.negativeAvg, 5.3);
+  assert.equal(anxietyTrait.delta, 3.2);
+
+  assert.equal(ret.gpiComparison.topValues.positiveTop[0]?.label, "成就与成长");
+  assert.equal(ret.gpiComparison.topValues.negativeTop[0]?.label, "稳定性");
+
+  assert.ok(ret.crossCombinations.positive.some((r) => r.isGpiCross));
+  assert.ok(ret.crossCombinations.risk.some((r) => r.isGpiCross));
+  const riskKeys = new Set(ret.crossCombinations.risk.map((r) => r.key));
+  for (const row of ret.crossCombinations.positive) {
+    assert.equal(riskKeys.has(row.key), false);
+  }
+  assert.ok(ret.actionHints.screening.length > 0);
+  assert.ok(ret.actionHints.interview.length > 0);
+  assert.ok(ret.actionHints.onboarding.length > 0);
+});
+
+test("portraits.exam 在 0 人入职但有终试与 GPI 的往期数据上自动产出终试共性", () => {
+  const teachers: HiringPortraitTeacherInput[] = [
+    ...Array.from({ length: 5 }, (_, i) =>
+      makeTeacher({
+        id: `exam-pass-${i}`,
+        stage: "职前培训中",
+        onboardDate: null,
+        churnRecord: null,
+        majorCategory: "教育师范",
+        isUngraduated: false,
+        finalDecisionStatus: "待定",
+        finalExams: [{ result: "通过" }],
+        assessment: {
+          gpiRecommendation: "推荐",
+          gpiRiskLevel: "低",
+          gpiBaseScore: 7.8,
+          gpiStressScore: 7.4,
+          gpiWillpowerScore: 7.2,
+          gpiEmpathyScore: 8.0,
+          gpiLearningScore: 7.5,
+        },
+      })
+    ),
+    ...Array.from({ length: 5 }, (_, i) =>
+      makeTeacher({
+        id: `exam-fail-${i}`,
+        stage: "职前培训中",
+        onboardDate: null,
+        churnRecord: null,
+        majorCategory: "人文社科",
+        isUngraduated: true,
+        finalDecisionStatus: "待定",
+        finalExams: [{ result: "不通过" }],
+        assessment: {
+          gpiRecommendation: "谨慎推荐",
+          gpiRiskLevel: "高",
+          gpiBaseScore: 5.5,
+          gpiStressScore: 4.3,
+          gpiWillpowerScore: 5.0,
+          gpiEmpathyScore: 7.0,
+          gpiLearningScore: 6.2,
+        },
+      })
+    ),
+  ];
+
+  const result = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers,
+    churnRecords: [],
+    showSensitiveGpi: true,
+  });
+
+  assert.equal(result.portraits.retention.poolCount, 0);
+  const exam = result.portraits.exam;
+  assert.equal(exam.poolCount, 10);
+  assert.equal(exam.positiveCount, 5);
+  assert.equal(exam.negativeCount, 5);
+  assert.equal(exam.canCompareGroups, true);
+  assert.ok(exam.gpiComparison);
+  assert.equal(exam.gpiComparison.coreScores.find((s) => s.key === "base")?.positiveAvg, 7.8);
+  assert.equal(exam.gpiComparison.coreScores.find((s) => s.key === "base")?.negativeAvg, 5.5);
+  assert.ok(exam.crossCombinations.positive.length > 0);
+  assert.ok(exam.crossCombinations.risk.length > 0);
+});
+
+test("小样本隐藏均值与细分，且无测评权限时不返回 GPI 共性或交叉项", () => {
+  const teachers: HiringPortraitTeacherInput[] = [
+    ...Array.from({ length: 4 }, (_, i) =>
+      makeTeacher({
+        id: `s-pos-${i}`,
+        stage: "独立阶段",
+        assessment: {
+          gpiRecommendation: "推荐",
+          gpiRiskLevel: "低",
+          gpiBaseScore: 8.0,
+          gpiStressScore: 7.5,
+          gpiWillpowerScore: 7.0,
+          gpiEmpathyScore: 8.0,
+          gpiLearningScore: 7.5,
+          gpiRiskDetailsJson: JSON.stringify({ "*焦虑": 2.0 }),
+          gpiValuesJson: JSON.stringify({ 成长: 9.0 }),
+        },
+      })
+    ),
+    ...Array.from({ length: 4 }, (_, i) =>
+      makeTeacher({
+        id: `s-neg-${i}`,
+        stage: "短期离职",
+        assessment: {
+          gpiRecommendation: "谨慎推荐",
+          gpiRiskLevel: "高",
+          gpiBaseScore: 5.0,
+          gpiStressScore: 4.0,
+          gpiWillpowerScore: 4.5,
+          gpiEmpathyScore: 6.5,
+          gpiLearningScore: 5.5,
+          gpiRiskDetailsJson: JSON.stringify({ "*焦虑": 5.0 }),
+          gpiValuesJson: JSON.stringify({ 稳定: 9.0 }),
+        },
+      })
+    ),
+  ];
+
+  const withGpi = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers,
+    churnRecords: [],
+    showSensitiveGpi: true,
+  });
+  assert.equal(withGpi.portraits.retention.canCompareGroups, false);
+  const baseScore = withGpi.portraits.retention.gpiComparison?.coreScores.find((s) => s.key === "base");
+  assert.equal(baseScore?.positiveAvg, null);
+  assert.equal(baseScore?.negativeAvg, null);
+  assert.equal(baseScore?.delta, null);
+  assert.equal(withGpi.portraits.retention.gpiComparison?.riskTraits.length, 0);
+  assert.equal(withGpi.portraits.retention.gpiComparison?.topValues.positiveTop.length, 0);
+  assert.equal(withGpi.portraits.retention.gpiComparison?.topValues.negativeTop.length, 0);
+
+  const noGpi = buildHiringPortrait({
+    today: "2026-12-20",
+    teachers,
+    churnRecords: [],
+    showSensitiveGpi: false,
+  });
+  assert.equal(noGpi.portraits.retention.gpiComparison, null);
+  assert.equal(noGpi.portraits.exam.gpiComparison, null);
+  assert.equal(
+    noGpi.portraits.retention.crossCombinations.positive.some((r) => r.isGpiCross),
+    false
+  );
+  assert.equal(
+    noGpi.portraits.retention.crossCombinations.risk.some((r) => r.isGpiCross),
+    false
+  );
 });

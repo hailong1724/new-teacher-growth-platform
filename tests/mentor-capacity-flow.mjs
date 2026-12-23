@@ -20,7 +20,7 @@ try {
   const profile = (code,stage="岗前培训中") => db.teacherProfile.create({data:{
     candidateCode:code,name:"合成"+code,gender:"-",age:22,hometown:"-",university:"-",schoolTag:"普通本科",
     education:"本科",major:"-",majorCategory:"艺术其他",graduationYear:2025,certStatus:"已持证",channel:"内推",
-    project:"双语故事",stage,
+    project:"双语故事",stage,onboardDate:stage==="待入职"?null:"2026-01-01",
   }});
   async function login(username,role,links={}) {
     const salt=randomBytes(16).toString("hex"), pass=randomBytes(18).toString("base64url");
@@ -55,6 +55,12 @@ try {
   for (let i=0;i<4;i++) {
     const m=await mentor("并发"+i);
     const x=await profile("甲"+i,"待入职"), y=await profile("乙"+i,"项目试用期");
+    await assign(a,x,m,{},409);
+    assert.equal(await owner(x),null);
+    const principal=await db.user.findFirstOrThrow({where:{role:"director"}});
+    await db.teacherProfile.update({where:{id:x.id},data:{admissionGate:"approved"}});
+    await db.admissionApproval.create({data:{teacherId:x.id,round:x.trainingRound,gate:"principal",
+      decision:"通过",actorId:principal.id,actorName:principal.name,actorRole:"principal",comment:"隔离测试"}});
     const statuses=await Promise.all([assign(a,x,m,{previousMentorId:null},[200,409]),assign(b,y,m,{previousMentorId:null},[200,409])]);
     assert.deepEqual(statuses.map(r=>r.status).sort(),[200,409]);
     assert.match(statuses.find(r=>r.status===409).error,/名额|已满/);

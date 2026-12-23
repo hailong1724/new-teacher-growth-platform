@@ -50,10 +50,14 @@ export async function mentorDirectory(tx: DB, ids: string[]) {
   }]));
 }
 
-export async function onlineMentor(tx: DB, teacher: Pick<FormalTeacher, "id" | "project" | "mentorId">) {
-  if (!teacher.mentorId) return null;
-  const row = (await mentorDirectory(tx, [teacher.mentorId])).get(teacher.mentorId);
+export function mentorRecipient(directory: Awaited<ReturnType<typeof mentorDirectory>> | null,
+  teacher: Pick<FormalTeacher, "id" | "project" | "mentorId">) {
+  const row = teacher.mentorId && directory?.get(teacher.mentorId);
   return row && row.ownTeacherId !== teacher.id && row.projects.includes(teacher.project) ? row.userId : null;
+}
+
+export async function onlineMentor(tx: DB, teacher: Pick<FormalTeacher, "id" | "project" | "mentorId">) {
+  return teacher.mentorId ? mentorRecipient(await mentorDirectory(tx, [teacher.mentorId]), teacher) : null;
 }
 
 export async function selfCheckinState(tx: DB, teacher: FormalTeacher) {

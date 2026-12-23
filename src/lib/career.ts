@@ -78,7 +78,7 @@ export function careerCohort<T extends Member>(people:T[], month:string, project
     { title:"首次独立授课", rows:solo },
     { title:"首次持续带班", rows:select("assigned") },
     { title:"确认稳定履职", rows:select("stable") },
-    { title:"已通过转正", rows:select("regular") },
+    { title:"已进入独立阶段", rows:select("regular") },
     { title:"期内离开", rows:left },
     { title:"期末留存", rows:retained },
     { title:"留存且有稳定记录", rows:retained.filter(t => within(t,t.career?.stable)) },

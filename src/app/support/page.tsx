@@ -2,15 +2,16 @@
 
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/AuthContext";
 import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { hasTeacherReply, isAnsweredClosure, repeatsPriorReply, supportTicketTaskState } from "@/lib/support-ticket";
+import { displayStageLabel } from "@/lib/ui-copy";
 
 type Ticket = {
   id: string; category: string; content: string; status: string;
-  isAnonymous: boolean; teacher?: { name?: string };
+  isAnonymous: boolean; teacher?: { name?: string; project?: string; stage?: string };
   handlerNote: string; replyToTeacher: string; createdAt: string; updatedAt: string;
 };
 type Draft = Pick<Ticket, "status" | "handlerNote" | "replyToTeacher">;
@@ -20,7 +21,7 @@ const fields = [
   ["replyToTeacher", "给新师的回复（新师可见）"],
 ] as const;
 const groups = [
-  ["needs_reply", "本组待处理"],
+  ["needs_reply", "待处理"],
   ["answered", "已回复 · 可补充"],
   ["closed", "已结案"],
 ] as const;
@@ -53,6 +54,7 @@ function TicketTimes({ ticket }: { ticket: Ticket }) {
 
 function SupportDesk() {
   const { user, can, loading } = useAuth();
+  const router = useRouter();
   const allowed = !!user && can("handle_support_tickets");
   const exact = useSearchParams().get("ticket");
   const [list, setList] = useState<Ticket[]>([]);
@@ -139,6 +141,9 @@ function SupportDesk() {
     return fields.some(value => (value || "").toLowerCase().includes(needle));
   };
   const filteredList = list.filter(matchesFilters);
+  const displayedList = statusFilter === "all"
+    ? filteredList
+    : filteredList.filter(t => supportTicketTaskState(t) === statusFilter);
   const visibleGroups = statusFilter === "all" ? groups : groups.filter(([key]) => key === statusFilter);
   const resetFilters = () => {
     setQuery("");
@@ -190,11 +195,13 @@ function SupportDesk() {
     saveLock.current = true;
     setBusy(true);
     setFeedback("");
+    const effectiveStatus = newReply && draft.status === "待跟进" ? "跟进中" : draft.status;
+    const payloadDraft = effectiveStatus === draft.status ? draft : { ...draft, status: effectiveStatus };
     try {
       const response = await fetch("/api/support-tickets", {
         method: "PATCH", signal: AbortSignal.timeout(15000),
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: active.id, updatedAt: active.updatedAt, ...draft }),
+        body: JSON.stringify({ id: active.id, updatedAt: active.updatedAt, ...payloadDraft }),
       });
       const data = await response.json().catch(() => null);
       if (response.status === 409 || response.status >= 500 || (response.ok && !data?.ticket)) {
@@ -207,9 +214,11 @@ function SupportDesk() {
       } else if (!response.ok) {
         setFeedback(data?.error || "没有保存，请核对填写内容后重试。");
       } else {
-        setSuccess(closing ? "已结案。" : newReply ? "已回复新师，跟进已保存。" : "跟进已保存。");
+        setSuccess(closing ? "已结案。" : newReply ? "已回复新师，状态已更新为「跟进中」。" : "跟进已保存。");
         setActive(null);
         setDraft(null);
+        window.dispatchEvent(new Event("work-items-changed"));
+        if (exact !== null) router.replace("/support", { scroll: false });
         void refreshList();
       }
     } catch {
@@ -230,6 +239,7 @@ function SupportDesk() {
     }
     setActive(null);
     setDraft(null);
+    if (exact !== null) router.replace("/support", { scroll: false });
   };
 
   return (
@@ -301,9 +311,9 @@ function SupportDesk() {
                 </button>;
               })}
             </div>
-            <p className="text-muted text-xs">共匹配 {filteredList.length} 条求助；搜索不会匹配匿名新师的姓名。</p>
+            <p className="text-muted text-xs">共匹配 {displayedList.length} 条求助；搜索不会匹配匿名新师的姓名。</p>
           </BentoCard>}
-          {filteredList.length === 0 ? (
+          {displayedList.length === 0 ? (
             <BentoCard as="section" ariaLabel="没有匹配的求助">
               <EmptyState
                 illustration="compass"
@@ -323,7 +333,7 @@ function SupportDesk() {
             const start = (page - 1) * PAGE_SIZE;
             const shown = items.slice(start, start + PAGE_SIZE);
             const collapsible = key === "closed";
-            const autoExpanded = needle !== "" || statusFilter === "closed";
+            const autoExpanded = needle !== "" || categoryFilter !== "" || statusFilter === "closed";
             const expanded = !collapsible || closedExpanded || autoExpanded;
             return <BentoCard key={key} as="section" ariaLabel={label}>
               <h2 className="flex flex-wrap items-center gap-2 text-base font-bold">{label}<StatusBadge tone="neutral" label={String(items.length)} /></h2>
@@ -339,7 +349,20 @@ function SupportDesk() {
                   <ul className="mt-2 space-y-2">{shown.map(t =>
                     <li key={t.id} className="surface-subtle rounded-xl border border-(--border-subtle) p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="break-words text-sm font-semibold">{teacher(t)} · {t.category}</p>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <p className="break-words text-sm font-semibold">{teacher(t)} · {t.category}</p>
+                          <StatusBadge
+                            tone={t.status === "已解决" ? "success" : t.status === "跟进中" ? "warm" : "neutral"}
+                            label={t.status || "待跟进"}
+                          />
+                          {t.isAnonymous && <StatusBadge tone="neutral" label="匿名保护" />}
+                          {t.handlerNote?.trim() && <StatusBadge tone="brand" label="已有内部记录" />}
+                          {!t.isAnonymous && (t.teacher?.project || t.teacher?.stage) && (
+                            <span className="text-xs text-muted">
+                              {[t.teacher?.project, t.teacher?.stage ? displayStageLabel(t.teacher.stage, "staff") : ""].filter(Boolean).join(" · ")}
+                            </span>
+                          )}
+                        </div>
                         <button type="button" className="btn-secondary" onClick={() => openCase(t.id)}>打开求助</button>
                       </div>
                       <TicketTimes ticket={t} />
@@ -416,7 +439,11 @@ function SupportDesk() {
           {problem && <p role="status" className="surface-warm-soft rounded-lg p-2 text-sm">{problem}</p>}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" className="btn-secondary" onClick={close} disabled={busy || checking}>关闭</button>
-            {fields.some(([key]) => draft[key] !== active[key]) && <button type="button" className="btn-secondary" disabled={busy || checking} onClick={() => { setActive(null); setDraft(null); }}>放弃草稿</button>}
+            {fields.some(([key]) => draft[key] !== active[key]) && <button type="button" className="btn-secondary" disabled={busy || checking} onClick={() => {
+              setActive(null);
+              setDraft(null);
+              if (exact !== null) router.replace("/support", { scroll: false });
+            }}>放弃草稿</button>}
             <button type="submit" className="btn-primary-glow" disabled={busy || review || !!problem}>
               {busy ? "保存中…" : closing ? newReply ? "回复并结案" : "确认结案" : newReply ? "发送回复并保存" : "保存跟进"}
             </button>

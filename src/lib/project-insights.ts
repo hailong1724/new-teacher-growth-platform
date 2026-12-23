@@ -22,7 +22,7 @@ export function projectInsights<T extends Pick<DashboardTeacher, "development" |
   const cards = [
     { title:"需要教学支持", rows:entries.filter(e => e.help.length).map(e => forPerson(e, helpText(e))) },
     { title:"建议后待试教", rows:waiting.map(e => {
-      const task = e.teacher.practiceQueue?.find(item => item.course === course && item.dueDate);
+      const task = e.teacher.practiceQueue?.find(item => !item.handoffId && item.course === course && item.dueDate);
       const followup = task ? `${task.label} · ${task.owner} ${task.dueDate} 复查` : "暂无待复查安排";
       return forPerson(e, `${e.dates.ready} 建议试教 · 已等 ${e.wait} 天 · ${followup}`);
     }) },

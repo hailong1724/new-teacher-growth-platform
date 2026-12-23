@@ -1,14 +1,16 @@
+import { verifiedRoster } from "@/lib/offer-withdrawal-service";
 import { mentorDirectory } from "@/lib/formal-mentorship";
 import { activeMentorStages, activeTrainees, lockMentors, MentorConflict } from "@/lib/mentor-capacity";
 import { supervisionDelay } from "@/lib/workbench";
-import { businessDate } from "@/lib/retention";
+import { businessDate, hasStarted } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { getScopedProjects, getSessionUser, userHasPermission } from "@/lib/auth";
+import { getScopedProjects, getSessionUser, userHasPermission, userHasRole } from "@/lib/auth";
 import {
   ROLES,
+  calcTenureDays,
   getMentorOverdueThresholdDays,
   resolveDynamicOnboardWeeks,
 } from "@/lib/domain";
@@ -26,9 +28,12 @@ export async function GET(req: NextRequest) {
     }
 
     const scopedProjects = getScopedProjects(user);
+    const ownId = userHasRole(user, "new_teacher") ? user.teacherProfileId : null;
     const mentorWhere = scopedProjects ? { project: { in: scopedProjects } } : undefined;
     const unassignedWhere = {
       stage: { in: activeMentorStages },
+      churnRecord: null,
+      ...(ownId ? { id: { not: ownId } } : {}),
       mentorId: null,
       ...(scopedProjects ? { project: { in: scopedProjects } } : {}),
     };
@@ -42,9 +47,16 @@ export async function GET(req: NextRequest) {
     const logsPageSize = Number.isFinite(logsPageSizeRaw)
       ? Math.min(100, Math.max(1, logsPageSizeRaw))
       : 20;
-    const logsWhere = scopedProjects
-      ? { teacher: { project: { in: scopedProjects } } }
-      : undefined;
+    const logsWhere = {
+      ...(scopedProjects ? { teacher: { project: { in: scopedProjects } } } : {}),
+      ...(ownId ? { teacherId: { not: ownId } } : {}),
+    };
+
+    const canViewAlerts =
+      userHasPermission(user, "manage_mentors") ||
+      userHasPermission(user, "approve_probation") ||
+      userHasPermission(user, "record_mentorship");
+    const canViewAssignOps = userHasPermission(user, "manage_mentors");
 
     const [mentors, unassignedTeachers, assignmentLogs, assignmentLogsTotal, pendingAlertLogs, config] =
       await Promise.all([
@@ -53,12 +65,17 @@ export async function GET(req: NextRequest) {
           include: {
             teachers: {
               include: {
-                assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true } },
+                assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true, createdAt: true } },
                 handoffReceipts: { select: { actorId: true, mentorId: true, assignmentId: true } },
                 mentorshipLogs: { where: { logType: { not: "新师自打卡" } }, orderBy: { logDate: "desc" }, take: 1 },
                 teachingMetrics: { orderBy: { period: "desc" }, select: {period:true,trialConversionRate:true} },
                 preService: true,
                 churnRecord: true,
+                _count: {
+                  select: {
+                    mentorshipLogs: { where: { logType: { not: "新师自打卡" } } },
+                  },
+                },
               },
             },
           },
@@ -72,27 +89,40 @@ export async function GET(req: NextRequest) {
           },
           orderBy: { updatedAt: "desc" },
         }),
-        prisma.mentorAssignmentLog.findMany({
-          where: logsWhere,
-          include: { teacher: { select: { name: true, project: true } } },
-          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          skip: (logsPage - 1) * logsPageSize,
-          take: logsPageSize,
-        }),
-        prisma.mentorAssignmentLog.count({ where: logsWhere }),
-        prisma.mentorshipLog.findMany({
-          where: {
-            isAlert: true,
-            alertStatus: "待处理",
-            ...(scopedProjects ? { teacher: { project: { in: scopedProjects } } } : {}),
-          },
-          include: {
-            teacher: {
-              select: { id: true, name: true, project: true, mentorName: true, onboardDate: true, stage: true },
-            },
-          },
-          orderBy: { createdAt: "desc" },
-        }),
+        canViewAssignOps
+          ? prisma.mentorAssignmentLog.findMany({
+              where: logsWhere,
+              include: { teacher: { select: { name: true, project: true } } },
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+              skip: (logsPage - 1) * logsPageSize,
+              take: logsPageSize,
+            })
+          : Promise.resolve([]),
+        canViewAssignOps ? prisma.mentorAssignmentLog.count({ where: logsWhere }) : Promise.resolve(0),
+        canViewAlerts
+          ? prisma.mentorshipLog.findMany({
+              where: {
+                isAlert: true,
+                alertStatus: "待处理",
+                ...logsWhere,
+              },
+              select: {
+                id: true,
+                logType: true,
+                courseLevel: true,
+                assistType: true,
+                autoAlertReason: true,
+                improvements: true,
+                strengths: true,
+                authorName: true,
+                logDate: true,
+                teacher: {
+                  select: { id: true, name: true, project: true, mentorName: true, onboardDate: true, stage: true },
+                },
+              },
+              orderBy: { createdAt: "desc" },
+            })
+          : Promise.resolve([]),
         prisma.systemConfig.findUnique({ where: { id: "default" } }),
       ]);
 
@@ -104,18 +134,26 @@ export async function GET(req: NextRequest) {
     const enrichedMentors = mentors.map((m) => {
       const linked = directory.get(m.id);
       const onlineProjects = linked?.projects.filter(p => !scopedProjects || scopedProjects.includes(p)) ?? [];
-      const activeMentees = m.teachers.filter((t) =>
+      const allActiveMentees = m.teachers.filter((t) =>
         activeMentorStages.includes(t.stage)
       );
-      const regularized = m.teachers.filter((t) => t.stage === "独立阶段");
-      const churned = m.teachers.filter((t) =>
+      const visibleTeachers = m.teachers.filter((t) => {
+        if (ownId && t.id === ownId) return false;
+        if (scopedProjects && !scopedProjects.includes(t.project)) return false;
+        return true;
+      });
+      const activeMentees = visibleTeachers.filter((t) =>
+        activeMentorStages.includes(t.stage)
+      );
+      const regularized = visibleTeachers.filter((t) => t.stage === "独立阶段");
+      const churned = visibleTeachers.filter((t) =>
         ["短期离职", "常规离职", "试用期淘汰"].includes(t.stage)
       );
       const finished = regularized.length + churned.length;
 
       // 两段式督办频率：前 4 周用 mentorOverdueDays，第 5 周起用 mentorOverdueDaysLate
       const overdueMentees = activeMentees
-        .filter((t) => t.stage === "项目试用期")
+        .filter((t) => t.stage === "项目试用期" && !t.churnRecord && hasStarted(t, today))
         .filter((t) => {
           const weeks = resolveDynamicOnboardWeeks(t);
           return supervisionDelay(t.mentorshipLogs[0]?.logDate, weeks, mentorOverdueDays, mentorOverdueDaysLate, today);
@@ -135,7 +173,7 @@ export async function GET(req: NextRequest) {
           };
         });
 
-      const avgConversion = meanConversion(m.teachers);
+      const avgConversion = meanConversion(visibleTeachers, today);
 
       return {
         id: m.id,
@@ -147,13 +185,24 @@ export async function GET(req: NextRequest) {
         maxCapacity: m.maxCapacity,
         status: m.status,
         onlineProjects,
-        activeCount: activeMentees.length,
+        activeCount: allActiveMentees.length,
         activeMentees: activeMentees.map((t) => ({
           id: t.id,
           name: t.name,
           project: t.project,
           targetCampus: t.targetCampus,
           stage: t.stage,
+          onboardDate: t.onboardDate ?? null,
+          mentorshipLogCount: t._count.mentorshipLogs,
+          mentoringStartDate: t.assignmentLogs[0]?.createdAt
+            ? businessDate(t.assignmentLogs[0].createdAt)
+            : null,
+          halfYearStatus: !hasStarted(t, today)
+            ? "待入职"
+            : calcTenureDays(t.onboardDate, today) >= 180
+              ? "已满半年"
+              : "半年内",
+          latestConversionRate: meanConversion([t], today),
           handoffStatus: !onlineProjects.includes(t.project) || linked?.ownTeacherId === t.id ? "身份待关联"
             : t.handoffReceipts.some(r => r.mentorId === m.id && r.actorId === linked?.userId &&
                 r.assignmentId === (t.assignmentLogs[0]?.id ?? "")) ? "已签收" : "待签收",
@@ -161,7 +210,7 @@ export async function GET(req: NextRequest) {
           lastLogDate: t.mentorshipLogs[0]?.logDate || "暂无",
         })),
         overdueMentees,
-        totalMentored: m.teachers.length,
+        totalMentored: visibleTeachers.length,
         regularizedCount: regularized.length,
         churnedCount: churned.length,
         regularizationRate: finished ? Math.round((regularized.length / finished) * 100) : null,
@@ -171,7 +220,18 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       mentors: enrichedMentors,
-      unassignedTeachers,
+      unassignedTeachers: (await verifiedRoster(prisma, unassignedTeachers)).map(t => ({
+        id: t.id,
+        name: t.name,
+        project: t.project,
+        cohort: t.cohort,
+        targetCampus: t.targetCampus,
+        classRole: t.classRole,
+        stage: t.stage,
+        started: hasStarted({ ...t, churnRecord: null }, today),
+        finalDecisionNote: "",
+        preService: canViewAssignOps && t.preService ? { first4WeeksFocus: t.preService.first4WeeksFocus } : null,
+      })),
       assignmentLogs,
       assignmentLogsTotal,
       assignmentLogsPage: logsPage,

@@ -1,15 +1,33 @@
 import { displayStageLabel } from "@/lib/ui-copy";
-import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
+import { getProjectMascot } from "@/lib/illustrations";
 import { complaintStatus } from "@/lib/quality";
+import { useProjectScope } from "@/components/ProjectScopeContext";
 import { CareerBoard } from "./CareerBoard";
 import { useBoardFilter } from "./useBoardFilter";
 import { useVisit } from "./ListVisit";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning } from "lucide-react";
+import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning, Target, Pencil } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { hasStarted, isCalendarDate, retentionDays, retentionLabels, retentionLedger, type retentionAt, type RetentionGroup } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
+import { summarizeDemographics, summarizeMonthlyFlow, summarizeTenureBuckets } from "@/lib/dashboard-insights";
+import {
+  percentagePointDelta,
+  summarizeHiringTargets,
+  summarizeTeachingOps,
+} from "@/lib/leader-metrics";
 import { outcome, previousMonth, type DashboardTeacher } from "@/lib/workbench";
 
 
@@ -77,6 +95,8 @@ function Curve({ values, comparison, index, choose }: {
 }
 
 type ExecutiveExtraProps = {
+  /** 档案统计说明卡片（置于标题下方）。 */
+  recordQualityNode?: React.ReactNode;
   /** 紧急处理队列（审批/求助/亮灯等），仅当非空时传入；跟随 Tab 1 展示在两栏网格下方，锚点直达。 */
   actionQueuesNode?: React.ReactNode;
   /** 风险与追踪内容（重点新师/追踪指标/待补全），由调用方拼装，占独立 Tab。 */
@@ -85,11 +105,76 @@ type ExecutiveExtraProps = {
   trackingBadge?: number;
 };
 
-export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesNode, trackingNode, trackingBadge }: {
+export type AnalyticsFunnel = {
+  admissions?: { confirmed?: number; withdrawn?: number; pendingOrStarted?: number };
+  funnel?: Array<{ stage: string; count: number }>;
+};
+
+export type ProjectTargetRecord = {
+  id?: string;
+  project: string;
+  fiscalYear?: number;
+  hiringTargetCount: number;
+  currentStagePlanPct?: number | null;
+  targetOnboardRate?: number | null;
+  targetRetention90?: number | null;
+  targetChurnRate?: number | null;
+  yoyOnboardCount?: number | null;
+  yoyRetention90?: number | null;
+  yoyRenewalRate?: number | null;
+  prevMonthRetention90?: number | null;
+  prevPeriodLabel?: string | null;
+  updatedBy?: string | null;
+  updatedAt?: string | Date | null;
+};
+
+type TargetFormState = {
+  hiringTargetCount: string;
+  currentStagePlanPct: string;
+  targetOnboardRate: string;
+  targetRetention90: string;
+  targetChurnRate: string;
+  yoyOnboardCount: string;
+  yoyRetention90: string;
+  yoyRenewalRate: string;
+  prevMonthRetention90: string;
+  prevPeriodLabel: string;
+};
+
+function targetFormFrom(target: ProjectTargetRecord | undefined, fiscalYear: number): TargetFormState {
+  const numeric = (value: number | null | undefined) =>
+    value == null || !Number.isFinite(Number(value)) ? "" : String(value);
+  return {
+    hiringTargetCount: String(target?.hiringTargetCount ?? 0),
+    currentStagePlanPct: String(target?.currentStagePlanPct ?? 50),
+    targetOnboardRate: numeric(target?.targetOnboardRate),
+    targetRetention90: numeric(target?.targetRetention90),
+    targetChurnRate: numeric(target?.targetChurnRate),
+    yoyOnboardCount: numeric(target?.yoyOnboardCount),
+    yoyRetention90: numeric(target?.yoyRetention90),
+    yoyRenewalRate: numeric(target?.yoyRenewalRate),
+    prevMonthRetention90: numeric(target?.prevMonthRetention90),
+    prevPeriodLabel: target?.prevPeriodLabel ?? "",
+  };
+}
+
+export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunnel, viewerId, projectTargets = [], canEditTargets = false, probationReviewEnabled = false, onTargetSaved, recordQualityNode, actionQueuesNode, trackingNode, trackingBadge }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
+  analyticsFunnel?: AnalyticsFunnel; viewerId?: string;
+  projectTargets?: ProjectTargetRecord[]; canEditTargets?: boolean;
+  probationReviewEnabled?: boolean;
+  onTargetSaved?: (target: ProjectTargetRecord) => void | Promise<void>;
 } & ExecutiveExtraProps) {
+  const { selectedProject, setSelectedProject, hasProvider, canSwitch } = useProjectScope();
   const singleProject = projects.length === 1 ? projects[0] : "";
-  const [project, setProject] = useBoardFilter("executiveProject", ["", ...projects], singleProject);
+  const project = hasProvider
+    ? selectedProject !== "全部"
+      ? selectedProject
+      : singleProject
+    : singleProject;
+  const setProject = (next: string) => {
+    setSelectedProject(next || "全部");
+  };
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
   const index = Number(point);
   const [detail, setDetail] = useBoardFilter<Metric | "">("executiveMetric", ["", "started", "retention", "regular", "complaints", "gaps"], "");
@@ -101,6 +186,15 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
   const [rosterSearch, setRosterSearch] = useState("");
   const [rosterPage, setRosterPage] = useState(1);
   const opener = useRef<HTMLButtonElement | null>(null);
+  const [savedTargets, setSavedTargets] = useState<ProjectTargetRecord[]>(projectTargets);
+  const [targetModalOpen, setTargetModalOpen] = useState(false);
+  const [targetModalProject, setTargetModalProject] = useState("");
+  const [targetForm, setTargetForm] = useState<TargetFormState>(() => targetFormFrom(undefined, Number(today.slice(0, 4))));
+  const [targetError, setTargetError] = useState("");
+  const [targetSaving, setTargetSaving] = useState(false);
+  useEffect(() => {
+    setSavedTargets(projectTargets);
+  }, [projectTargets]);
 
   const started = useMemo(() => teachers.filter(t => hasStarted(t, today)), [teachers, today]);
   const months = [...new Set(started.map(t => t.onboardDate!.slice(0,7)))].sort().reverse();
@@ -129,9 +223,139 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
   const ledger = useMemo(() => windowDays === 90 ? headline : retentionLedger(group, windowDays, today),
     [headline, group, today, windowDays]);
   const { retained, sample, retention, pending, unknown } = headline.stats;
+  const projectRows = useMemo(
+    () => (project ? teachers.filter((t) => t.project === project) : teachers),
+    [teachers, project]
+  );
+  const tenureBuckets = useMemo(() => summarizeTenureBuckets(projectRows, today), [projectRows, today]);
+  const demographics = useMemo(() => summarizeDemographics(projectRows), [projectRows]);
+  const monthlyFlow = useMemo(() => summarizeMonthlyFlow(projectRows, today), [projectRows, today]);
+  const conversionAvg = useMemo(() => meanConversion(projectRows, today), [projectRows, today]);
+  const fiscalYear = Number(today.slice(0, 4));
+  const visibleProjects = useMemo(
+    () =>
+      Array.from(new Set((project ? [project] : projects).filter((value) => Boolean(value)))),
+    [project, projects]
+  );
+  const annualTargets = useMemo(
+    () =>
+      savedTargets.filter(
+        (target) => Number(target.fiscalYear ?? fiscalYear) === fiscalYear
+      ),
+    [savedTargets, fiscalYear]
+  );
+  const scopeTargets = useMemo(
+    () =>
+      annualTargets.filter(
+        (target) => !project || target.project === project
+      ),
+    [annualTargets, project]
+  );
+  const effectiveTargets = useMemo(() => {
+    const byProject = new Map(annualTargets.map((target) => [target.project, target]));
+    return visibleProjects.map(
+      (name) =>
+        byProject.get(name) ?? {
+          project: name,
+          fiscalYear,
+          hiringTargetCount: 0,
+          currentStagePlanPct: null,
+        }
+    );
+  }, [annualTargets, visibleProjects, fiscalYear]);
+  const hiringSummary = useMemo(
+    () =>
+      summarizeHiringTargets(
+        teachers,
+        effectiveTargets,
+        fiscalYear,
+        today,
+        project || undefined
+      ),
+    [teachers, effectiveTargets, fiscalYear, today, project]
+  );
+  const hiringRows = useMemo(
+    () =>
+      visibleProjects.map((name) => {
+        const row = hiringSummary.projects.find((item) => item.project === name);
+        const configured = annualTargets.some((target) => target.project === name);
+        return {
+          configured,
+          project: name,
+          targetCount: row?.targetCount ?? 0,
+          actualOnboarded: row?.actualOnboarded ?? 0,
+          gap: row?.gap ?? 0,
+          achieveRate: row?.achieveRate ?? null,
+          planPct: row?.planPct ?? null,
+        };
+      }),
+    [visibleProjects, hiringSummary.projects, annualTargets]
+  );
+  const teachingOps = useMemo(() => summarizeTeachingOps(projectRows, today), [projectRows, today]);
+  const targetBaseline = (field: keyof ProjectTargetRecord): number | null => {
+    const values = scopeTargets
+      .map((target) => target[field])
+      .map((value) => (typeof value === "number" && Number.isFinite(value) ? value : null))
+      .filter((value): value is number => value !== null);
+    if (!values.length) return null;
+    return Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(1));
+  };
+  const yoyRetentionBase = targetBaseline("yoyRetention90");
+  const prevMonthRetentionBase = targetBaseline("prevMonthRetention90");
+  const yoyRenewalBase = targetBaseline("yoyRenewalRate");
+  const retentionYoyDelta = percentagePointDelta(retention, yoyRetentionBase);
+  const retentionMomDelta = percentagePointDelta(retention, prevMonthRetentionBase);
+  const renewalYoyDelta = percentagePointDelta(teachingOps.avgLongRenewalRate, yoyRenewalBase);
+  const comparedPeriodLabel =
+    scopeTargets.find((target) => target.prevPeriodLabel)?.prevPeriodLabel || "上期";
+  const comparisonItems = [
+    {
+      key: "retention-yoy",
+      label: "90 天留存率 · 较去年同期",
+      current: retention,
+      base: yoyRetentionBase,
+      delta: retentionYoyDelta,
+    },
+    {
+      key: "retention-prev",
+      label: `90 天留存率 · 较${comparedPeriodLabel}`,
+      current: retention,
+      base: prevMonthRetentionBase,
+      delta: retentionMomDelta,
+    },
+    {
+      key: "renewal-yoy",
+      label: "长续班率 · 较去年同期",
+      current: teachingOps.avgLongRenewalRate,
+      base: yoyRenewalBase,
+      delta: renewalYoyDelta,
+    },
+  ];
+  const funnelStages = (analyticsFunnel?.funnel ?? []).filter(
+    (stage) => typeof stage?.stage === "string" && Number.isFinite(stage?.count)
+  );
+  const admissions = analyticsFunnel?.admissions;
+  const fallbackStages = admissions
+    ? [
+        { stage: "累计终审通过", count: admissions.confirmed ?? 0 },
+        { stage: "已放弃入职", count: admissions.withdrawn ?? 0 },
+        { stage: "待入职或已入职", count: admissions.pendingOrStarted ?? 0 },
+      ]
+    : [];
+  const overviewStages = funnelStages.length ? funnelStages : fallbackStages;
+  const overviewBase = overviewStages[0]?.count || tenureBuckets.totalArchived;
+  const chartTooltipStyle = {
+    background: "var(--surface-card)",
+    border: "1px solid var(--border-subtle)",
+    borderRadius: "0.65rem",
+    boxShadow: "var(--card-shadow)",
+    color: "var(--page-text)",
+    fontSize: "12px",
+  } as const;
+  const axisTick = { fontSize: 11, fill: "var(--text-secondary)" } as const;
   const kpis = [
     { id: "started", icon: UsersRound, label: "实际入职", value: group.length, hint: `其中试用期 ${group.filter(t => t.stage === "项目试用期").length} 人` },
-    { id: "regular", icon: GraduationCap, label: "当前独立阶段", value: stats.regular.length, hint: stats.days == null ? "暂无转正周期" : `平均 ${stats.days} 天转正（${stats.dated} 人）` },
+    { id: "regular", icon: GraduationCap, label: "当前独立阶段", value: stats.regular.length, hint: probationReviewEnabled ? (stats.days == null ? "暂无转正周期" : `平均 ${stats.days} 天转正（${stats.dated} 人）`) : "已进入独立授课阶段" },
     { id: "complaints", icon: MessageSquareWarning, label: `${stats.reportMonth} 已报客诉人数`,
       value: stats.complaints.length || (stats.expected.length && !stats.gaps.length ? 0 : "—"),
       hint: stats.expected.length ? `两项填齐 ${stats.reports} / ${stats.expected.length} 人` : "暂无应填月报" },
@@ -178,15 +402,143 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
     target?.focus();
   }
 
+  const editableProjects = visibleProjects.length ? visibleProjects : projects;
+
+  function openTargetModal(projectName?: string) {
+    const initialProject =
+      projectName ||
+      project ||
+      editableProjects[0] ||
+      annualTargets[0]?.project ||
+      "";
+    const current = savedTargets.find(
+      (target) =>
+        target.project === initialProject && Number(target.fiscalYear ?? fiscalYear) === fiscalYear
+    );
+    setTargetModalProject(initialProject);
+    setTargetForm(targetFormFrom(current, fiscalYear));
+    setTargetError("");
+    setTargetModalOpen(true);
+  }
+
+  function selectTargetProject(nextProject: string) {
+    setTargetModalProject(nextProject);
+    const current = savedTargets.find(
+      (target) =>
+        target.project === nextProject && Number(target.fiscalYear ?? fiscalYear) === fiscalYear
+    );
+    setTargetForm(targetFormFrom(current, fiscalYear));
+    setTargetError("");
+  }
+
+  function updateTargetField(field: keyof TargetFormState, value: string) {
+    setTargetForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  async function saveTarget(event: React.FormEvent) {
+    event.preventDefault();
+    if (targetSaving) return;
+    setTargetError("");
+    const parseInteger = (raw: string, label: string, min: number, max: number) => {
+      const value = raw.trim();
+      if (!/^\d+$/.test(value)) throw new Error(`${label}应为整数。`);
+      const parsed = Number(value);
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+        throw new Error(`${label}应在 ${min} 至 ${max} 之间。`);
+      }
+      return parsed;
+    };
+    const parseRate = (raw: string, label: string) => {
+      const value = raw.trim();
+      if (!value) return null;
+      if (!/^\d+(\.\d+)?$/.test(value)) throw new Error(`${label}应为 0 至 100 之间的数字，或留空。`);
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+        throw new Error(`${label}应为 0 至 100 之间的数字，或留空。`);
+      }
+      return parsed;
+    };
+    try {
+      if (!targetModalProject) throw new Error("请选择要维护的项目。");
+      const hiringTargetCount = parseInteger(targetForm.hiringTargetCount, "招聘目标人数", 0, 2147483647);
+      const currentStagePlanPct = parseInteger(targetForm.currentStagePlanPct, "当前阶段计划进度", 0, 100);
+      const yoyOnboardRaw = targetForm.yoyOnboardCount.trim();
+      const yoyOnboardCount = yoyOnboardRaw
+        ? parseInteger(yoyOnboardRaw, "去年同期入职人数", 0, 2147483647)
+        : null;
+      const currentTarget = savedTargets.find(
+        (target) =>
+          target.project === targetModalProject &&
+          Number(target.fiscalYear ?? fiscalYear) === fiscalYear
+      );
+      const expectedUpdatedAt = currentTarget?.updatedAt
+        ? new Date(currentTarget.updatedAt).toISOString()
+        : undefined;
+      const payload = {
+        project: targetModalProject,
+        fiscalYear,
+        hiringTargetCount,
+        currentStagePlanPct,
+        targetOnboardRate: parseRate(targetForm.targetOnboardRate, "入职率目标"),
+        targetRetention90: parseRate(targetForm.targetRetention90, "90 天留存率目标"),
+        targetChurnRate: parseRate(targetForm.targetChurnRate, "流失率目标"),
+        yoyOnboardCount,
+        yoyRetention90: parseRate(targetForm.yoyRetention90, "去年同期 90 天留存率"),
+        yoyRenewalRate: parseRate(targetForm.yoyRenewalRate, "去年同期续班率"),
+        prevMonthRetention90: parseRate(targetForm.prevMonthRetention90, "上期 90 天留存率"),
+        prevPeriodLabel: targetForm.prevPeriodLabel.trim(),
+        ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
+      };
+      setTargetSaving(true);
+      const response = await fetch("/api/dashboard/targets", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.target) {
+        setTargetError(
+          typeof data?.error === "string" && data.error
+            ? data.error
+            : "目标没有保存成功，请核对后重试。"
+        );
+        return;
+      }
+      const saved = data.target as ProjectTargetRecord;
+      setSavedTargets((prev) => {
+        const exists = prev.some(
+          (item) =>
+            item.project === saved.project &&
+            Number(item.fiscalYear ?? fiscalYear) === Number(saved.fiscalYear ?? fiscalYear)
+        );
+        return exists
+          ? prev.map((item) =>
+              item.project === saved.project &&
+              Number(item.fiscalYear ?? fiscalYear) === Number(saved.fiscalYear ?? fiscalYear)
+                ? saved
+                : item
+            )
+          : [...prev, saved];
+      });
+      await onTargetSaved?.(saved);
+      setTargetModalOpen(false);
+    } catch (error) {
+      setTargetError(error instanceof Error ? error.message : "目标没有保存成功，请核对后重试。");
+    } finally {
+      setTargetSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-4 tabular-nums">
       <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3">
-        <h1 className="text-2xl font-extrabold tracking-tight max-[360px]:text-xl">新师经营驾驶舱</h1>
+        <h1 className="text-2xl font-extrabold tracking-tight max-[360px]:text-xl">新师数据看板</h1>
         <Link href="/analytics" className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2">人才分析 <ArrowUpRight size={15}/></Link>
-        <p className="col-span-2 text-sm leading-6 text-secondary">按项目和入职月份筛选，点数字看名单，点姓名看档案。</p>
+        <p className="col-span-2 text-sm leading-6 text-secondary">按项目和入职月份查看新师核心数据，点数字看名单，点姓名看档案。</p>
       </header>
+      {recordQualityNode}
       <SegmentedTabs<"focus" | "cohorts" | "tracking">
-        ariaLabel="经营驾驶舱分区"
+        ariaLabel="新师数据看板分区"
         value={boardTab}
         onChange={setBoardTab}
         className="[&_button]:min-h-11 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs max-[360px]:[&_button]:px-1"
@@ -208,11 +560,13 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         {boardTab === "focus" && project && (
           <span className="surface-brand-soft inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold">
             正在查看 <ProjectBadge project={project} size="xs" />
-            <button type="button" aria-label="清除项目筛选"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-(--surface-hover)"
-              onClick={() => setProject("")}>
-              <X size={13} aria-hidden />
-            </button>
+            {canSwitch && selectedProject !== "全部" && (
+              <button type="button" aria-label="清除项目筛选"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-(--surface-hover)"
+                onClick={() => setProject("")}>
+                <X size={13} aria-hidden />
+              </button>
+            )}
           </span>
         )}
         <span className="inline-flex items-center gap-1.5 text-xs text-secondary max-sm:w-full sm:ml-auto sm:min-h-11">
@@ -222,6 +576,25 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
       {boardTab !== "tracking" && emptyMonth && month === emptyMonth &&
         <p role="status" className="text-sm text-secondary">{month} 暂无可见的入职记录，已保留原月份。可切换月份查看。</p>}
       {boardTab === "focus" && <>
+      <section aria-label="核心人数总览" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
+        {[
+          { label: "建档总数", value: tenureBuckets.totalArchived, hint: "含未入职档案" },
+          { label: "1 年内入职", value: tenureBuckets.withinOneYear, hint: "入职满 365 天内" },
+          { label: "半年内入职", value: tenureBuckets.withinHalfYear, hint: "入职满 180 天内" },
+          { label: "近 30 天入职", value: tenureBuckets.within30Days, hint: "最近 30 天新入职" },
+          {
+            label: "近 30 天离开",
+            value: tenureBuckets.leftLast30Days,
+            hint: `其中入职 30 天内离开 ${tenureBuckets.recentLeftWithin30DaysOfJoin} 人`,
+          },
+        ].map((item) => (
+          <div key={item.label} className="card-surface min-w-0 p-3.5">
+            <div className="text-xs font-semibold text-secondary">{item.label}</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">{item.value}</div>
+            <div className="mt-1 text-[11px] leading-4 text-muted wrap-anywhere">{item.hint}</div>
+          </div>
+        ))}
+      </section>
       <section id="outcome-metrics" className="scroll-mt-24 space-y-4">
         <div className="grid items-stretch gap-3 xl:grid-cols-[1.05fr_1fr]">
           <BentoCard tone="brand" className="flex min-w-0 flex-col justify-between gap-3">
@@ -325,7 +698,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
               const hireProject = t.career?.hireProject;
               return <Link key={t.id} data-retention-status={result?.group} prefetch={false}
                 className="group flex min-h-14 scroll-mt-44 items-center gap-2 rounded-md py-3 text-sm hover:bg-(--surface-hover)"
-                href={`/teachers/${t.id}?tab=${detail === "gaps" ? "mentor" : detail === "complaints" || detail === "regular" ? "probation" : "profile"}`}>
+                href={`/teachers/${t.id}?tab=${detail === "gaps" ? "mentor" : detail === "complaints" ? (probationReviewEnabled ? "probation" : "mentor") : detail === "regular" ? (probationReviewEnabled ? "probation" : "profile") : "profile"}`}>
                 <span className="grid min-w-0 flex-1 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                   <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <strong className="wrap-anywhere text-brand group-hover:underline">{t.name}</strong>
@@ -368,10 +741,226 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         </section>}
       </section>
 
+      <section id="recruitment-progress" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="font-bold">招聘与培训进展</h2>
+            <p className="mt-0.5 text-xs leading-5 text-secondary">
+              各关键阶段并列展示人数与占比，方便对照当前进度。
+            </p>
+          </div>
+          <span className="text-xs text-muted">按当前项目范围汇总</span>
+        </div>
+        {overviewStages.length ? (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-4">
+            {overviewStages.map((stage) => {
+              const pct = overviewBase > 0 ? Number(((stage.count / overviewBase) * 100).toFixed(1)) : null;
+              return (
+                <div key={stage.stage} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
+                  <div className="text-xs font-semibold text-secondary wrap-anywhere">{stage.stage}</div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <strong className="text-xl font-extrabold tabular-nums">{stage.count}</strong>
+                    <span className="text-xs text-muted tabular-nums">
+                      {pct == null ? "—" : `占比 ${pct}%`}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState
+            compact
+            illustration="compass"
+            title="暂无招聘与培训进展数据"
+            description="同步完成后，这里会并列展示各阶段人数与占比。"
+          />
+        )}
+      </section>
+
+      <section id="target-progress" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="font-bold">各项目招聘缺口与目标进度</h2>
+            <p className="mt-0.5 text-xs leading-5 text-secondary">
+              {fiscalYear} 年度各项目招聘目标、本年已入职人数与当前进度；总缺口按各项目缺口求和。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="surface-subtle inline-flex min-h-9 items-center rounded-full border px-3 text-xs font-semibold">
+              汇总总缺口 <b className="ml-1 text-brand tabular-nums">{hiringSummary.totalGap}</b> 人
+            </span>
+            {canEditTargets && (
+              <button
+                type="button"
+                onClick={() => openTargetModal()}
+                className="btn-secondary inline-flex min-h-9 items-center gap-1 px-3 text-xs font-semibold"
+              >
+                <Pencil size={13} aria-hidden /> 维护项目目标
+              </button>
+            )}
+          </div>
+        </div>
+        {hiringRows.length ? (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {hiringRows.map((row) => {
+              const progress = row.achieveRate == null ? 0 : Math.min(100, Math.max(0, row.achieveRate));
+              const plan = row.planPct == null ? null : Math.min(100, Math.max(0, row.planPct));
+              const mascot = getProjectMascot(row.project);
+              return (
+                <div key={row.project} className="surface-subtle min-w-0 space-y-2.5 rounded-xl border border-(--border-subtle) p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
+                      {mascot ? (
+                        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-(--border-subtle) bg-(--surface-card) p-0.5 shadow-xs">
+                          <img
+                            src={mascot.src}
+                            alt={mascot.alt}
+                            width={36}
+                            height={36}
+                            loading="lazy"
+                            decoding="async"
+                            className="size-9 object-contain"
+                          />
+                        </span>
+                      ) : (
+                        <Target size={15} aria-hidden className="shrink-0 text-brand" />
+                      )}
+                      <ProjectBadge project={row.project} size="sm" />
+                    </span>
+                    <span className="text-xs text-secondary">
+                      {row.configured
+                        ? `目标 ${row.targetCount} 人 · 已入职 ${row.actualOnboarded} 人 · 缺口 ${row.gap} 人`
+                        : `尚未设置目标 · 本年已入职 ${row.actualOnboarded} 人`}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-xs text-secondary">
+                      当前达成率
+                      <strong className="ml-1 text-brand tabular-nums">
+                        {row.achieveRate == null ? "—" : `${row.achieveRate}%`}
+                      </strong>
+                    </span>
+                    <span className="text-[11px] text-muted">
+                      计划进度 {plan == null ? "—" : `${plan}%`}
+                    </span>
+                  </div>
+                  <div
+                    className="relative h-2.5 w-full overflow-visible rounded-full bg-(--surface-card) ring-1 ring-(--border-subtle)"
+                    role="img"
+                    aria-label={`${row.project} 招聘达成率 ${row.achieveRate == null ? "暂无目标" : row.achieveRate + "%"}，计划进度 ${plan == null ? "未设置" : plan + "%"}`}
+                  >
+                    <div
+                      className="h-full rounded-full bg-(--chart-primary)"
+                      style={{ width: `${progress}%` }}
+                    />
+                    {plan != null && (
+                      <span
+                        aria-hidden
+                        className="absolute -top-1 bottom-[-4px] w-0.5 rounded-full bg-(--warm-text)"
+                        style={{ left: `${plan}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState
+            compact
+            illustration="compass"
+            title="暂无可展示的项目目标"
+            description="当前授权范围内还没有项目目标记录。"
+          />
+        )}
+        <div className="rounded-xl border border-(--border-subtle) p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold">同比 / 环比对比</h3>
+            <span className="text-[11px] text-muted">差值以百分点计，缺少基期时显示待补基期</span>
+          </div>
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {comparisonItems.map((item) => (
+              <div key={item.key} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
+                <div className="text-[11px] font-semibold text-secondary">{item.label}</div>
+                <div className="mt-1 text-sm font-bold text-(--page-text)">
+                  {item.base == null
+                    ? "待补基期"
+                    : item.current == null || item.delta == null
+                      ? "当前暂无数据"
+                      : `${item.delta > 0 ? "+" : ""}${item.delta} 个百分点`}
+                </div>
+                <div className="mt-0.5 text-[11px] text-muted">
+                  {item.base == null
+                    ? "尚未维护对比基期"
+                    : `基期 ${item.base}% · 当前 ${item.current == null ? "—" : item.current + "%"}`}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section id="teaching-ops" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="font-bold">新师教学负荷与续班运营</h2>
+            <p className="mt-0.5 text-xs leading-5 text-secondary">
+              按授权项目范围，取每位已入职新师最新一条有效月报汇总。
+            </p>
+          </div>
+          <span className="text-xs text-muted">缺失项不参与平均，真实 0 计入</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">平均课头数</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
+              {teachingOps.avgClassCount == null ? "—" : teachingOps.avgClassCount}
+            </div>
+            <div className="mt-1 text-[11px] leading-4 text-muted">
+              已填 {teachingOps.classCountSample} 人
+            </div>
+          </div>
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">跨校区（跑校区）人数与占比</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
+              {teachingOps.multiCampusCount} 人
+              <span className="ml-1.5 text-sm font-semibold text-secondary">
+                {teachingOps.multiCampusRate == null ? "—" : `${teachingOps.multiCampusRate}%`}
+              </span>
+            </div>
+            <div className="mt-1 text-[11px] leading-4 text-muted">
+              已填跨校区数 {teachingOps.multiCampusSample} 人
+            </div>
+          </div>
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">长续班率均值</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
+              {teachingOps.avgLongRenewalRate == null ? "—" : `${teachingOps.avgLongRenewalRate}%`}
+            </div>
+            <div className="mt-1 text-[11px] leading-4 text-muted">
+              已填 {teachingOps.longRenewalSample} 人
+            </div>
+          </div>
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">短续长转化率均值</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
+              {teachingOps.avgShortToLongRate == null ? "—" : `${teachingOps.avgShortToLongRate}%`}
+            </div>
+            <div className="mt-1 text-[11px] leading-4 text-muted">
+              已填 {teachingOps.shortToLongSample} 人
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div className={pendingTasks.length ? "grid gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(270px,1fr)]" : ""}>
         <section id="retention-curve" className="card-surface min-w-0 p-4 sm:p-6">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-bold">入职后留存变化</h2>
+            <div className="min-w-0">
+              <h2 className="font-bold">入职后留存变化</h2>
+              <p className="mt-0.5 text-xs text-secondary">新师稳定性趋势</p>
+            </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
               <span className="flex min-w-0 items-center gap-1 wrap-anywhere"><span className="h-0.5 w-5 bg-(--chart-primary)"/>{project || month || "全线"}</span>
               {baseName && <span className="flex items-center gap-1"><span className="w-5 border-t-2 border-dashed border-(--chart-muted)"/>{baseName}</span>}
@@ -392,7 +981,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         </section>
         {pendingTasks.length > 0 && <aside className="card-surface p-5 sm:p-6">
           <h2 className="font-bold">当前待办</h2>
-          <p className="mt-1 text-xs text-muted">按职责汇总，不随上方筛选变化</p>
+          <p className="mt-1 text-xs text-muted">按当前项目空间汇总（求助为本人负责总数），不随入职月份变化</p>
           <div className="mt-4 divide-y divide-(--border-subtle)">
             {pendingTasks.map(task => <Link key={task.label} href={task.href} className="flex min-h-11 items-center justify-between gap-2 py-3 text-sm font-medium hover:text-brand">
               {task.label}<span className="flex items-center gap-2"><b className="text-brand">{task.count}</b><ChevronRight size={16} className="text-muted"/></span>
@@ -400,6 +989,94 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
           </div>
         </aside>}
       </div>
+      <section id="teacher-structure" className="card-surface min-w-0 space-y-5 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="font-bold">新师结构与人员流动</h2>
+            <p className="mt-0.5 text-xs leading-5 text-secondary">
+              查看年龄、学历分布与近 6 个月入职离开趋势，了解当前队伍构成。
+            </p>
+          </div>
+          <span className="text-xs text-muted">按当前项目范围汇总</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">优质学历人数</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">{demographics.highQualityEduCount}</div>
+          </div>
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">档案优秀人数</div>
+            <div className="mt-1 text-2xl font-extrabold text-(--growth-text) tabular-nums">{demographics.excellentCount}</div>
+          </div>
+          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="text-xs font-semibold text-secondary">体验课转化均值</div>
+            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
+              {conversionAvg == null ? "—" : `${conversionAvg}%`}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+          <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <h3 className="text-sm font-bold">年龄分布</h3>
+            <div className="mt-2 h-56 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={demographics.ageBuckets} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
+                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                  <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} interval={0} />
+                  <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
+                  <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string) => [`${value} 人`, "人数"]} />
+                  <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} maxBarSize={42} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+            <h3 className="text-sm font-bold">学历分布</h3>
+            <div className="mt-2 h-56 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={demographics.educationBuckets} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
+                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                  <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} interval={0} />
+                  <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
+                  <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string) => [`${value} 人`, "人数"]} />
+                  <Bar dataKey="count" name="人数" fill="var(--chart-secondary)" radius={[6, 6, 0, 0]} maxBarSize={42} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+
+        <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold">近 6 个月入职与离开人数趋势</h3>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-(--chart-primary)" />
+                入职
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-(--chart-secondary)" />
+                离开
+              </span>
+            </div>
+          </div>
+          <div className="mt-2 h-64 w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={monthlyFlow} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
+                <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                <XAxis dataKey="month" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} />
+                <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
+                <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string, name: string) => [`${value} 人`, name]} />
+                <Bar dataKey="joined" name="入职" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} maxBarSize={30} />
+                <Bar dataKey="left" name="离开" fill="var(--chart-secondary)" radius={[6, 6, 0, 0]} maxBarSize={30} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </section>
       {actionQueuesNode}
       </>}
       {boardTab === "cohorts" && <>
@@ -408,7 +1085,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1"><h2 className="font-bold">按当前项目对比</h2>
           <InfoTip label="查看项目对比统计说明" content={<>
-            <p>括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。转正周期取当前独立阶段的有效审批记录。</p>
+            <p>
+              括号内为期末留存人数 / 可统计人数。仅纳入已满相应观察期的有效档案。
+              {probationReviewEnabled ? "转正周期取当前独立阶段的有效审批记录。" : ""}
+            </p>
           </>} />
           </div>
           <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目返回今日聚焦</span>
@@ -416,12 +1096,13 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
         {projects.length ? <div className="overflow-x-auto">
           <table className="w-full min-w-[690px] text-right text-sm">
             <thead className="text-xs text-muted"><tr>
-              {["项目","入职人数","30 天留存","90 天留存","独立阶段","平均转正周期","体验课转化"].map(label =>
+              {["项目","入职人数","30 天留存","90 天留存","独立阶段", ...(probationReviewEnabled ? ["平均转正周期"] : []), "体验课转化"].map(label =>
                 <th key={label} className="px-2 pb-3 font-medium first:text-left">{label}</th>)}
             </tr></thead>
             <tbody>{projects.map(p => {
               const subset = period.filter(t => t.project === p);
               const row = outcome(subset, today);
+              const mascot = getProjectMascot(p);
               return <tr key={p} className={`border-t border-(--border-subtle) ${p === project ? "bg-(--brand-soft)" : ""}`}>
                 <th scope="row" className="text-left"><button type="button" onClick={() => {
                   setProject(p);
@@ -429,13 +1110,25 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
                   setBoardTab("focus");
                   requestAnimationFrame(() => document.getElementById("outcome-metrics")?.scrollIntoView({ block: "start" }));
                 }}
-                  className="inline-flex cursor-pointer items-center gap-1 px-2 py-3.5 text-brand hover:underline">
+                  className="inline-flex cursor-pointer items-center gap-1.5 px-2 py-3 text-brand hover:underline">
+                  {mascot && (
+                    <img
+                      src={mascot.src}
+                      alt=""
+                      width={28}
+                      height={28}
+                      loading="lazy"
+                      decoding="async"
+                      className="size-7 shrink-0 object-contain"
+                    />
+                  )}
                   <ProjectBadge project={p} size="sm" /><ChevronRight size={14} aria-hidden />
                 </button></th>
                 <td className="px-2">{subset.length}</td>
                 {[row.windows[2], row.windows[4]].map(w => <td className="px-2" key={w.days}>{w.sample ?
                   <>{percent(w.retention)} <span className="text-xs text-muted">({w.retained}/{w.sample})</span></> : w.unknown ? "待核对" : w.pending ? "观察中" : "—"}</td>)}
-                <td className="px-2">{row.regular.length}</td><td className="px-2">{row.days == null ? "—" : row.days + " 天"}</td>
+                <td className="px-2">{row.regular.length}</td>
+                {probationReviewEnabled && <td className="px-2">{row.days == null ? "—" : row.days + " 天"}</td>}
                 <td className="px-2">{percent(meanConversion(subset))}</td>
               </tr>;
             })}</tbody>
@@ -444,6 +1137,189 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, actionQueuesN
       </section>
       </>}
       {boardTab === "tracking" && trackingNode}
+      {targetModalOpen && (
+        <ModalPortal
+          open={targetModalOpen}
+          onClose={() => { if (!targetSaving) setTargetModalOpen(false); }}
+          maxWidth="max-w-2xl"
+        >
+          <form onSubmit={saveTarget} className="space-y-4">
+            <div>
+              <h2 className="text-lg font-extrabold text-(--page-text)">维护项目目标</h2>
+              <p className="mt-1 text-xs leading-5 text-secondary">
+                修改 {fiscalYear} 年度项目招聘目标、计划进度与对比基期，保存后所有有分析权限的同事都会看到更新。
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+              <label className="block font-semibold text-secondary">
+                项目
+                <select
+                  value={targetModalProject}
+                  onChange={(e) => selectTargetProject(e.target.value)}
+                  className="select-refined mt-1 w-full"
+                  aria-label="目标所属项目"
+                >
+                  {editableProjects.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="min-w-0">
+                <span className="block font-semibold text-secondary">目标年度</span>
+                <div className="surface-subtle mt-1 flex min-h-10 items-center rounded-xl border px-3 font-bold">
+                  {fiscalYear} 年
+                </div>
+              </div>
+              <label className="block font-semibold text-secondary">
+                招聘目标人数
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={targetForm.hiringTargetCount}
+                  onChange={(e) => updateTargetField("hiringTargetCount", e.target.value)}
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                当前阶段计划进度（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={targetForm.currentStagePlanPct}
+                  onChange={(e) => updateTargetField("currentStagePlanPct", e.target.value)}
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                入职率目标（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.targetOnboardRate}
+                  onChange={(e) => updateTargetField("targetOnboardRate", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                90 天留存率目标（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.targetRetention90}
+                  onChange={(e) => updateTargetField("targetRetention90", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                流失率目标（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.targetChurnRate}
+                  onChange={(e) => updateTargetField("targetChurnRate", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                去年同期入职人数
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={targetForm.yoyOnboardCount}
+                  onChange={(e) => updateTargetField("yoyOnboardCount", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                去年同期 90 天留存率（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.yoyRetention90}
+                  onChange={(e) => updateTargetField("yoyRetention90", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                去年同期续班率（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.yoyRenewalRate}
+                  onChange={(e) => updateTargetField("yoyRenewalRate", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                上期 90 天留存率（%）
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.1"
+                  value={targetForm.prevMonthRetention90}
+                  onChange={(e) => updateTargetField("prevMonthRetention90", e.target.value)}
+                  placeholder="留空表示未设置"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+              <label className="block font-semibold text-secondary">
+                上期周期标识
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={targetForm.prevPeriodLabel}
+                  onChange={(e) => updateTargetField("prevPeriodLabel", e.target.value)}
+                  placeholder="如 2026-11"
+                  className="input-refined mt-1 min-h-10 w-full px-3 py-1.5"
+                />
+              </label>
+            </div>
+            {targetError && (
+              <div role="alert" className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold">
+                {targetError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={targetSaving}
+                onClick={() => setTargetModalOpen(false)}
+                className="btn-secondary min-h-10 px-4 text-sm font-semibold"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={targetSaving}
+                className="btn-primary-glow min-h-10 px-4 text-sm font-semibold disabled:opacity-50"
+              >
+                {targetSaving ? "保存中…" : "保存目标"}
+              </button>
+            </div>
+          </form>
+        </ModalPortal>
+      )}
     </div>
   );
 }

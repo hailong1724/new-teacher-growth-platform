@@ -5,7 +5,7 @@ import * as XLSX from "xlsx";
 import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { BentoCard, SelectField, SmoothDisclosure, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
-import { parseWorkbookForImport } from "@/lib/import-parser";
+import { importedExamResult, parseWorkbookForImport } from "@/lib/import-parser";
 import {
   candidatePreviewInput,
   candidatePreviewMessages,
@@ -476,7 +476,12 @@ export function ImportWorkbookPanel({
     }
   };
 
-  const previewKeys = previewRows.length > 0 ? Object.keys(previewRows[0]).slice(0, 7) : [];
+  const previewKeys = importType === "judge"
+    ? ["姓名", "结果", "评委", "教学内容", "教学形式", "教学状态", "等级"]
+    : previewRows.length > 0 ? Object.keys(previewRows[0]).slice(0, 7) : [];
+  const missingResults = useMemo(() => importType === "judge"
+    ? previewRows.flatMap((row, index) => importedExamResult(row) ? [] : [index + 1])
+    : [], [importType, previewRows]);
 
   const confirmBody = (
     <div className="space-y-3">
@@ -635,7 +640,7 @@ export function ImportWorkbookPanel({
           {importType === "churn"
             ? "仅导入历史统计，不关联在职档案或停号。请使用唯一且固定的历史记录编号，缺编号时按姓名、项目和入离职日去重。入职当天算第 1 天，离职日不得晚于今天。"
             : importType === "judge"
-              ? "支持多页签竖版和标准平铺表。三项评分各选一项；二培或调过期的学员请用标准模板填写期次和当前轮次。"
+              ? "支持多页签竖版和标准平铺表。三项评分各选一项，结果请按原表填写通过、不通过或跨项目转岗推荐。二培或调过期的学员请用标准模板填写期次和当前轮次。"
               : importType === "draw"
                 ? "支持抽签助手原表或标准模板。请核对期次与人名；二培或调过期的学员请用标准模板填写当前轮次。已锁定的期次不补写顺位。"
                 : importType === "candidates"
@@ -675,6 +680,11 @@ export function ImportWorkbookPanel({
 
       {previewRows.length > 0 && (
         <div className="space-y-3">
+          {missingResults.length > 0 && (
+            <p className="surface-warm-soft rounded-xl p-3 text-xs" role="status">
+              有 {missingResults.length} 条评分的结果为空或不明确，本次会跳过预览第 {missingResults.slice(0, 20).join("、")}{missingResults.length > 20 ? " 等" : ""} 条。请核对原表后再导入，系统不会根据评分推算结果。
+            </p>
+          )}
           <div className="max-h-60 overflow-x-auto rounded-xl border border-(--border-subtle)">
             <table className="w-full text-left text-xs">
               <caption className="p-2 text-left text-secondary">
@@ -694,7 +704,9 @@ export function ImportWorkbookPanel({
                   <tr key={i}>
                     {previewKeys.map((col) => (
                       <td key={col} className="max-w-[160px] truncate px-2 py-1.5 text-secondary">
-                        {String(r[col] ?? "")}
+                        {importType === "judge" && col === "结果"
+                          ? importedExamResult(r) || "待核对"
+                          : String(r[col] ?? "")}
                       </td>
                     ))}
                   </tr>
@@ -784,6 +796,7 @@ export function ImportWorkbookPanel({
               disabled={
                 importing ||
                 candidateChecking ||
+                missingResults.length === previewRows.length ||
                 (importType === "candidates" && (selectedFiles !== 1 || !eligibleBatchRows))
               }
               className="btn-primary-glow cursor-pointer rounded-xl px-5 py-2 text-sm font-semibold"
@@ -792,7 +805,9 @@ export function ImportWorkbookPanel({
                 ? "正在导入…"
                 : importType === "candidates"
                   ? `核对归属并导入（${eligibleBatchRows} 行）`
-                  : `确认导入（${previewRows.length} 条）`}
+                  : missingResults.length === previewRows.length
+                    ? "请先核对评委结果"
+                    : `确认导入（${previewRows.length - missingResults.length} 条）`}
             </button>
           )}
           {importType === "candidates" && selectedFiles > 1 && (

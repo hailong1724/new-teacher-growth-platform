@@ -29,6 +29,11 @@ export function personalExamFeedback(
   t: Source,
 ): ExamFeedback[] | undefined {
   if (!user.roles.includes("new_teacher") || user.teacherProfileId !== t.id) return undefined;
+  return releasedExamFeedback(t);
+}
+
+// 导师交接区和新师本人页面共用同一条公开规则。
+export function releasedExamFeedback(t: Source): ExamFeedback[] {
   if (t.pendingTransferProject || t.finalDecisionStatus !== "通过" || !confirmedStages.has(t.stage)) return [];
 
   const scope = currentExamScope(t);

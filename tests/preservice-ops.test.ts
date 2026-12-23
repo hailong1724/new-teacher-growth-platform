@@ -125,7 +125,8 @@ test("终试资格准备汇总：分别统计在训、资格、低于门槛、�
       subjectTestScore: 80,
       templateOnly: [],
     },
-    // 低于门槛且缺功底测、含预置分
+    {stage: "职前培训中", cohortId: "c1", totalPoints: 0, subjectTestScore: 0, templateOnly: []},
+    // 缺项不计作低于门槛
     {
       stage: "职前培训中",
       cohortId: "c1",
@@ -171,7 +172,7 @@ test("终试资格准备汇总：分别统计在训、资格、低于门槛、�
   ];
   const summary = summarizePreserviceReadiness(rows, cohortMap);
   assert.deepEqual(summary, {
-    totalInCamp: 4,
+    totalInCamp: 5,
     eligibleCount: 3,
     belowThresholdCount: 1,
     missingSubjectCount: 1,
@@ -247,8 +248,8 @@ test("导出成绩表：字段完整、状态温和映射且不包含手机号�
   assert.equal(exported[0]["功底测成绩"], 88);
   assert.equal(exported[0]["重点关注标签"], "课堂指令/CCQ清晰度");
   assert.ok(exported[0]["模板及分项明细"].includes("Day1 出勤 5/5"));
-  assert.ok(exported[0]["模板及分项明细"].includes("预置待核"));
-  assert.equal(exported[0]["达标与终试资格"], "未达标 · 暂不可参试");
+  assert.ok(exported[0]["模板及分项明细"].includes("待评"));
+  assert.equal(exported[0]["达标与终试资格"], "评分未完成 · 待核对");
   assert.equal(exported[1]["当前状态"], "职前未通过");
   assert.equal(exported[1]["功底测成绩"], "待录");
   assert.equal(exported[1]["达标与终试资格"], "免门槛 · 可直接参试");

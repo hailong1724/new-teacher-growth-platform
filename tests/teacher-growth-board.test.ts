@@ -47,7 +47,7 @@ test("导入的历史候选人：汇总三个教学维度、亮点与提升方�
 
   assert.equal(board.audience, "staff");
   assert.equal(board.stageLabel, "独立阶段");
-  assert.match(board.journeyGoal, /已顺利转正/);
+  assert.match(board.journeyGoal, /已进入独立带班阶段/);
   assert.match(board.dataSourcesLabel, /终试评委打分表/);
   assert.doesNotMatch(board.dataSourcesLabel, /导师带教记录|月度授课反馈/);
 

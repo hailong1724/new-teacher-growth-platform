@@ -1,3 +1,5 @@
+import { courseState, type EventFields } from "./practice";
+import { isCalendarDate } from "./retention";
 import { permitsProject } from "./role-projects";
 import type { SessionUser } from "./auth";
 
@@ -28,15 +30,39 @@ export type GrowthSummary = {
   nextDate?: string;
 };
 
-export function growthSummary(t: {
+export function needsFirstPractice(t: { stage: string; growthSummary?: GrowthSummary }) {
+  const plan = t.growthSummary;
+  return t.stage === "项目试用期" && !!plan?.received && !plan.open && !plan.completed;
+}
+
+type Handoff = {
   mentorId: string | null;
   assignmentLogs: { id: string }[];
   handoffReceipts: { mentorId: string; assignmentId: string }[];
+};
+
+function receivedHandoff(t: Handoff) {
+  return !!t.mentorId && t.handoffReceipts.some(r =>
+    r.mentorId === t.mentorId && r.assignmentId === (t.assignmentLogs[0]?.id ?? ""));
+}
+
+// 新师看板只接收确认结果，不包含内部评语、签收人或课堂原始记录。
+export function growthEvidence(t: Handoff & {
+  project: string; classRole: string; onboardDate: string | null; practiceEvents: EventFields[];
+}, today: string) {
+  const local = t.practiceEvents.filter(e => e.project === t.project && e.classRole === t.classRole);
+  const taught = courseState(local).facts.some(e =>
+    ["首次真实授课", "首次独立授课", "首次持续带班"].includes(e.kind) &&
+    isCalendarDate(t.onboardDate) && isCalendarDate(e.occurredOn) && e.occurredOn >= t.onboardDate && e.occurredOn <= today);
+  return { received: receivedHandoff(t), taught };
+}
+
+export function growthSummary(t: Handoff & {
   growthGoals: { status: string; dueDate: string }[];
 }, today: string): GrowthSummary {
   const active = t.growthGoals.filter(g => openGoals.includes(g.status));
   return {
-    received: t.handoffReceipts.some(r => r.mentorId === t.mentorId && r.assignmentId === (t.assignmentLogs[0]?.id ?? "")),
+    received: receivedHandoff(t),
     open: active.length,
     completed: t.growthGoals.filter(g => g.status === "已达成").length,
     pending: active.filter(g => g.status === "待验证").length,

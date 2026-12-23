@@ -1,7 +1,9 @@
-import { formalAttendanceReason, mentorDirectory } from "@/lib/formal-mentorship";
+import { formalAttendanceReason, mentorDirectory, mentorRecipient } from "@/lib/formal-mentorship";
 import { claimOpenCohort } from "@/lib/cohort-lifecycle";
 import { selfCheckinState } from "@/lib/formal-mentorship";
-import { selfTeacherProfile } from "@/lib/self-teacher-profile";
+import { isSelfTeacherProfile, selfTeacherProfile } from "@/lib/self-teacher-profile";
+import { canSeeStageSummary } from "@/lib/teacher-summary-access";
+import { buildStageSummary } from "@/lib/teacher-stage-summary";
 import { personalExamFeedback } from "@/lib/exam-feedback";
 import { reviewFor } from "@/lib/judge-review";
 import { examEntry } from "@/lib/exam-entry";
@@ -12,7 +14,7 @@ import { graduationYear } from "@/lib/hire-background";
 import { careerSnapshot } from "@/lib/career";
 import { developmentSnapshot } from "@/lib/development";
 import { practiceQueue, canRecordPractice } from "@/lib/practice";
-import { growthAccess, growthSummary } from "@/lib/growth";
+import { growthEvidence, growthAccess, growthSummary } from "@/lib/growth";
 import { businessDate } from "@/lib/retention";
 import { reportedMonths } from "@/lib/month-report";
 import { OFFER_WITHDRAWN, offerReviewReason, pendingOnboarding } from "@/lib/offer-withdrawal";
@@ -20,6 +22,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
   buildTeacherWhereForUser,
+  canMentorTeacher,
+  canSuperviseTeacherProject,
   getScopedProjects,
   getSessionUser,
   hideOwnHandoffNotes,
@@ -114,7 +118,14 @@ export async function GET(req: NextRequest) {
           churnRecord: true,
           assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }] },
           growthGoals: { select: { status: true, dueDate: true } },
-          handoffReceipts: { select: { mentorId: true, assignmentId: true } },
+          handoffReceipts: { select: { mentorId: true, assignmentId: true, actorId: true } },
+          onboardingEnrollments: {
+            where: { status: { not: "已取消预排" } },
+            select: { attendanceJson: true, status: true, camp: { select: { status: true } } },
+          },
+          contestScores: {
+            select: { totalScore: true },
+          },
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -136,12 +147,33 @@ export async function GET(req: NextRequest) {
       !userHasPermission(user, "manage_teachers");
     const today = businessDate();
     const projectView = userHasRole(user, ...PROJECT_LEAD_ROLES) && userHasPermission(user, "view_analytics");
-    const mentor = user.mentorProfileId && userHasRole(user, "mentor")
-      ? (await mentorDirectory(prisma, [user.mentorProfileId])).get(user.mentorProfileId) : null;
+    const mentorIds = [...new Set(teachers.flatMap(t => t.mentorId && (t.handoffReceipts.length || t.practiceEvents.some(e => e.owner === "导师")) ? [t.mentorId] : []))];
+    if (user.mentorProfileId && userHasRole(user, "mentor")) mentorIds.push(user.mentorProfileId);
+    const directory = mentorIds.length ? await mentorDirectory(prisma, mentorIds) : null;
+    const mentor = user.mentorProfileId && userHasRole(user, "mentor") ? directory?.get(user.mentorProfileId) : null;
     const self = ownTeacherId && teachers.find(t => t.id === ownTeacherId);
     const selfCheckin = self ? await selfCheckinState(prisma,self) : undefined;
     const sanitized = teachers.map((t) => {
-      t.teachingMetrics = reportedMonths(t.teachingMetrics, today);
+      const canSeeCommuteCampuses =
+        ownTeacherId === t.id ||
+        canMentorTeacher(user, t) ||
+        canSuperviseTeacherProject(user, t) ||
+        userHasRole(
+          user,
+          "director",
+          "teaching_center_mgr",
+          "principal",
+          "mentor_supervisor",
+          "hr_lead",
+          "hr_specialist",
+          "training_lead",
+          "training_specialist"
+        ) ||
+        userHasPermission(user, "manage_metrics") ||
+        userHasPermission(user, "manage_teachers");
+      t.teachingMetrics = reportedMonths(t.teachingMetrics, today).map((m) =>
+        canSeeCommuteCampuses ? m : { ...m, commuteCampuses: "" }
+      );
       const dynamicWeeks = resolveDynamicOnboardWeeks(t);
       const threshold = t.cohort?.pointsThreshold ?? globalThreshold;
 
@@ -149,17 +181,22 @@ export async function GET(req: NextRequest) {
       const mentorScores = t.mentorshipLogs
         .map((l) => l.score)
         .filter((s): s is number => typeof s === "number");
-      const radarMentorAvg = mentorScores.length
+      const radarMentorAvg = mentorScores.length >= (ownTeacherId === t.id ? 2 : 1)
         ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
         : null;
 
-      const { growthGoals, handoffReceipts, practiceEvents, careerEvents, ...safeProfile } = t;
+      const { growthGoals, handoffReceipts: receipts, practiceEvents, careerEvents, onboardingEnrollments, contestScores, ...safeProfile } = t;
+      const recipient = t.mentorId ? directory?.get(t.mentorId) : null;
+      const handoffReceipts = receipts.filter(r => recipient?.userId === r.actorId &&
+        recipient.ownTeacherId !== t.id && recipient.projects.includes(t.project));
       const access = growthAccess(user, t);
+      const pendingReason = pendingOnboarding(t) ? offerReviewReason(t, t.admissionApprovals) : undefined;
       const safeLogs = isOnlyNewTeacher
         ? t.mentorshipLogs.map((l) => ({
             ...l,
             observation: undefined,
             score: null,
+            rubricScoresJson: "",
             isAlert: false,
             alertStatus: "",
             assistType: "",
@@ -170,6 +207,16 @@ export async function GET(req: NextRequest) {
         : access.write ? t.mentorshipLogs : t.mentorshipLogs.map(l => ({ ...l, observation: undefined }));
 
       const { finalExams, hasCurrentScore, blindReviewLocked } = reviewFor(user, t);
+      const training = trainingEvidence(
+        t,
+        careerEvents.findLast(e => e.kind === "归属变更" && !!e.priorProject && e.project !== e.priorProject)?.createdAt
+      );
+      const selfProfile = isSelfTeacherProfile(user, t);
+      const stageSummary = buildStageSummary(
+        { finalDecisionStatus: t.finalDecisionStatus, training, finalExams, onboardingEnrollments, contestScores, mentorshipLogs: t.mentorshipLogs },
+        canSeeStageSummary(user, t),
+        blindReviewLocked
+      );
       const base = sanitizeTeacherForRole(
         {
           ...hideOwnHandoffNotes(user, safeProfile),
@@ -182,16 +229,15 @@ export async function GET(req: NextRequest) {
         user.roles,
         user.permissions
       );
-      const training=trainingEvidence(t,
-        careerEvents.findLast(e=>e.kind==="归属变更" && !!e.priorProject && e.project!==e.priorProject)?.createdAt);
       return selfTeacherProfile(user, {
         ...base,
         id: t.id,
+        growthEvidence: growthEvidence({ ...t, handoffReceipts }, today),
         formalRecordReason: t.id !== ownTeacherId && t.mentorId && t.mentorId === user.mentorProfileId
           ? (mentor?.userId === user.id && mentor.projects.includes(t.project)
             ? formalAttendanceReason(t, today, today) : "请联系导师主管核对本项目的带教分工。") : undefined,
-        offerReviewReason: t.id !== ownTeacherId && userHasPermission(user, "manage_teachers") && pendingOnboarding(t)
-          ? offerReviewReason(t, t.admissionApprovals) : undefined,
+        bookingBlocked: t.id !== ownTeacherId && pendingReason ? true : undefined,
+        offerReviewReason: t.id !== ownTeacherId && userHasPermission(user, "manage_teachers") ? pendingReason : undefined,
         ...(t.id === ownTeacherId ? {selfCheckin} : {}),
         examEntry: { ...examEntry(t), hasCurrentScore },
         ...(t.id===ownTeacherId ? {learningScores:{points:training.points,subject:training.subject}} : {training}),
@@ -201,12 +247,13 @@ export async function GET(req: NextRequest) {
           canRecordPractice(t.stage, t.onboardDate, today) && !t.churnRecord
           ? developmentSnapshot(t, today) : undefined,
         practiceQueue: access.staff && canRecordPractice(t.stage, t.onboardDate, today)
-          ? practiceQueue(practiceEvents, t.project, t.classRole, today) : undefined,
-        growthSummary: access.staff && access.active
+          ? practiceQueue(practiceEvents, t.project, t.classRole, today, !!mentorRecipient(directory, t)) : undefined,
+        growthSummary: access.staff && access.active && !pendingReason
           ? growthSummary({ ...safeProfile, growthGoals, handoffReceipts }, today) : undefined,
         matchedTrackingBadges: showSensitive
           ? getTeacherMatchedTrackingBadges(t, savedRules, threshold)
           : [],
+        ...(!selfProfile && stageSummary ? { stageSummary } : {}),
       });
     });
 

@@ -1,7 +1,9 @@
 import { permitsProject } from "@/lib/role-projects";
 import { normalizeRoles } from "@/lib/domain";
+import { isSelfTeacherProfile } from "@/lib/self-teacher-profile";
 import { formalTarget, FormalConflict } from "@/lib/formal-mentorship";
 import { mentorshipDay } from "@/lib/mentorship-day";
+import { parseRubricScoresJson, sumRubricScores, validateRubricScores } from "@/lib/mentorship-rubric";
 import { createHash } from "node:crypto";
 import { growthAccess } from "@/lib/growth";
 import { courses, parseObservation } from "@/lib/practice";
@@ -25,11 +27,24 @@ export async function POST(req: NextRequest) {
 
     const rawBody = await req.text();
     const body = JSON.parse(rawBody);
+    if ([body.isAlert, body.scenarioSimulated].some(v => v !== undefined && typeof v !== "boolean")) {
+      return NextResponse.json({error:"请核对协助和模拟练习选项"}, {status:400});
+    }
     const requestedSelfCheckin = body.logType === "新师自打卡";
     const isOnlyNewTeacher =
       userHasRole(user, "new_teacher") && !userHasPermission(user, "record_mentorship");
 
     if (isOnlyNewTeacher || requestedSelfCheckin) {
+      const forbiddenSelfFields = ["rubricScores", "rubricScoresJson", "unitTopic", "score"].filter((key) => {
+        const value = (body as Record<string, unknown>)[key];
+        return value !== undefined && value !== null && value !== "";
+      });
+      if (forbiddenSelfFields.length > 0) {
+        return NextResponse.json(
+          { error: "新师自打卡不能填写导师评课表、分项评分或单元主题。" },
+          { status: 403 }
+        );
+      }
       if (body.observation != null) return NextResponse.json({ error: "打卡不能填写带教观察" }, { status: 403 });
       if (!userHasRole(user, "new_teacher") || !user.teacherProfileId) {
         return NextResponse.json({ error: "无权代提交新师自打卡" }, { status: 403 });
@@ -52,7 +67,7 @@ export async function POST(req: NextRequest) {
         .update(JSON.stringify([user.id, teacherId, key])).digest("hex") : undefined;
       const entry = {
         teacherId, logType: "新师自打卡", courseLevel: body.courseLevel || "常规课", score: null,
-        strengths: body.strengths || "已完成今日出勤与磨课打卡", improvements: questionNote,
+        strengths: body.strengths || "已提交今日打卡", improvements: questionNote,
         scenarioSimulated: false, isAlert: false, alertStatus: "",
         authorName: user.name, authorId: user.id, authorRole: "新教师", logDate,
       };
@@ -117,9 +132,20 @@ export async function POST(req: NextRequest) {
     }
     const assistType = String(body.assistType || "").trim();
     const prevIssueImproved = String(body.prevIssueImproved || "");
-    const numericScore =
+    if (body.rubricScoresJson !== undefined) {
+      return NextResponse.json({ error: "分项评分须通过分项表单提交，不能直接传入保存内容。" }, { status: 400 });
+    }
+    const unitTopic = String(body.unitTopic ?? "").trim();
+    if (unitTopic.length > 120) {
+      return NextResponse.json({ error: "单元课型不能超过 120 字" }, { status: 400 });
+    }
+    const studyReflection = String(body.studyReflection ?? "").trim();
+    if (studyReflection.length > 800) {
+      return NextResponse.json({ error: "学习心得与复盘笔记不能超过 800 字" }, { status: 400 });
+    }
+    let numericScore =
       body.score !== undefined && body.score !== "" && body.score !== null
-        ? Number(body.score)
+        ? (typeof body.score === "number" || (typeof body.score === "string" && body.score.trim()) ? Number(body.score) : NaN)
         : null;
     if (
       numericScore !== null &&
@@ -127,6 +153,10 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json({ error: "评分须为 0-100 之间的数字" }, { status: 400 });
     }
+    const rubric = validateRubricScores(body.rubricScores, numericScore);
+    if (!rubric.ok) return NextResponse.json({ error: rubric.error }, { status: 400 });
+    if (rubric.scores && rubric.total !== null) numericScore = rubric.total;
+    const rubricScoresJson = rubric.json;
 
     // Stable only for this authenticated author, teacher and exact quick-save attempt.
     const attempt = req.headers.get("X-Mentorship-Attempt");
@@ -184,6 +214,9 @@ export async function POST(req: NextRequest) {
         observation: observation ? { create: { ...observation, project: teacher.project, classRole: teacher.classRole } } : undefined,
         logType: body.logType || "磨课记录",
         courseLevel: body.courseLevel || "体验课",
+        unitTopic,
+        rubricScoresJson,
+        studyReflection,
         score: numericScore,
         strengths: body.strengths || "",
         improvements: body.improvements || "",
@@ -259,6 +292,9 @@ export async function PATCH(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const body = await req.json();
+    if ([body.isAlert, body.scenarioSimulated].some(v => v !== undefined && typeof v !== "boolean")) {
+      return NextResponse.json({error:"请核对协助和模拟练习选项"}, {status:400});
+    }
     const id = String(body.id || "").trim();
     const action = String(body.action || "");
     if (!id) return NextResponse.json({ error: "缺少记录 ID" }, { status: 400 });
@@ -278,18 +314,22 @@ export async function PATCH(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "仅项目主管、导师主管或管理者可解除上课预警" }, { status: 403 });
       }
-      if (!canAccessTeacher(user, existing.teacher)) {
-        return NextResponse.json({ error: "无权处理非管辖项目的预警记录" }, { status: 403 });
+      if (isSelfTeacherProfile(user, existing.teacher) || !canAccessTeacher(user, existing.teacher)) {
+        return NextResponse.json({ error: "请由负责该项目的其他主管处理这条协助记录。" }, { status: 403 });
       }
       const note = String(body.alertActionNote || "").trim();
-      const updated = await prisma.mentorshipLog.update({
-        where: { id },
-        data: {
-          alertStatus: "已解除",
-          alertActionNote: note,
-          alertResolvedBy: user.name,
-          alertResolvedAt: businessDate(),
-        },
+      const updated = await prisma.$transaction(async tx => {
+        const saved = await tx.mentorshipLog.updateMany({
+          where: { id, isAlert: true, alertStatus: "待处理" },
+          data: {
+            alertStatus: "已解除",
+            alertActionNote: note,
+            alertResolvedBy: user.name,
+            alertResolvedAt: businessDate(),
+          },
+        });
+        if (!saved.count) throw new FormalConflict("这条协助已处理或有变动，你的说明没有覆盖原记录。请刷新查看。");
+        return tx.mentorshipLog.findUniqueOrThrow({ where: { id } });
       });
       return NextResponse.json({ log: updated });
     }
@@ -309,8 +349,19 @@ export async function PATCH(req: NextRequest) {
       }
       const updated = await prisma.$transaction(async tx => {
         await formalTarget(tx, existing.teacherId, existing.logDate, { id: user.id, self: false });
+        const previous = typeof body.previousReply === "string" ? body.previousReply : "";
+        const current = await tx.mentorshipLog.findUnique({ where: { id } });
+        if (!current || current.logType !== "新师自打卡" || current.logDate !== existing.logDate ||
+            current.improvements !== (body.question ?? existing.improvements)) {
+          throw new FormalConflict("新师的留言有变化，请刷新核对后再回复。");
+        }
+        if (current.mentorReply === reply) return current;
+        if (current.mentorReply !== previous) {
+          throw new FormalConflict("这条留言已有新回复，你的文字没有覆盖原回复。请刷新查看。");
+        }
         const saved = await tx.mentorshipLog.update({
-          where: { id }, data: { mentorReply: reply, mentorReplyAt: businessDate() },
+          where: { id, mentorReply: previous, improvements: current.improvements },
+          data: { mentorReply: reply, mentorReplyAt: businessDate() },
         });
         const linkedUser = await tx.user.findFirst({
           where: { teacherProfileId: existing.teacherId, isActive: true },
@@ -329,9 +380,19 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === "edit_log") {
+      if (body.rubricScoresJson !== undefined) {
+        return NextResponse.json({ error: "分项评分须通过分项表单提交，不能直接传入保存内容。" }, { status: 400 });
+      }
       if (!canAccessTeacher(user, existing.teacher)) {
         return NextResponse.json(
           { error: "无权操作非管辖项目的新师带教记录" },
+          { status: 403 }
+        );
+      }
+      const isSelfRecord = Boolean(user.teacherProfileId && user.teacherProfileId === existing.teacherId);
+      if (isSelfRecord && existing.logType !== "新师自打卡") {
+        return NextResponse.json(
+          { error: "不能修改本人的导师带教记录与评分" },
           { status: 403 }
         );
       }
@@ -359,17 +420,54 @@ export async function PATCH(req: NextRequest) {
       }
       const courseLevel =
         body.courseLevel !== undefined ? String(body.courseLevel) : existing.courseLevel;
-      const numericScore =
+      let numericScore =
         body.score !== undefined
           ? body.score === "" || body.score === null
             ? null
-            : Number(body.score)
+            : (typeof body.score === "number" || (typeof body.score === "string" && body.score.trim()) ? Number(body.score) : NaN)
           : existing.score;
       if (
         numericScore !== null &&
         (!Number.isFinite(numericScore) || numericScore < 0 || numericScore > 100)
       ) {
         return NextResponse.json({ error: "评分须为 0-100 之间的数字" }, { status: 400 });
+      }
+      const unitTopic =
+        body.unitTopic !== undefined ? String(body.unitTopic ?? "").trim() : (existing.unitTopic ?? "");
+      if (unitTopic.length > 120) {
+        return NextResponse.json({ error: "单元课型不能超过 120 字" }, { status: 400 });
+      }
+      const studyReflection =
+        body.studyReflection !== undefined
+          ? String(body.studyReflection ?? "").trim()
+          : (existing.studyReflection ?? "");
+      if (studyReflection.length > 800) {
+        return NextResponse.json({ error: "学习心得与复盘笔记不能超过 800 字" }, { status: 400 });
+      }
+      let rubricScoresJson = existing.rubricScoresJson ?? "";
+      if (body.rubricScores !== undefined) {
+        const rubric = validateRubricScores(
+          body.rubricScores,
+          body.score !== undefined ? numericScore : undefined
+        );
+        if (!rubric.ok) return NextResponse.json({ error: rubric.error }, { status: 400 });
+        if (rubric.scores && rubric.total !== null) {
+          numericScore = rubric.total;
+          rubricScoresJson = rubric.json;
+        } else {
+          rubricScoresJson = "";
+        }
+      } else {
+        const existingRubric = parseRubricScoresJson(rubricScoresJson);
+        if (existingRubric && body.score !== undefined) {
+          const existingTotal = sumRubricScores(existingRubric);
+          if (numericScore === null || Math.abs(numericScore - existingTotal) > 0.01) {
+            return NextResponse.json(
+              { error: "这条记录已保存 5 项分项评分，请通过分项评分调整总分，或先清空分项。" },
+              { status: 400 }
+            );
+          }
+        }
       }
       const strengths =
         body.strengths !== undefined ? String(body.strengths) : existing.strengths;
@@ -395,6 +493,9 @@ export async function PATCH(req: NextRequest) {
       const changedRestricted =
         logType !== existing.logType ||
         (numericScore ?? null) !== (existing.score ?? null) ||
+        rubricScoresJson !== (existing.rubricScoresJson ?? "") ||
+        unitTopic !== (existing.unitTopic ?? "") ||
+        studyReflection !== (existing.studyReflection ?? "") ||
         prevIssueImproved !== existing.prevIssueImproved ||
         assistType !== existing.assistType ||
         logDate !== existing.logDate;
@@ -469,6 +570,9 @@ export async function PATCH(req: NextRequest) {
           data: {
             logType,
             courseLevel,
+            unitTopic,
+            rubricScoresJson,
+            studyReflection,
             score: numericScore,
             strengths,
             improvements,
@@ -550,6 +654,13 @@ export async function DELETE(req: NextRequest) {
     if (!canAccessTeacher(user, existing.teacher)) {
       return NextResponse.json(
         { error: "无权操作非管辖项目的新师带教记录" },
+        { status: 403 }
+      );
+    }
+    const isSelfRecord = Boolean(user.teacherProfileId && user.teacherProfileId === existing.teacherId);
+    if (isSelfRecord && existing.logType !== "新师自打卡") {
+      return NextResponse.json(
+        { error: "不能删除本人的导师带教记录与评分" },
         { status: 403 }
       );
     }

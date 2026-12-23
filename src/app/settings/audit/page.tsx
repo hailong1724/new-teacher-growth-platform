@@ -30,6 +30,23 @@ const reportActions: Record<string, string> = {
 
 const PAGE_SIZE = 50;
 
+const BEIJING_TIME_FMT = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+function formatBeijingTime(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 19).replace("T", " ");
+  return BEIJING_TIME_FMT.format(d).replace(/\//g, "-");
+}
+
 export default function SettingsAuditPage() {
   const { user, can } = useAuth();
   const canViewAudit = can("view_audit_logs");
@@ -165,7 +182,7 @@ export default function SettingsAuditPage() {
                 <tbody className="divide-y divide-(--border-subtle)">
                   {logs.map(l => (
                     <tr key={l.id} className="hover:bg-(--surface-hover)">
-                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-secondary">{l.createdAt.slice(0, 19).replace("T", " ")}</td>
+                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-secondary">{formatBeijingTime(l.createdAt)}</td>
                       <td className="px-4 py-3 font-bold">{l.operatorName}</td>
                       <td className="px-4 py-3 text-secondary">{displayRoleLabel(l.operatorRole)}</td>
                       <td className="whitespace-nowrap px-4 py-3">

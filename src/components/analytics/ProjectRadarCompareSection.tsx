@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -119,7 +119,7 @@ function DimensionRadar({
       viewBox={`0 0 ${RADAR_VIEW.width} ${RADAR_VIEW.height}`}
       className="mx-auto h-auto w-full max-w-[320px]"
       role="img"
-      aria-label={`理想模型与当前实测${count}维雷达对比`}
+      aria-label={`理想模型与当前估算${count}维雷达对比`}
     >
       {rings.map((level) => (
         <polygon
@@ -218,7 +218,7 @@ function DimensionRadar({
   );
 }
 
-function RadarLegend() {
+function RadarLegend({ showActual }: { showActual: boolean }) {
   return (
     <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-secondary">
       <span className="inline-flex items-center gap-1.5">
@@ -235,19 +235,21 @@ function RadarLegend() {
         </svg>
         理想标准
       </span>
-      <span className="inline-flex items-center gap-1.5">
-        <svg width="24" height="8" aria-hidden="true">
-          <line
-            x1="0"
-            y1="4"
-            x2="24"
-            y2="4"
-            stroke="var(--warm-color)"
-            strokeWidth="2.2"
-          />
-        </svg>
-        当前实测
-      </span>
+      {showActual && (
+        <span className="inline-flex items-center gap-1.5">
+          <svg width="24" height="8" aria-hidden="true">
+            <line
+              x1="0"
+              y1="4"
+              x2="24"
+              y2="4"
+              stroke="var(--warm-color)"
+              strokeWidth="2.2"
+            />
+          </svg>
+          当前估算
+        </span>
+      )}
     </div>
   );
 }
@@ -270,7 +272,7 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
         dimensions={radar.dimensions}
         showActual={!radar.insufficientSample}
       />
-      <RadarLegend />
+      <RadarLegend showActual={!radar.insufficientSample} />
 
       {!radar.insufficientSample && measuredDims.length > 0 && (
         <div className="overflow-x-auto rounded-xl border border-(--border-subtle)">
@@ -278,7 +280,7 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
             <thead>
               <tr>
                 <th>已测维度</th>
-                <th className="w-28">实测 / 理想</th>
+                <th className="w-28">估算 / 理想</th>
                 <th className="w-20 text-right">差值</th>
               </tr>
             </thead>
@@ -321,11 +323,16 @@ function ProjectRadarCard({ radar }: { radar: ProjectRadarComparison }) {
         </div>
       )}
 
+      <p className="text-xs leading-relaxed text-secondary">
+        对比仅用于回顾项目情况，请结合原始记录判断个人表现。
+        {radar.dimensions.some(d => d.key === "stability") &&
+          "稳定性按实际入职满 90 天后的留任情况估算。日期不明或观察期未满的记录不计入，可统计人数不足 5 人时留空。"}
+      </p>
       {radar.insufficientSample ? (
         <div className="report-callout report-callout-brand flex items-start gap-2 text-xs">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" />
           <span className="break-words text-secondary">
-            该项目实测不足 5 人，暂按理想标准执行。
+            该项目已评估人数不足 5 人，暂不作对比。
           </span>
         </div>
       ) : (
@@ -470,7 +477,7 @@ export function ProjectRadarCompareSection({
           分项目能力对比与流失前因
         </h3>
         <p className="mt-1 text-sm leading-relaxed text-secondary">
-          左边是各项目理想选人模型，右边是当前已观察到的真实现状；缺少考察记录的维度会明确留空，不折算成低分。
+          虚线为各项目理想选人模型，实线为当前已观察到的估算现状；缺少考察记录的维度留空，不折算低分。
         </p>
       </div>
 
@@ -545,15 +552,28 @@ type DraftState = {
 
 export function HiringStandardsSection({
   standards,
+  projectFilter,
   canEdit,
   onUpdated,
 }: {
   standards: HiringStandardsConfig;
+  projectFilter?: string;
   canEdit: boolean;
   onUpdated: () => void;
 }) {
   const projects = standards.projects;
-  const [selectedProject, setSelectedProject] = useState(projects[0]?.project || "");
+  const matchedFilter =
+    projectFilter && projectFilter !== "全部" && projects.some((p) => p.project === projectFilter)
+      ? projectFilter
+      : "";
+  const [selectedProject, setSelectedProject] = useState(
+    matchedFilter || projects[0]?.project || ""
+  );
+  useEffect(() => {
+    if (matchedFilter) {
+      setSelectedProject(matchedFilter);
+    }
+  }, [matchedFilter]);
   const selected = useMemo(
     () => projects.find((item) => item.project === selectedProject) || projects[0],
     [projects, selectedProject]

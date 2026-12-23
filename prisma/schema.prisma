@@ -366,6 +366,9 @@ model MentorshipLog {
 
   logType             String // 磨课记录 | 线上督课 | 线下督课 | AI督课预警 | 新师自打卡
   courseLevel         String         @default("体验课")
+  unitTopic           String         @default("")
+  rubricScoresJson    String         @default("")
+  studyReflection     String         @default("")
   score               Float?
   strengths           String         @default("")
   improvements        String         @default("")
@@ -397,7 +400,12 @@ model TeachingMetrics {
   s1Students          Int?
   s2Students          Int?
   l1Students          Int?
+  classCount          Int?
+  campusCount         Int?
+  commuteCampuses     String         @default("")
   attendanceRate      Float?
+  longRenewalRate     Float?
+  shortToLongRate     Float?
   trialConversionRate Float?
   renewalRate         Float?
   refundRate          Float?
@@ -439,6 +447,28 @@ model ProbationReview {
   extendUntil         String?
   round               Int            @default(1)
   reviewHistoryJson   String         @default("[]")
+}
+
+model ProjectAnnualTarget {
+  id                   String   @id @default(cuid())
+  project              String
+  fiscalYear           Int
+  hiringTargetCount    Int      @default(0)
+  currentStagePlanPct  Int      @default(50)
+  targetOnboardRate    Float?
+  targetRetention90    Float?
+  targetChurnRate      Float?
+  yoyOnboardCount      Int?
+  yoyRetention90       Float?
+  yoyRenewalRate       Float?
+  prevMonthRetention90 Float?
+  prevPeriodLabel      String   @default("")
+  updatedBy            String   @default("")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([project, fiscalYear])
+  @@index([fiscalYear])
 }
 
 model ChurnRecord {

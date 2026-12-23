@@ -1,5 +1,11 @@
 "use client";
 
+import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
+
+import { createPortal } from "react-dom";
+import { ClassHandoffs } from "./ClassHandoffs";
+import { classHandoffs, isClassHandoff } from "@/lib/class-handoff";
+import { ModalPortal } from "./ui/MotionPrimitives";
 import { CapabilityOverview } from "./CapabilityOverview";
 import { GrowthBrief } from "./GrowthAssistant";
 import { personalEvidence } from "@/lib/growth-brief";
@@ -23,8 +29,10 @@ function PracticeActions({ data, course, rows, save }: {
   const [fact, setFact] = useState(available[0]);
   const [result, setResult] = useState("");
   const [withdraw, setWithdraw] = useState<PracticeRecord>();
+  const [pending, setPending] = useState<Record<string, unknown>>();
   const kind = mode === "节点" ? fact : mode;
-  const mentorTask = task?.owner === "导师";
+  const fallback = task?.owner === "导师" && data.mentorAvailable === false;
+  const mentorTask = task?.owner === "导师" && !fallback;
   const canReview = task && (mentorTask ? data.mentor : data.lead);
   const recording = mode === "节点";
   const review = mode === "复查" || mode === "导师反馈";
@@ -47,7 +55,7 @@ function PracticeActions({ data, course, rows, save }: {
       })}
     </ol>
     {task && visit && <div className="text-xs text-secondary">
-      <InfoTip content="本课型仍待上岗回访确认。其他支持的复查不会关闭这项提醒。" label="上岗回访口径说明"/>
+      <InfoTip content="本课型仍待上岗回访确认。其他支持的复查不会关闭这项提醒。" label="上岗回访说明"/>
     </div>}
     {task ? <div className="surface-warm-soft space-y-1.5 rounded-xl border p-3.5 text-sm leading-6">
       <div className="flex flex-wrap items-center gap-2 font-semibold">
@@ -55,6 +63,7 @@ function PracticeActions({ data, course, rows, save }: {
         <span className="text-xs font-medium">{mentorTask ? data.mentorName || "待配导师" : "项目主管"} · {task.dueDate} 复查
           {task.dueDate < data.today ? "（已到期）" : task.dueDate === data.today ? "（今天）" : ""}</span>
       </div>
+      {fallback && <p>导师暂时无法接收任务，这次复查由项目主管跟进。</p>}
       <p className="whitespace-pre-wrap">{task.kind === "导师反馈" && `${task.category} · `}{task.detail}</p>
     </div> : (waiting || visit) && <p className="surface-brand-soft rounded-lg border px-3 py-2.5 text-sm">
       {visit ? "已上岗，待项目安排回访，了解授课表现和工作负荷。" : "导师已建议试教，待项目协调真实授课机会。"}
@@ -69,9 +78,11 @@ function PracticeActions({ data, course, rows, save }: {
     </div>}
     {mode && <form className="surface-subtle space-y-3 rounded-xl border p-4 text-xs font-semibold" onSubmit={e => {
       e.preventDefault();
-      save({ ...Object.fromEntries(new FormData(e.currentTarget)), action: "practice", kind, course,
+      const fields = { ...Object.fromEntries(new FormData(e.currentTarget)), action: "practice", kind, course,
         revision: data.revision, project: data.project, classRole: data.classRole,
-        relatedId: mode === "撤销" ? withdraw?.id : task?.id });
+        relatedId: mode === "撤销" ? withdraw?.id : task?.id };
+      if (mode === "撤销") setPending(fields);
+      else save(fields);
     }}>
       <p className="text-secondary">{course} · {mode === "撤销" ? `撤销「${withdraw?.kind}」后可重新录入，原记录保留` :
         scheduling && task ? "新安排将替代当前复查任务" : recording ? "按真实发生日期记录" : mode}</p>
@@ -95,7 +106,7 @@ function PracticeActions({ data, course, rows, save }: {
           </SelectField>
           <SelectField label="复查负责人" name="owner" required>
             <option value="项目">项目主管</option>
-            {data.mentorName && <option value="导师">当前导师 · {data.mentorName}</option>}
+            {data.mentorAvailable && data.mentorName && <option value="导师">当前导师 · {data.mentorName}</option>}
           </SelectField>
         </>}
         {review && <SelectField label="复查结果" name="category" required value={result} onChange={e => setResult(e.target.value)}>
@@ -113,49 +124,98 @@ function PracticeActions({ data, course, rows, save }: {
         <button className={primary}>{mode === "撤销" ? "确认撤销记录" : scheduling ? "保存支持安排" : recording ? "保存节点" : "提交复查"}</button>
       </div>
     </form>}
+    <ModalPortal open={!!pending} onClose={() => setPending(undefined)}>
+      <h3 className="font-bold">确认撤销「{course} · {withdraw?.kind}」？</h3>
+      <p className="my-3 text-sm text-secondary">撤销后将重新计算上岗进度与回访提醒，原记录和原因新师可见。</p>
+      <p className="surface-subtle whitespace-pre-wrap wrap-anywhere rounded-xl p-3 text-sm">{String(pending?.detail ?? "")}</p>
+      <div className="mt-4 flex justify-end gap-2">
+        <button type="button" className={button} onClick={() => setPending(undefined)}>返回修改</button>
+        <button type="button" className={primary} onClick={() => {
+          if (pending) save(pending);
+          setPending(undefined);
+        }}>撤销该节点</button>
+      </div>
+    </ModalPortal>
   </>;
 }
 
-export function PracticePanel({ teacherId, data, save }: { teacherId: string; data: PracticeData; save: Save }) {
+export function PracticePanel({ teacherId, data, save, leadSlot }: { leadSlot?: HTMLElement | null; teacherId: string; data: PracticeData; save: Save }) {
   const here = (r: { project: string; classRole: string }) => r.project === data.project && r.classRole === data.classRole;
   const local = data.events.filter(here);
-  const queue = practiceQueue(local, data.project, data.classRole, data.today);
+  const queue = practiceQueue(local, data.project, data.classRole, data.today, data.mentorAvailable);
+  const openClasses = data.self && data.onboardDate
+    ? classHandoffs(local, data.project, data.classRole).filter(group => group.plan.owner) : [];
+  const receipts = openClasses.filter(group => !group.receipt);
+  const requests = openClasses.filter(group => group.receipt?.category === "需要帮助");
   const focus = queue.find(q => data.lead ? q.owner === "项目" : q.owner === "导师") ?? queue[0];
-  const [choice, setChoice] = useState(() => {
-    const selected = new URLSearchParams(window.location.search).get("course") ?? "";
-    return courses.includes(selected) ? selected : "";
-  });
-  const course = choice || focus?.course || local[0]?.course || data.observations.find(here)?.course || courses[0];
+  const { params, visitKey } = useWorkItemNavigation();
+  const requested = params.get("course") ?? "";
+  const requestedCourse = courses.includes(requested) ? requested : "";
+  const handoff = params.get("handoff") ?? "";
+  const [choice, setChoice] = useState(requestedCourse);
+  const [targetId, setTargetId] = useState(handoff);
+  const switchCourse = (next: string) => {
+    setChoice(next);
+    setTargetId("");
+  };
+  const showClass = (start: PracticeRecord) => {
+    setChoice(start.course);
+    setTargetId(start.id);
+    ref.current?.scrollIntoView({ block: "start" });
+  };
+  const course = choice || receipts[0]?.start.course || focus?.course || local[0]?.course || data.observations.find(here)?.course || courses[0];
   const rows = local.filter(e => e.course === course);
   const observations = data.observations.filter(o => here(o) && o.course === course);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    setChoice(requestedCourse);
+    setTargetId(handoff);
     if (window.location.hash === "#practice") ref.current?.scrollIntoView({ block: "start" });
-  }, []);
+  }, [requestedCourse, handoff, visitKey]);
   if (!data.onboardDate && !data.observations.length && !data.events.length) return null;
-  const last = rows[0];
+  const last = rows.find(e => !isClassHandoff(e.kind));
   const evidence = data.mentor || data.lead ? personalEvidence(data, course) : [];
   return <div ref={ref} id="practice" className="scroll-mt-20 space-y-3 border-t border-(--border-subtle) pt-5">
+    {leadSlot && receipts.length > 0 && createPortal(
+      <button type="button" className="surface-brand-soft mb-3 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border p-4 text-left text-sm font-semibold"
+        onClick={() => showClass(receipts[0].start)}>
+        <span>有 {receipts.length} 个班的交接内容等你查看</span><span className="text-brand">查看并回复 →</span>
+      </button>, leadSlot)}
+    {leadSlot && requests.length > 0 && createPortal(
+      <section aria-label="我的接班求助" className="surface-subtle space-y-2 rounded-xl border p-3 text-sm">
+        <p className="font-semibold">接班求助已提交，点班级查看进展</p>
+        {requests.map(({start, plan}) => <button key={start.id} type="button" onClick={() => showClass(start)}
+          className="flex w-full flex-wrap items-center justify-between gap-1 rounded-lg px-1 py-1 text-left [overflow-wrap:anywhere] hover:bg-(--surface-hover)">
+          <span className="font-semibold text-brand">{start.category} · 交接单 {start.revision} →</span>
+          <span className="text-xs text-secondary">{plan.kind === "接班反馈" ? "导师已反馈，等项目主管确认" :
+            plan.owner === "导师" && data.mentorAvailable ? "导师回访" : "项目主管回访"} · {plan.dueDate}
+            {plan.dueDate === data.today ? "（今天）" : plan.dueDate < data.today ? "（待跟进）" : ""}</span>
+        </button>)}
+      </section>, leadSlot)}
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
         <h2 className="flex items-center gap-2 text-base font-bold"><BookOpenCheck size={18} className="text-(--growth-text)"/>上岗与支持</h2>
-        <p className="mt-1 text-xs leading-5 text-secondary">记录新师从建议试教、独立授课到持续带班的关键上岗脚步，以及团队提供的针对性支持。</p>
+        <p className="mt-1 text-xs leading-5 text-secondary">{data.self ? "选好课型，查看交接内容、上课记录和团队给你的帮助。" : "选好课型，办理班级交接、记录实际授课，或安排下一次支持。"}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {queue.some(q => q.course !== course) && queue.filter(q => q.course !== course).map(q =>
-          <button type="button" key={q.course} onClick={() => setChoice(q.course)}
+        {queue.filter((q,i) => q.course !== course && queue.findIndex(item => item.course === q.course) === i).map(q =>
+          <button type="button" key={q.course} onClick={() => switchCourse(q.course)}
             className="surface-warm-soft rounded-lg border px-2 py-1.5 text-xs">{q.course} · {q.label} →</button>)}
         <span className="text-xs text-secondary">{data.project} · {data.classRole}</span>
-        <SelectField wrapperClassName="w-40" aria-label="查看课型" value={course} onChange={e => setChoice(e.target.value)}>
+        <SelectField wrapperClassName="w-40" aria-label="查看课型" value={course} onChange={e => switchCourse(e.target.value)}>
           {courses.map(c => <option key={c} value={c}>{c}{queue.some(q => q.course === c) ? " · 待跟进" : ""}</option>)}
         </SelectField>
       </div>
     </div>
+    <ClassHandoffs targetId={targetId} key={"classes" + course + data.revision} data={data} course={course} rows={rows}
+      save={body => { setChoice(course); save(body); }}/>
     {data.onboardDate && <CapabilityOverview key={course} role={data.classRole} course={course}
       records={observations} onboard={data.onboardDate} today={data.today}/>}
     <GrowthTrajectory key={course} rows={rows} observations={observations} onboard={data.onboardDate} today={data.today}/>
-    <GrowthBrief key={JSON.stringify([teacherId, course, data.revision, data.assignmentId, evidence])}
-      scope={{ kind: "personal", teacherId }} course={course} evidence={evidence}/>
+    {(data.mentor || data.lead) && (
+      <GrowthBrief key={JSON.stringify([teacherId, course, data.revision, data.assignmentId, evidence])}
+        scope={{ kind: "personal", teacherId }} course={course} evidence={evidence}/>
+    )}
     {!data.onboardDate && <p className="text-xs text-secondary">实际入职后可记录上岗节点。</p>}
     <PracticeActions key={course + data.revision} data={data} course={course} rows={rows}
       save={body => { setChoice(course); save(body); }}/>
@@ -165,6 +225,7 @@ export function PracticePanel({ teacherId, data, save }: { teacherId: string; da
       summary="全部课型的观察与履职记录" summaryClassName="font-semibold">
       {data.events.map(e => <div key={e.id} className="my-2 border-l-2 border-(--brand-soft-border) pl-3">
         <p>{e.occurredOn} · {e.project} · {e.classRole} · {e.course} · {e.actorName} · {e.kind} {e.category}
+          {e.relatedId && isClassHandoff(e.kind) && " · " + data.events.find(parent => parent.id === e.relatedId)?.category}
           {e.dueDate && ` · ${e.owner} ${e.dueDate} 复查`}
           {data.events.some(r => r.kind === "撤销" && r.relatedId === e.id) && "（已撤销）"}</p>
         <p className="whitespace-pre-wrap text-(--page-text)">{e.detail}</p>

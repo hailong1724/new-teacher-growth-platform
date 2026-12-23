@@ -12,6 +12,8 @@ export interface ModuleFlags {
   advancedGovernance: boolean;
   /** 新师端聚焦成长看板 */
   focusedNewTeacherMode: boolean;
+  /** 阶段评估与转正审批页签（默认收起） */
+  probationReview: boolean;
 }
 
 export const DEFAULT_MODULE_FLAGS: ModuleFlags = {
@@ -21,6 +23,7 @@ export const DEFAULT_MODULE_FLAGS: ModuleFlags = {
   adaptationCheck: true,
   advancedGovernance: true,
   focusedNewTeacherMode: false,
+  probationReview: false,
 };
 
 export const LIGHTWEIGHT_MODULE_FLAGS: ModuleFlags = {
@@ -30,6 +33,7 @@ export const LIGHTWEIGHT_MODULE_FLAGS: ModuleFlags = {
   adaptationCheck: false,
   advancedGovernance: false,
   focusedNewTeacherMode: true,
+  probationReview: false,
 };
 
 const BOOLEAN_FLAG_KEYS = [
@@ -38,6 +42,7 @@ const BOOLEAN_FLAG_KEYS = [
   "adaptationCheck",
   "advancedGovernance",
   "focusedNewTeacherMode",
+  "probationReview",
 ] as const;
 
 /** 读取已保存的模块开关；内容缺失或损坏时回退到完整模式，保持旧数据可用。 */

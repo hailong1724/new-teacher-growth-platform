@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { isSelfTeacherProfile } from "@/lib/self-teacher-profile";
 import { onlineMentor } from "@/lib/formal-mentorship";
-import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
+import { currentOfferReason } from "@/lib/offer-withdrawal-service";
+import { pendingOnboarding, OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
 import { canAccessTeacher, getScopedProjects, getSessionUser, userHasPermission } from "@/lib/auth";
 import { activeMentorStages, lockMentors, MentorConflict, requireMentorSpace } from "@/lib/mentor-capacity";
 
@@ -18,7 +20,7 @@ export async function POST(req: NextRequest) {
     const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
     if (!teacher) return NextResponse.json({ error: "新师不存在" }, { status: 404 });
     const projects = getScopedProjects(user);
-    if (!canAccessTeacher(user, teacher) || (projects && !projects.includes(teacher.project))) {
+    if (isSelfTeacherProfile(user, teacher) || !canAccessTeacher(user, teacher) || (projects && !projects.includes(teacher.project))) {
       return NextResponse.json({ error: "无权为该新师安排带教" }, { status: 403 });
     }
     if (teacher.stage === OFFER_WITHDRAWN) throw new MentorConflict("该候选人已放弃入职，不再安排带教。");
@@ -37,6 +39,8 @@ export async function POST(req: NextRequest) {
       if (!current || current.stage !== teacher.stage || current.updatedAt.getTime() !== teacher.updatedAt.getTime() ||
           current.mentorId !== teacher.mentorId) throw new MentorConflict();
 
+      if (pendingOnboarding(teacher) && await currentOfferReason(tx, teacher))
+        throw new MentorConflict("本轮录用凭据待核对，请人力确认后再安排导师。");
       if (["暂停带教", "暂休", "停用"].includes(mentor.status)) {
         throw new MentorConflict(`${mentor.name} 当前处于「${mentor.status}」状态，请改选其他导师。`, 400);
       }

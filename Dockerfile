@@ -18,6 +18,7 @@ ENTRYPOINT ["node", "node_modules/prisma/build/index.js", "migrate", "deploy", "
 
 FROM prisma-client AS build
 COPY next.config.ts tsconfig.json postcss.config.mjs next-env.d.ts ./
+COPY public ./public
 COPY src ./src
 ENV KT_RELEASE_STANDALONE=1
 RUN npm run build
@@ -29,6 +30,7 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 NEXT_TELEMETRY_DISABLED=1 \
 RUN install -d -o node -g node -m 0700 /var/lib/kt/uploads
 COPY --from=build --chown=node:node /app/.next/standalone ./
 COPY --from=build --chown=node:node /app/.next/static ./.next/static
+COPY --from=build --chown=node:node /app/public ./public
 COPY --chown=node:node scripts/start-production.mjs ./start-production.mjs
 USER node
 EXPOSE 3000

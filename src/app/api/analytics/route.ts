@@ -28,6 +28,7 @@ import {
   parseStringListJson,
 } from "@/lib/domain";
 import {
+  ANALYTICS_DIMENSIONS,
   admissionCounts,
   hasGpiData,
   MIN_GROUP_SIZE,
@@ -408,7 +409,7 @@ export async function GET(req: NextRequest) {
       .sort((a, b) => b.recent3mTotal - a.recent3mTotal);
 
     const campusNames = Array.from(new Set(teachers.map((t) => t.targetCampus || "未设校区")));
-    const campusSummary = campusNames
+    const allCampusSummaries = campusNames
       .map((campus) => {
         const subset = teachers.filter((t) => (t.targetCampus || "未设校区") === campus);
         const cOnboarded = subset.filter(isStarted);
@@ -425,6 +426,21 @@ export async function GET(req: NextRequest) {
         };
       })
       .sort((a, b) => b.total - a.total);
+    // 将“未设校区”单独归类，不计入活跃校区数
+    const campusSummary = allCampusSummaries.filter((cs) => cs.campus !== "未设校区");
+    const unassignedCampusSummary =
+      allCampusSummaries.find((cs) => cs.campus === "未设校区") ?? null;
+
+    const dimensionOptions: Record<string, string[]> = {};
+    for (const dim of ANALYTICS_DIMENSIONS) {
+      if (!visibleDimension(dim.key)) continue;
+      const values = new Set<string>();
+      for (const item of analysisPool) {
+        const val = dim.extract(item, pointsThreshold);
+        if (val) values.add(val);
+      }
+      dimensionOptions[dim.key] = Array.from(values).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    }
 
     const avgDaysToRegularize = calcRegDaysList(teachers);
 
@@ -613,6 +629,9 @@ export async function GET(req: NextRequest) {
       channelPerformance,
       complaintHighlights,
       campusSummary,
+      unassignedCampusSummary,
+      dimensionOptions,
+      hasFollowupDetails: searchParams.get("details") === "followup",
       avgDaysToRegularize,
       interventionClosure,
       canManageOfficialMetrics: userHasRole(user, ...OFFICIAL_METRIC_ROLES),

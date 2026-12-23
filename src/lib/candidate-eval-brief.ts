@@ -21,6 +21,7 @@ export type {
 };
 
 export type CandidateEvalVerdictStatus =
+  | "请复核终试"
   | "建议推进"
   | "建议核实后推进"
   | "待补资料"
@@ -42,6 +43,7 @@ export interface CandidateEvalBriefInput {
   project?: string | null;
   classRole?: string | null;
   stage: string;
+  trainingRound?: number | null;
   finalDecisionStatus?: string | null;
   finalDecisionNote?: string | null;
   onboardDate?: string | null;
@@ -81,6 +83,9 @@ export interface CandidateEvalBriefInput {
   } | null;
   finalExams?: Array<{
     round?: number;
+    isCurrent?: boolean;
+    masked?: boolean;
+    countsForAdmission?: boolean;
     judgeName?: string;
     teachingContent?: string;
     teachingForm?: string;
@@ -490,8 +495,9 @@ export function buildCandidateEvalBrief(
     trainerStageEval || trainerAttitudeEval || trainerSocialEval
   );
 
-  const finalExams: NonNullable<CandidateEvalBriefInput["finalExams"]> =
-    Array.isArray(teacher.finalExams) ? teacher.finalExams : [];
+  const allExams = Array.isArray(teacher.finalExams) ? teacher.finalExams : [];
+  const round = teacher.trainingRound ?? Math.max(1, ...allExams.map(ex => ex.round ?? 1));
+  const finalExams = allExams.filter(ex => !ex.masked && ex.isCurrent !== false && (ex.round ?? 1) === round);
   const mentorshipLogs: NonNullable<CandidateEvalBriefInput["mentorshipLogs"]> =
     Array.isArray(teacher.mentorshipLogs) ? teacher.mentorshipLogs : [];
   const extras = teacher.evalExtras ?? null;
@@ -531,14 +537,11 @@ export function buildCandidateEvalBrief(
   const aiStabilityNote = cleanFreeText(ai?.stabilityNote, 160);
   const aiStabilityFlag = ai?.stabilityFlag === true;
 
-  const sortedExams = [...finalExams].sort(
-    (a, b) => (Number(b.round) || 0) - (Number(a.round) || 0)
-  );
-  const gradeExam = sortedExams.find(
-    (exam) => String(exam.grade ?? "").trim().length > 0
-  );
-  const finalGrade = cleanFreeText(gradeExam?.grade, 10) || "待补充";
-  const examResultLabel = displayExamResult(gradeExam?.result);
+  const grades = [...new Set(finalExams.map(ex => cleanFreeText(ex.grade, 10)).filter(Boolean))].sort();
+  const results = [...new Set(finalExams.map(ex => (ex.result ?? "").trim()))];
+  const divided = results.length > 1 || grades.length > 1;
+  const finalGrade = grades.join(" / ") || "待补充";
+  const examResultLabel = divided ? "评委意见有分歧，请逐条核对" : displayExamResult(results[0]);
   const examText = finalExams
     .map((exam) =>
       [
@@ -616,15 +619,17 @@ export function buildCandidateEvalBrief(
     verdictStatus = "已入职跟进";
   } else if (endedByStage || finalDecisionStatus === "不通过") {
     verdictStatus = "暂未进入下一阶段";
+  } else if (divided || hasFailedExamResult) {
+    verdictStatus = "请复核终试";
   } else if (
     !hasAnyCoreRecord ||
     (!finalExams.length &&
-      finalDecisionStatus !== "通过" &&
       (PRE_SERVICE_STAGES.includes(stage) ||
         PENDING_ADMISSION_STAGES.includes(stage)))
   ) {
     verdictStatus = "待补资料";
   } else if (
+    finalExams.some(ex => ex.result !== "通过" || ex.countsForAdmission === false) ||
     pendingFlags.length > 0 ||
     finalDecisionStatus === "二培" ||
     finalDecisionStatus === "跨项目转岗"
@@ -637,7 +642,7 @@ export function buildCandidateEvalBrief(
   const verdictTone: CandidateEvalVerdictTone =
     verdictStatus === "建议推进" || verdictStatus === "已入职跟进"
       ? "success"
-      : verdictStatus === "建议核实后推进"
+      : verdictStatus === "建议核实后推进" || verdictStatus === "请复核终试"
         ? "warm"
         : verdictStatus === "待补资料"
           ? "brand"
@@ -673,7 +678,7 @@ export function buildCandidateEvalBrief(
           ? "处于 70–79 分观察区间"
           : "达到 80 分以上"
       : "尚未录入学科功底测试";
-  const gradeHint = gradeExam
+  const gradeHint = finalExams.length
     ? [
         examResultLabel ? `结果：${examResultLabel}` : "",
         finalExams.length > 1 ? `共 ${finalExams.length} 条评委打分` : "",
@@ -983,7 +988,7 @@ export function buildCandidateEvalBrief(
       note:
         finalExams.length > 0
           ? `已录入 ${finalExams.length} 条评委打分${
-              finalGrade !== "待补充" ? `，最高轮次等级 ${finalGrade}` : ""
+              finalGrade !== "待补充" ? `，本轮等级 ${finalGrade}` : ""
             }`
           : "尚未录入",
     },

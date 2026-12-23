@@ -8,7 +8,7 @@ import { graduationYear } from "@/lib/hire-background";
 import {
   cleanCandidateName,
   inferCohortMetaFromFilename,
-  normalizeExamResult,
+  importedExamResult,
   normalizeProjectName,
   splitEvaluationComment,
 } from "@/lib/import-parser";
@@ -166,6 +166,8 @@ async function importJudgeRow(
     const value = r[name];
     return typeof value === "string" ? value.trim() : "";
   };
+  const normalizedResult = importedExamResult(r);
+  if (!normalizedResult) return examReview("请核对评委原表的结果栏，只填写一项明确结论（通过、不通过或跨项目转岗推荐）。");
   const judgeName = field("评委");
   const c = field("教学内容"), f = field("教学形式"), s = field("教学状态");
   const scope = currentExamScope(current);
@@ -184,8 +186,6 @@ async function importJudgeRow(
   const rawComment = String(r["综合评价"] || "");
   const split = splitEvaluationComment(rawComment);
   const explicitImp = String(r["改进建议"] || r["待改进"] || "").trim();
-  const normalizedResult =
-    normalizeExamResult(String(r["结果"] || "")) || (rule.passed ? "通过" : "不通过");
   const roleInput = String(r["岗位"] || "").trim();
   const examRole = ["主班", "配班", "全能"].includes(roleInput) ? roleInput : current.classRole;
 
@@ -208,7 +208,7 @@ async function importJudgeRow(
       teachingForm: f,
       teachingState: s,
       rulePassed: rule.passed,
-      grade: field("等级") || (rule.passed ? "B+" : "C"),
+      grade: field("等级"),
       result: normalizedResult,
       strengths: explicitImp ? rawComment.trim() : split.strengths,
       improvements: explicitImp || split.improvements,
@@ -730,6 +730,16 @@ export async function POST(req: NextRequest) {
           } else skipped++;
           continue;
         }
+        // 禁止兼岗账号通过批量导入修改本人月度业务数据
+        if (user.teacherProfileId && user.teacherProfileId === teacher.id) {
+          skippedInvalid++;
+          reviewRows.push(index + 1);
+          reviewDetails.push({
+            row: index + 1,
+            reason: "不能通过导入维护本人的月度业务数据，这一行没有写入。",
+          });
+          continue;
+        }
         // 跨项目待接收档案可见，但接收方还不能导入原项目的月报。
         if (!canAccessTeacher(user, teacher, "import_data") || (projects && !projects.includes(teacher.project))) {
           skippedInvalid++;
@@ -805,7 +815,7 @@ export async function POST(req: NextRequest) {
       ...(importType === "candidates" ? { importedBatches: summarizeCandidateBatches(importedCandidateBatches) } : {}),
       message: importType === "judge"
         ? `评委打分新增 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +
-          (reviewRows.length ? "请核对批次、轮次、归档选择、人员和终试资格，预览序号 " +
+          (reviewRows.length ? "请按下方提示核对原表，预览序号 " +
             reviewRows.slice(0, 30).join("、") + (reviewRows.length > 30 ? " 等" : "") : "")
         : importType === "draw"
         ? `终试抽签写入 ${inserted} 条，重复跳过 ${skipped} 条，待核对 ${skippedInvalid} 条。` +

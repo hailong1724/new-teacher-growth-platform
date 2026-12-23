@@ -14,6 +14,7 @@ const BOOLEAN_FLAG_KEYS = [
   "adaptationCheck",
   "advancedGovernance",
   "focusedNewTeacherMode",
+  "probationReview",
 ] as const;
 
 test("默认开关保持完整模式，旧数据不切换行为", () => {
@@ -24,6 +25,7 @@ test("默认开关保持完整模式，旧数据不切换行为", () => {
     adaptationCheck: true,
     advancedGovernance: true,
     focusedNewTeacherMode: false,
+    probationReview: false,
   });
   assert.deepEqual(LIGHTWEIGHT_MODULE_FLAGS, {
     mode: "lightweight",
@@ -32,6 +34,7 @@ test("默认开关保持完整模式，旧数据不切换行为", () => {
     adaptationCheck: false,
     advancedGovernance: false,
     focusedNewTeacherMode: true,
+    probationReview: false,
   });
 });
 
@@ -95,6 +98,7 @@ test("normalizeModuleFlags 只接受已知模式与明确的布尔值", () => {
       adaptationCheck: false,
       advancedGovernance: false,
       focusedNewTeacherMode: true,
+      probationReview: true,
       extra: "ignored",
     }),
     {
@@ -104,7 +108,26 @@ test("normalizeModuleFlags 只接受已知模式与明确的布尔值", () => {
       adaptationCheck: false,
       advancedGovernance: false,
       focusedNewTeacherMode: true,
+      probationReview: true,
     }
+  );
+});
+
+test("阶段评估与转正默认关闭，可显式开启并随模式保留", () => {
+  assert.equal(DEFAULT_MODULE_FLAGS.probationReview, false);
+  assert.equal(LIGHTWEIGHT_MODULE_FLAGS.probationReview, false);
+  assert.equal(parseModuleFlags(JSON.stringify({ mode: "full" })).probationReview, false);
+  assert.equal(
+    parseModuleFlags(JSON.stringify({ mode: "full", probationReview: true })).probationReview,
+    true
+  );
+  assert.equal(
+    parseModuleFlags(JSON.stringify({ mode: "lightweight", probationReview: true })).probationReview,
+    true
+  );
+  assert.equal(
+    normalizeModuleFlags({ mode: "lightweight", probationReview: "true" }).probationReview,
+    false
   );
 });
 

@@ -65,6 +65,8 @@ export default function SettingsUsersPage() {
   );
   const [roleFilter, setRoleFilter] = useState<string>("全部");
   const [statusFilter, setStatusFilter] = useState<"全部" | "启用中" | "已停用">("全部");
+  const [rbacDirtyCount, setRbacDirtyCount] = useState(0);
+  const [pendingLeaveRbac, setPendingLeaveRbac] = useState<{ roleFilter?: string } | null>(null);
   const [page, setPage] = useState(1);
   const [rbacMatrix, setRbacMatrix] = useState<Record<RoleKey, PermissionKey[]>>(
     DEFAULT_ROLE_PERMISSIONS
@@ -433,6 +435,30 @@ export default function SettingsUsersPage() {
     setDeleteTarget(null);
     setUserErr("");
   };
+  const requestSwitchToUsers = (nextRoleFilter?: string) => {
+    if (activeTab === "rbac" && rbacDirtyCount > 0) {
+      setPendingLeaveRbac({ roleFilter: nextRoleFilter });
+      return;
+    }
+    if (nextRoleFilter !== undefined) setRoleFilter(nextRoleFilter);
+    setActiveTab("users");
+  };
+
+  const confirmLeaveRbac = () => {
+    const pending = pendingLeaveRbac;
+    setPendingLeaveRbac(null);
+    setRbacDirtyCount(0);
+    if (pending?.roleFilter !== undefined) setRoleFilter(pending.roleFilter);
+    setActiveTab("users");
+  };
+
+  const hasListFilter = Boolean(term) || roleFilter !== "全部" || statusFilter !== "全部";
+  const resetListFilters = () => {
+    setKeyword("");
+    setRoleFilter("全部");
+    setStatusFilter("全部");
+  };
+
   const formError = userErr && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm">{userErr}</p>;
 
   return (
@@ -464,7 +490,13 @@ export default function SettingsUsersPage() {
         <SegmentedTabs
           ariaLabel="账号与权限切换"
           value={activeTab}
-          onChange={setActiveTab}
+          onChange={(next) => {
+            if (next === "users") {
+              requestSwitchToUsers();
+            } else {
+              setActiveTab(next);
+            }
+          }}
           options={[
             { value: "users", label: "员工账号", icon: <Users className="size-4" />, badge: staffUsers.length },
             { value: "rbac", label: "岗位权限配置", icon: <Shield className="size-4" /> },
@@ -475,11 +507,11 @@ export default function SettingsUsersPage() {
       {activeTab === "rbac" && canManageRbac ? (
         <RolePermissionsPanel
           roleMemberCounts={roleMemberCounts}
+          onDirtyChange={setRbacDirtyCount}
           onSelectRoleMembers={
             canManageUsers
               ? (role) => {
-                  setRoleFilter(role);
-                  setActiveTab("users");
+                  requestSwitchToUsers(role);
                 }
               : undefined
           }
@@ -546,7 +578,17 @@ export default function SettingsUsersPage() {
             {loadError} <button type="button" className="underline" onClick={loadUsers}>重试</button>
           </p>
         ) : !filteredUsers.length ? (
-          <EmptyState title={term ? "没有找到匹配的账号" : "暂无员工账号"} />
+          <EmptyState
+            title={hasListFilter ? "没有符合当前筛选条件的账号" : "暂无员工账号"}
+            description={hasListFilter ? "可调整岗位角色、账号状态或关键词后再试。" : undefined}
+            action={
+              hasListFilter ? (
+                <button type="button" onClick={resetListFilters} className="btn-secondary text-xs font-semibold">
+                  重置筛选
+                </button>
+              ) : undefined
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[860px] text-left text-xs border-collapse">
@@ -664,6 +706,29 @@ export default function SettingsUsersPage() {
       )}
 
       {identityTarget && <StaffIdentityDialog account={identityTarget} onClose={() => setIdentityTarget(null)} />}
+
+      <ModalPortal open={Boolean(pendingLeaveRbac)} onClose={() => setPendingLeaveRbac(null)} maxWidth="max-w-md">
+        <div role="alertdialog" aria-modal="true" aria-labelledby="leave-rbac-title" className="space-y-4">
+          <h2 id="leave-rbac-title" className="text-lg font-bold">
+            有 {rbacDirtyCount} 项权限修改尚未保存
+          </h2>
+          <p className="text-sm leading-relaxed text-secondary">
+            离开「岗位权限配置」后，当前未保存的草稿会丢失。确定放弃修改并前往员工账号列表吗？
+          </p>
+          <div className="flex justify-end gap-2 text-sm">
+            <button type="button" autoFocus className="btn-secondary" onClick={() => setPendingLeaveRbac(null)}>
+              留在本页保存
+            </button>
+            <button
+              type="button"
+              onClick={confirmLeaveRbac}
+              className="surface-danger-soft cursor-pointer rounded-xl border px-4 py-2 font-semibold"
+            >
+              放弃修改并离开
+            </button>
+          </div>
+        </div>
+      </ModalPortal>
 
       <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
         {deleteTarget && (
@@ -807,10 +872,6 @@ export default function SettingsUsersPage() {
                 );
               })}
             </div>
-            <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
-              <strong className="text-(--page-text)">生效权限预览：</strong>
-              {summarizeRoleCapabilities(newUserForm.roles)}
-            </p>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-3 text-xs">
@@ -969,10 +1030,6 @@ export default function SettingsUsersPage() {
                   );
                 })}
               </div>
-              <p className="rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-[11px] leading-relaxed text-secondary">
-                <strong className="text-(--page-text)">生效权限预览：</strong>
-                {summarizeRoleCapabilities(editForm.roles)}
-              </p>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3 text-xs">

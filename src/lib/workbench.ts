@@ -2,8 +2,8 @@ import { complaintStatus, monthBefore } from "@/lib/quality";
 import { validDeparture } from "@/lib/departure";
 import type { CareerSnapshot } from "./career";
 import type { CourseSnapshot } from "./development";
-import type { PracticeQueue } from "./practice";
-import type { GrowthSummary } from "./growth";
+import { practiceHref, type PracticeQueue } from "./practice";
+import { needsFirstPractice, type GrowthSummary } from "./growth";
 import { CHURN_STAGES, calcTenureDays, getMentorOverdueThresholdDays, type RoleKey } from "./domain";
 import { hasStarted, isCalendarDate, retentionAt, retentionDays } from "./retention";
 
@@ -15,6 +15,7 @@ export interface DashboardTeacher {
   onboardDate: string | null;
   mentorId: string | null;
   mentorName: string;
+  bookingBlocked?: boolean;
   growthSummary?: GrowthSummary;
   practiceQueue?: PracticeQueue;
   classRole?: string;
@@ -26,10 +27,27 @@ export interface DashboardTeacher {
     logType: string; logDate: string; isAlert: boolean; alertStatus: string;
     assistType?: string; autoAlertReason?: string; improvements?: string;
   }>;
-  teachingMetrics: Array<{ trialConversionRate: number|null; teachingComplaints: number|null; serviceComplaints: number|null; period: string }>;
+  teachingMetrics: Array<{
+    trialConversionRate: number|null;
+    teachingComplaints: number|null;
+    serviceComplaints: number|null;
+    period: string;
+    classCount?: number | null;
+    campusCount?: number | null;
+    commuteCampuses?: string;
+    longRenewalRate?: number | null;
+    shortToLongRate?: number | null;
+  }>;
   churnRecord: { leaveDate: string } | null;
   targetCampus?: string;
   channel?: string;
+  age?: number;
+  education?: string;
+  isHighQualityEdu?: boolean;
+  isExcellent?: boolean;
+  finalDecisionStatus?: string;
+  admissionGate?: string;
+  createdAt?: string | null;
   cohortId?: string | null;
   cohort?: { id?: string; name?: string; pointsThreshold: number; template?: { passMode: string } | null } | null;
 }
@@ -84,7 +102,7 @@ export const queueLabels = {
   all: "全部在途", departed: "离职遗留", mine: "待我处理", assist: "需协助", approval: "转正审批",
   transfer: "跨项目接收", unassigned: "未配导师", overdue: "带教待跟进",
   opportunity: "待安排试教", visit: "上岗待回访", support: "支持跟进", recheck: "到期复查",
-  handoff: "待交接", verify: "待验证", due: "到期目标", waiting: "待他人处理",
+  firstPractice: "待安排首次练习", handoff: "待交接", verify: "待验证", due: "到期目标", waiting: "待他人处理",
 };
 export type QueueKey = keyof typeof queueLabels;
 
@@ -97,7 +115,7 @@ export const PRIMARY_QUEUE_GROUPS: Array<{
   { key: "all", label: "全部在途", members: ["all"] },
   { key: "mine", label: "待我处理", members: ["mine"] },
   { key: "support_group", label: "上岗与支持", members: ["assist", "opportunity", "visit", "support", "recheck"] },
-  { key: "mentoring_group", label: "带教与目标", members: ["unassigned", "overdue", "handoff", "verify", "due"] },
+  { key: "mentoring_group", label: "带教与目标", members: ["unassigned", "overdue", "handoff", "firstPractice", "verify", "due"] },
   { key: "approval_group", label: "审批与转入", members: ["approval", "transfer"] },
   { key: "departed", label: "离职遗留", members: ["departed"] },
 ];
@@ -108,9 +126,7 @@ export function matchesQueueFilter(keys: Set<QueueKey>, filter: string): boolean
   return keys.has(filter as QueueKey);
 }
 
-export function practiceHref(teacherId: string, course: string) {
-  return `/teachers/${encodeURIComponent(teacherId)}?tab=mentor&course=${encodeURIComponent(course)}#practice`;
-}
+export { practiceHref };
 
 export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) {
   const { projects, role, approve, manageMentors, today, early, late } = options;
@@ -119,12 +135,12 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
     const incoming = !departed && !!t.pendingTransferProject && projects.includes(t.pendingTransferProject);
     const local = projects.includes(t.project);
     const probation = t.stage === "项目试用期";
-    const active = probation || t.stage === "岗前培训中" || t.stage === "待入职";
+    const active = !t.bookingBlocked && (probation || t.stage === "岗前培训中" || t.stage === "待入职");
     const logs = t.mentorshipLogs.filter(l => l.logType !== "新师自打卡");
     const alert = logs.find(l => l.isAlert && l.alertStatus === "待处理");
     if (departed && (!local || !alert)) return [];
     const status = departed ? undefined : t.probationReview?.status;
-    const approval = status === "待主管审批" || status === "待复核";
+    const approval = probation && hasStarted(t,today) && (status === "待主管审批" || status === "待复核");
     const plan = local && (active || t.stage === "独立阶段") ? t.growthSummary : undefined;
     const practice = local && (active || t.stage === "独立阶段") ? t.practiceQueue ?? [] : [];
     if (!incoming && (!local || (!active && !alert && !approval && !plan?.open && !practice.length))) return [];
@@ -146,10 +162,12 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
     if (local && alert) actions.push({ key: "assist", label: approve || manageMentors ? "处理协助" : "查看协助",
       href: link("mentor"), mine: approve || manageMentors });
     if (local && active && !t.mentorId) actions.push({ key: "unassigned",
-      label: manageMentors ? "分配导师" : "待分配导师", href: manageMentors ? "/mentors" : link("mentor"), mine: manageMentors });
-    if (local && probation && t.mentorId && supervisionDelay(date, Math.ceil((tenure ?? 1) / 7), early, late, today)) {
+      label: manageMentors ? "分配导师" : "待分配导师", href: manageMentors ? "/mentors?tab=unassigned" : link("mentor"), mine: manageMentors });
+    if (local && probation && tenure != null && t.mentorId && supervisionDelay(date, Math.ceil(tenure / 7), early, late, today)) {
       actions.push({ key: "overdue", label: date ? "待导师跟进" : "待首次带教", href: link("mentor"), mine: false });
     }
+    if (plan && t.mentorId && needsFirstPractice(t))
+      actions.push({ key: "firstPractice", label: "待导师安排首次练习", href: link("mentor"), mine: false });
     const handoff = plan && t.mentorId && !plan.received && (active || plan.open > 0);
     if (plan && (handoff || plan.pending || plan.due)) {
       actions.push({ key: plan.pending ? "verify" : plan.due ? "due" : "handoff",
@@ -163,8 +181,8 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
     const next = due ?? projectTask ?? practice[0];
     const addSupport = (p: PracticeQueue[number], key: "support" | "recheck") => {
       const mine = p.owner === "项目" && !!options.managePractice;
-      const action = mine ? p.dueDate ? "处理复查" : "安排支持" : p.dueDate ? "查看复查" : "查看支持";
-      actions.push({ key, label: `${p.course} · ${action}`, href: practiceHref(t.id, p.course), mine });
+      const action = p.handoffId ? p.label : mine ? p.dueDate ? "处理复查" : "安排支持" : p.dueDate ? "查看复查" : "查看支持";
+      actions.push({ key, label: `${p.course} · ${action}`, href: practiceHref(t.id, p.course, p.handoffId), mine });
     };
     if (next && next !== projectTask && projectTask && options.managePractice) {
       addSupport(next, "recheck");
@@ -178,6 +196,8 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
         priority:2 }];
     }
     const keys = new Set<QueueKey>(["all", ...actions.map(a => a.key)]);
+    // 接班求助进入协助筛选，继续走原班的回访，不能生成第二条带教协助记录。
+    if (practice.some(p => p.helpRequested)) keys.add("assist");
     if (practice.some(p => p.waiting)) keys.add("opportunity");
     if (practice.some(p => p.visit)) keys.add("visit");
     if (practice.some(p => p.due)) keys.add("recheck");
@@ -189,5 +209,20 @@ export function buildQueue(teachers: DashboardTeacher[], options: QueueOptions) 
     return [{ teacher: t, practice, project: incoming ? t.pendingTransferProject! : t.project, tenure, date, actions, keys,
       note: incoming ? `${t.project} 转入` : alert?.assistType || alert?.autoAlertReason || alert?.improvements || logs[0]?.improvements,
       priority: keys.has("mine") ? 0 : keys.has("waiting") ? 1 : 2 }];
-  }).sort((a, b) => a.priority - b.priority || (a.date || "").localeCompare(b.date || ""));
+  }).sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    const due = (row: typeof a) => row.practice.find(p => p.due && (row.priority !== 0 ||
+      (options.managePractice && p.owner === "项目")))?.dueDate || "9999-12-31";
+    return due(a).localeCompare(due(b)) || Number(b.keys.has("assist")) - Number(a.keys.has("assist")) || (a.date || "").localeCompare(b.date || "");
+  });
+}
+
+// 先对完整名单排序和筛选，再分页。档案返回时只恢复同一筛选条件下的页码。
+export function followUpPage<T>(rows: T[], scope: string, saved: {scope: string; page: number}) {
+  const size = 10;
+  const totalPages = Math.max(1, Math.ceil(rows.length / size));
+  const requested = scope === saved.scope && Number.isSafeInteger(saved.page) ? saved.page : 1;
+  const page = Math.min(totalPages, Math.max(1, requested));
+  const offset = (page - 1) * size;
+  return { page, totalPages, offset, items: rows.slice(offset, offset + size) };
 }

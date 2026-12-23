@@ -243,13 +243,30 @@ export function inferCohortMetaFromFilename(fileName: string): InferredCohortMet
 /**
  * 将终试结论文字统一为系统标准结果枚举。
  */
-export function normalizeExamResult(raw: string): "通过" | "跨项目转岗推荐" | "不通过" | "" {
-  const text = String(raw ?? "").trim();
-  if (!text) return "";
-  if (text.includes("转岗") || text.includes("跨项目")) return "跨项目转岗推荐";
-  if (text.includes("淘汰") || text.includes("不通过") || text.includes("未通过")) return "不通过";
-  if (text.includes("通过")) return "通过";
-  return "";
+export function normalizeExamResult(raw: unknown): "通过" | "跨项目转岗推荐" | "不通过" | "" {
+  // 只认完整结论，避免把“是否通过待定”或“不建议转岗”当成评委决定。
+  if (typeof raw !== "string") return "";
+  switch (raw.trim()) {
+    case "通过":
+      return "通过";
+    case "未通过":
+    case "不通过":
+    case "淘汰":
+      return "不通过";
+    case "建议跨项目转岗":
+    case "跨项目转岗推荐":
+    case "建议转岗":
+    case "转岗推荐":
+      return "跨项目转岗推荐";
+    default:
+      return "";
+  }
+}
+
+export function importedExamResult(row: Record<string, unknown>) {
+  // SheetJS 给重名表头添加 _1、_2 后缀。多列结果必须由填表人核对。
+  const fields = Object.keys(row).filter(key => /^结果(?:_\d+)?$/.test(key.trim()));
+  return fields.length === 1 && fields[0].trim() === "结果" ? normalizeExamResult(row[fields[0]]) : "";
 }
 
 /**
@@ -314,7 +331,7 @@ function parseVerticalRubricSheet(rows: unknown[][]) {
       grade = c2;
     }
     if (c1 === "结果" && c2) {
-      resultRaw = c2;
+      resultRaw = resultRaw ? "多条结果待核对" : c2;
     }
     if ((c0 === "综合评价" || c0 === "评语" || c0 === "评价") && !comment) {
       const textParts = row

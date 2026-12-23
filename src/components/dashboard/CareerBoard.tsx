@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { InfoTip, SegmentedTabs, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import Link from "next/link";
@@ -22,6 +23,16 @@ export function CareerBoard({ teachers, today, month }: {
   const [metric, setMetric] = useBoardFilter("careerMetric", ["",
     ...report.metrics.map(m => m.title), ...report.quality.map(m => m.title),
     ...report.stages.flatMap(s => [retentionTitle(s.end), ...s.cells.map(c => c.title)])], "");
+  const rosterRef = useRef<HTMLDivElement>(null);
+  const selectMetric = (title: string) => {
+    const next = metric === title ? "" : title;
+    setMetric(next);
+    if (next) {
+      requestAnimationFrame(() =>
+        rosterRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      );
+    }
+  };
   const retentionStage = report.stages.find(s => retentionTitle(s.end) === metric);
   const selected = retentionStage ? {
     title: metric,
@@ -60,8 +71,8 @@ export function CareerBoard({ teachers, today, month }: {
           </>} /></div>
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
       {report.metrics.map((m,i) => <button key={m.title} aria-expanded={metric === m.title}
-        className="rounded-xl border border-transparent bg-(--surface-subtle) px-3 py-3 text-left hover:border-(--brand-color) aria-expanded:border-(--brand-color) aria-expanded:bg-(--brand-soft)"
-        onClick={()=>setMetric(metric === m.title ? "" : m.title)}>
+        className="cursor-pointer rounded-xl border border-transparent bg-(--surface-subtle) px-3 py-3 text-left hover:border-(--brand-color) aria-expanded:border-(--brand-color) aria-expanded:bg-(--brand-soft)"
+        onClick={()=>selectMetric(m.title)}>
         <span className="block text-xs font-semibold text-secondary">{careerLabel(m.title)}</span>
         <strong className="mt-1 block text-2xl">{i && !sample ? "—" : m.rows.length}
           {!!i && sample > 0 && <span className="ml-1 text-xs font-normal text-secondary">/ {sample} 人</span>}</strong>
@@ -73,7 +84,8 @@ export function CareerBoard({ teachers, today, month }: {
             <p>离开只计本段，留存率按段末计算。独立授课、持续带班和稳定授课累计到段末，含后来离开的人。</p>
           </>} /> <span className="ml-2 text-xs font-normal text-muted">共 {sample} 人（点击数字看名单）</span></div>
       {!sample ? <p className="text-sm text-muted">暂时没有符合条件的新师，可切换更短的观察期。</p> : <>
-        <table className="w-full text-center text-xs tabular-nums">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-center text-xs tabular-nums">
           <thead className="text-secondary"><tr>
             {["入职阶段","留存率","离开","独立授课","持续带班","稳定授课"].map(h=>
               <th scope="col" key={h} className="pb-2 font-medium first:text-left">{h}</th>)}
@@ -82,8 +94,8 @@ export function CareerBoard({ teachers, today, month }: {
             <th scope="row" className="whitespace-nowrap text-left font-medium">{s.label}</th>
             <td className="relative font-semibold text-brand">
               <button aria-label={retentionTitle(s.end)+" "+s.retention+"%"} aria-expanded={metric===retentionTitle(s.end)}
-                onClick={()=>setMetric(metric===retentionTitle(s.end)?"":retentionTitle(s.end))}
-                className="min-h-10 w-full rounded-md underline decoration-dotted underline-offset-4 hover:bg-(--brand-soft) aria-expanded:bg-(--brand-soft)">
+                onClick={()=>selectMetric(retentionTitle(s.end))}
+                className="min-h-10 w-full cursor-pointer rounded-md underline decoration-dotted underline-offset-4 hover:bg-(--brand-soft) aria-expanded:bg-(--brand-soft)">
                 {s.retention}%
               </button>
               <div className="pointer-events-none absolute inset-x-1 bottom-0 h-1 overflow-hidden rounded bg-(--surface-subtle)">
@@ -92,13 +104,14 @@ export function CareerBoard({ teachers, today, month }: {
             </td>
             {s.cells.map((cell,i)=><td key={cell.title}>
               <button aria-label={cell.title+" "+cell.rows.length+" 人"} aria-expanded={metric===cell.title}
-                onClick={()=>setMetric(metric===cell.title?"":cell.title)}
-                className={"min-h-10 w-full rounded-md font-semibold underline decoration-dotted underline-offset-4 hover:bg-(--brand-soft) aria-expanded:bg-(--brand-soft) "+(i===0 && cell.rows.length?"text-(--warm-text)":"text-secondary")}>
+                onClick={()=>selectMetric(cell.title)}
+                className={"min-h-10 w-full cursor-pointer rounded-md font-semibold underline decoration-dotted underline-offset-4 hover:bg-(--brand-soft) aria-expanded:bg-(--brand-soft) "+(i===0 && cell.rows.length?"text-(--warm-text)":"text-secondary")}>
                 {cell.rows.length}
               </button>
             </td>)}
           </tr>)}</tbody>
         </table>
+        </div>
         <p className="rounded-lg bg-(--surface-subtle) px-3 py-2 text-xs leading-5 text-secondary">从入职到首次记录的用时中位数
           {["独立授课","持续带班","稳定授课"].map((name,i)=>{
             const value=[report.soloMedian,report.assignedMedian,report.stableMedian][i];
@@ -114,13 +127,13 @@ export function CareerBoard({ teachers, today, month }: {
             <p>入职日期异常只在全部月份列出。观察期已满但离职日期未填、无效、早于入职或晚于今天的档案会单独列出。</p>
           </>} />
           {report.quality.map(q=><button key={q.title} aria-expanded={metric===q.title}
-            onClick={()=>setMetric(metric===q.title?"":q.title)}
-            className="rounded-lg border border-(--border-subtle) px-2 py-2 hover:border-(--brand-color) aria-expanded:bg-(--brand-soft)">
+            onClick={()=>selectMetric(q.title)}
+            className="cursor-pointer rounded-lg border border-(--border-subtle) px-2 py-2 hover:border-(--brand-color) aria-expanded:bg-(--brand-soft)">
             {q.title} <b>{q.rows.length}</b></button>)}
         </div>
       </SmoothDisclosure>
     </div>
-    {selected && <div className="divide-y divide-(--border-subtle) text-sm md:max-h-96 md:overflow-auto">
+    {selected && <div ref={rosterRef} className="divide-y divide-(--border-subtle) text-sm md:max-h-96 md:overflow-auto">
       <h3 className="pb-2 font-semibold">{careerLabel(selected.title)} · {selected.rows.length} 人</h3>
       {selected.rows.map(t => {
         const c = t.career!;

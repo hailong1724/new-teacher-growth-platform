@@ -1,3 +1,6 @@
+import { releasedExamFeedback } from "@/lib/exam-feedback";
+import { currentExamScope, inExamScope } from "@/lib/final-exam-score";
+import { PREHIRE_BOOKING_CANCELLED } from "@/lib/offer-withdrawal";
 import { onlineMentor } from "@/lib/formal-mentorship";
 import { addPractice, readPractice } from "@/lib/practice-service";
 import { Prisma } from "@prisma/client";
@@ -12,6 +15,17 @@ type Context = { params: Promise<{ id: string }> };
 const error = (message: string, status = 400) => NextResponse.json({ error: message }, { status });
 const forbidden = () => error("无权查看或操作该培养计划", 403);
 const conflict = () => error("交接或计划已有更新，请刷新后重试", 409);
+const logFields = {
+  id: true, logDate: true, logType: true, courseLevel: true, scenarioSimulated: true,
+  observation: { select: {dimension: true, setting: true} },
+} satisfies Prisma.MentorshipLogSelect;
+
+function observationLabel(log: Prisma.MentorshipLogGetPayload<{select: typeof logFields}>) {
+  const rehearsal = log.scenarioSimulated || log.logType === "磨课记录" || log.observation?.setting === "模拟磨课";
+  return [log.logDate, log.logType, log.courseLevel, log.observation?.dimension,
+    rehearsal ? "模拟练习" : log.observation?.setting].filter(Boolean).join(" · ");
+}
+
 const profile = {
   id: true, stage: true, mentorId: true, project: true, mentorName: true, classRole: true, onboardDate: true,
   assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true } },
@@ -25,7 +39,7 @@ export async function GET(_req: NextRequest, context: Context) {
   if (!t || !canAccessTeacher(user, t)) return forbidden();
   const { self, staff, active, write: assigned } = growthAccess(user, t);
   if (!active || (!self && !staff)) return forbidden();
-  const recipient = self ? null : await onlineMentor(prisma, t);
+  const recipient = await onlineMentor(prisma, t);
   const write = assigned && recipient === user.id;
   const goals = await prisma.growthGoal.findMany({
     where: { teacherId: id }, orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
@@ -37,7 +51,10 @@ export async function GET(_req: NextRequest, context: Context) {
     },
   });
   const today = businessDate();
-  const shared = { goals, today, self, active, write, practice: await readPractice(t, user, today) };
+  const practice = await readPractice(t, user, today);
+  practice.mentorAvailable = !!recipient;
+  practice.mentor = write;
+  const shared = { goals, today, self, active, write, practice };
   if (self) return NextResponse.json(shared);
 
   const assignmentId = t.assignmentLogs[0]?.id ?? "";
@@ -46,36 +63,55 @@ export async function GET(_req: NextRequest, context: Context) {
     select: {
       mentorName: true, priorBackground: true, commStyleSummary: true, trainingRound: true,
       preService: { select: { first4WeeksFocus: true, focusTagsJson: true, subjectTestScore: true } },
-      finalExams: { select: { round: true, strengths: true, improvements: true }, orderBy: { createdAt: "desc" } },
-      onboardingEnrollments: { orderBy: { createdAt: "desc" }, take: 1, select: {
+      id: true, stage: true, cohortId: true, finalDecisionStatus: true, pendingTransferProject: true,
+      admissionApprovals: { where: {gate:"trainer"}, select: {
+        enrollmentId: true, round: true, gate: true, decision: true, suggestedTransferProject: true, createdAt: true,
+      }},
+      careerEvents: { where: {kind:"归属变更"}, select: {kind:true, project:true, priorProject:true, createdAt:true} },
+      enrollments: { select: { id: true, cohortId: true, round: true, status: true, createdAt: true, updatedAt: true } },
+      finalExams: { select: {
+        cohortId: true, createdAt: true, round: true, strengths: true, improvements: true,
+        judgeId: true, judgeName: true, teachingContent: true, teachingForm: true, teachingState: true,
+      }, orderBy: { createdAt: "desc" } },
+      onboardingEnrollments: { where: { status: { not: PREHIRE_BOOKING_CANCELLED } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: {
         camp: { select: { name: true, status: true, contestScores: {
           where: { teacherId: id }, select: { strengths: true, improvements: true },
         } } },
       } },
       handoffReceipts: { where: { mentorId: t.mentorId ?? "", assignmentId }, select: { actorId: true, actorName: true, createdAt: true } },
-      mentorshipLogs: write ? {
-        where: { logType: { not: "新师自打卡" }, authorId: user.id },
-        select: { id: true, logDate: true, logType: true, courseLevel: true },
-        orderBy: { createdAt: "desc" }, take: 30,
-      } : false,
     },
   });
   if (!handoff) return conflict();
+  const logs = write ? await prisma.mentorshipLog.findMany({
+    where: { teacherId:id, logType: { not: "新师自打卡" }, authorId: user.id },
+    select: logFields, orderBy: [{logDate: "desc"}, {createdAt: "desc"}], take: 30,
+  }) : [];
   const receipt = handoff.handoffReceipts[0];
   const review = !!t.mentorId && (!recipient || (receipt && receipt.actorId !== recipient));
   const pre = handoff.preService;
   const camp = handoff.onboardingEnrollments[0]?.camp;
-  const exam = handoff.finalExams.filter(e => e.round === handoff.trainingRound);
+  const scope = currentExamScope(handoff);
+  const exam = handoff.finalExams.filter(e => inExamScope(scope, e));
+  const sharedExam = releasedExamFeedback(handoff);
   const unique = (values: string[]) => [...new Set(values.map(v => v.trim()).filter(Boolean))];
   return NextResponse.json({
-    ...shared, assignmentId, logs: handoff.mentorshipLogs ?? [],
+    ...shared, assignmentId, logs: logs.map(log => ({
+      id:log.id, logDate:log.logDate, logType:log.logType, courseLevel:log.courseLevel, label:observationLabel(log),
+    })),
     handoff: {
       mentorName: handoff.mentorName, review: !!review,
       receipt: receipt && !review ? { actorName: receipt.actorName, createdAt: receipt.createdAt } : null,
       background: handoff.priorBackground, communication: handoff.commStyleSummary,
       testScore: pre?.subjectTestScore, round: handoff.trainingRound, camp: camp?.name, campStatus: camp?.status,
       focus: unique([pre?.first4WeeksFocus ?? "", ...parseStringListJson(pre?.focusTagsJson)]),
+      publicExam: { strengths: unique(sharedExam.map(e=>e.strengths)), focus: unique(sharedExam.map(e=>e.improvements)) },
       examStrengths: unique(exam.map(e => e.strengths)), examFocus: unique(exam.map(e => e.improvements)),
+      camps: handoff.onboardingEnrollments.map(({camp}) => ({
+        name: camp.name, status: camp.status,
+        strengths: unique(camp.contestScores.map(e => e.strengths)),
+        focus: unique(camp.contestScores.map(e => e.improvements)),
+      })),
       campStrengths: unique(camp?.contestScores.map(e => e.strengths) ?? []),
       campFocus: unique(camp?.contestScores.map(e => e.improvements) ?? []),
     },
@@ -95,8 +131,8 @@ export async function POST(req: NextRequest, context: Context) {
   const validDate = isCalendarDate(dueDate) && dueDate >= today;
   try {
     return await prisma.$transaction(async tx => {
-      if (action === "receive") {
-        // 与改派串行，不能在旧分配下替新导师签收。
+      if (action === "receive" || action === "create" || action === "continue" || action === "achieve" || action === "withdraw") {
+        // 与改派串行，避免用旧分配签收、发布或反馈。
         await tx.$executeRaw`UPDATE "TeacherProfile" SET "stage" = "stage" WHERE "id" = ${id}`;
       }
       const t = await tx.teacherProfile.findUnique({ where: { id }, select: profile });
@@ -119,6 +155,11 @@ export async function POST(req: NextRequest, context: Context) {
         const title = text(body.title), practice = text(body.practice), criterion = text(body.criterion);
         if (!title || title.length > 100 || !practice || practice.length > 500 || !criterion || criterion.length > 500 ||
             !goalSources.includes(body.source) || !validDate) return error("请填写目标、练习、验证标准和不早于今天的日期");
+        const duplicate = await tx.growthGoal.findFirst({
+          where: {teacherId: id, title, practice, criterion, dueDate, status: {in: openGoals}},
+          select: {id: true},
+        });
+        if (duplicate) return error("已有相同的练习和日期，请刷新计划查看，或调整练习内容。", 409);
         const created = await tx.growthGoal.create({ data: {
           teacherId: id, title, practice, criterion, source: body.source, dueDate,
           events: { create: { ...actor, action: "制定目标", note: "", version: 1, dueDate } },
@@ -143,9 +184,10 @@ export async function POST(req: NextRequest, context: Context) {
       if ((action === "achieve" || action === "continue") && text(body.logId)) {
         const log = await tx.mentorshipLog.findFirst({
           where: { id: text(body.logId), teacherId: id, authorId: user.id, logType: { not: "新师自打卡" } },
+          select: logFields,
         });
         if (!log) return error("请选择本人为该新师填写的带教记录");
-        evidence = { logId: log.id, logLabel: [log.logDate, log.logType, log.courseLevel].join(" · ") };
+        evidence = { logId: log.id, logLabel: observationLabel(log) };
       }
       const changed = await tx.growthGoal.updateMany({
         where: { id: goalId, teacherId: id, version },

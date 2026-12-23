@@ -1,4 +1,5 @@
 "use client";
+import { RecordQuality } from "@/components/RecordQuality";
 import {majorTypes,schoolTypes} from "@/lib/hire-background";
 
 import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
@@ -16,6 +17,7 @@ import {
   FileSearch,
   Upload,
   Download,
+  X,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
@@ -29,10 +31,11 @@ import {
   TRAINING_OPS_ROLES,
   getTeacherRiskBadges,
 } from "@/lib/domain";
-import { GroupHeader, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, GroupHeader, ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
+import type { StageSummary } from "@/lib/teacher-stage-summary";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
@@ -43,6 +46,7 @@ import {
 } from "@/components/ui/Primitives";
 
 interface TeacherRow {
+  bookingBlocked?: boolean;
   id: string;
   candidateCode: string;
   name: string;
@@ -72,6 +76,7 @@ interface TeacherRow {
   } | null;
   assessment?: { gpiRiskLevel: string; gpiStressScore: number | null; gpiBaseScore: number | null } | null;
   training?: import("@/lib/preservice-evidence").TrainingEvidence;
+  stageSummary?: StageSummary;
   probationReview?: { status: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
 }
@@ -159,7 +164,17 @@ export default function TeachersRosterPage() {
   const [stage, setStage] = useBoardFilter<string>("stage", ["全部", ...STAGES], "全部");
   const [riskFilter, setRiskFilter] = useBoardFilter<string>("risk", ["全部", "high", "medium", "positive"], "全部");
   const [search, setSearch] = useState(visit?.filters.appliedQuery ?? "");
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(() => {
+    const saved = Number(visit?.filters.page);
+    return Number.isInteger(saved) && saved >= 1 ? saved : 1;
+  });
+  const changePage = (nextPage: number) => {
+    const valid = Math.max(1, nextPage);
+    setPage(valid);
+    if (visit) visit.filters.page = String(valid);
+  };
+  const searchMountedRef = useRef(false);
+  const skipSearchDebounceRef = useRef(false);
   const createCode = useRef("");
   const [creating, setCreating] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -183,12 +198,13 @@ export default function TeachersRosterPage() {
   const latestRequest = useRef(0);
   const [listState, setListState] = useState<"loading" | "ready" | "denied" | "failed">("loading");
   useListPosition(listState === "ready");
-  const load = () => {
+  const load = (queryOverride?: string) => {
+    const q = queryOverride !== undefined ? queryOverride : search;
     const request = ++latestRequest.current;
     setListState("loading");
     const params = new URLSearchParams();
     if (stage !== "全部") params.set("stage", stage);
-    if (search.trim()) params.set("q", search.trim());
+    if (q.trim()) params.set("q", q.trim());
     fetch(`/api/teachers?${params.toString()}`)
       .then(async (res) => {
         if (request !== latestRequest.current) return;
@@ -200,7 +216,7 @@ export default function TeachersRosterPage() {
         const payload = await res.json();
         if (!Array.isArray(payload.teachers)) throw new Error("directory");
         if (request === latestRequest.current) {
-          if (visit) visit.filters.appliedQuery = search;
+          if (visit) visit.filters.appliedQuery = q;
           setTeachers(payload.teachers);
           setListState("ready");
         }
@@ -237,6 +253,11 @@ export default function TeachersRosterPage() {
     if (sp.get("action") === "new" && canCreate) {
       setShowAdd(true);
     }
+    const urlStage = sp.get("stage");
+    if (urlStage && (urlStage === "全部" || (STAGES as readonly string[]).includes(urlStage))) {
+      setStage(urlStage);
+      return;
+    }
     if (
       !(sp.get("cohortId") && sp.get("stage") === "全部") &&
       hasRole("trainer", ...TRAINING_OPS_ROLES) &&
@@ -250,6 +271,22 @@ export default function TeachersRosterPage() {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage]);
+
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    if (skipSearchDebounceRef.current) {
+      skipSearchDebounceRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      load(search);
+    }, 300);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
 
   const handleUploadAndParseGpi = async (file?: File) => {
     if (!file) return;
@@ -395,21 +432,59 @@ export default function TeachersRosterPage() {
     projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
     return project === "全部" || t.project === project ? [{ ...t, risks }] : [];
   });
-  const totalPages = Math.max(1, Math.ceil(filteredTeachers.length / PAGE_SIZE));
+  const allGroups: CohortGroup<(typeof filteredTeachers)[number]>[] =
+    groupBy === "project" ? groupByProject(filteredTeachers, (t) => t.project, projects)
+    : groupBy === "cohort" ? groupByCohort(filteredTeachers, (t) => t.cohort)
+    : [{ key: "all", label: "", items: filteredTeachers }];
+  const orderedTeachers = groupBy === "none" ? filteredTeachers : allGroups.flatMap((g) => g.items);
+  const totalPages = Math.max(1, Math.ceil(orderedTeachers.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-  const pagedTeachers = filteredTeachers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-  const groups: CohortGroup<(typeof filteredTeachers)[number]>[] =
-    groupBy === "project" ? groupByProject(pagedTeachers, (t) => t.project, projects)
-    : groupBy === "cohort" ? groupByCohort(pagedTeachers, (t) => t.cohort)
-    : [{ key: "all", label: "", items: pagedTeachers }];
+  const pagedTeachers = orderedTeachers.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const pagedIdSet = new Set(pagedTeachers.map((t) => t.id));
+  const groups: Array<CohortGroup<(typeof filteredTeachers)[number]> & { totalCount: number }> =
+    groupBy === "none"
+      ? [{ key: "all", label: "", items: pagedTeachers, totalCount: orderedTeachers.length }]
+      : allGroups
+          .map((g) => ({
+            ...g,
+            items: g.items.filter((t) => pagedIdSet.has(t.id)),
+            totalCount: g.items.length,
+          }))
+          .filter((g) => g.items.length > 0);
 
+  const filterKeyRef = useRef(`${search}|${stage}|${riskFilter}|${project}|${cohortId}|${groupBy}`);
   useEffect(() => {
-    setPage(1);
+    const nextKey = `${search}|${stage}|${riskFilter}|${project}|${cohortId}|${groupBy}`;
+    if (filterKeyRef.current === nextKey) return;
+    filterKeyRef.current = nextKey;
+    changePage(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, stage, riskFilter, project, cohortId, groupBy]);
 
   useEffect(() => {
-    if (page > totalPages) setPage(totalPages);
-  }, [page, totalPages]);
+    if (listState === "ready" && page > totalPages) changePage(totalPages);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listState, page, totalPages]);
+
+  const extraFiltered =
+    stage !== "全部" ||
+    (showSensitive && riskFilter !== "全部") ||
+    search.trim() !== "" ||
+    groupBy !== "none";
+
+  const handleResetAll = () => {
+    const wasAllStage = stage === "全部";
+    if (search !== "") skipSearchDebounceRef.current = true;
+    setStage("全部");
+    setRiskFilter("全部");
+    setSearch("");
+    resetScope();
+    setCohortId("全部");
+    setGroupBy("none");
+    changePage(1);
+    if (visit) visit.filters.appliedQuery = "";
+    if (wasAllStage) load("");
+  };
 
   const handleExportRoster = async () => {
     if (!canExportRoster || exporting || filteredTeachers.length === 0) return;
@@ -436,7 +511,7 @@ export default function TeachersRosterPage() {
         姓名: t.name,
         所属项目: t.project,
         职前批次: t.cohort?.name || "未分批次",
-        当前阶段: displayStageLabel(t.stage),
+        当前阶段: t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage),
         定岗: t.classRole || "-",
         意向校区: t.targetCampus || "-",
         带教导师: t.mentorName || "待分配",
@@ -465,7 +540,7 @@ export default function TeachersRosterPage() {
             新师档案库
           </h1>
           <p className="text-xs text-secondary mt-1">
-            按职前批次、阶段或关键词找新师，点击姓名查看成长档案（左侧栏顶部可切换业务项目）。
+            由职前培训、岗前培训与导师带教自动汇总，无需重复填报，点姓名看档案。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -504,6 +579,8 @@ export default function TeachersRosterPage() {
         </div>
       </div>
 
+      <RecordQuality roster project={project} revision={teachers.length}/>
+
       {exportErr && (
         <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2">
           <span>{exportErr}</span>
@@ -538,8 +615,24 @@ export default function TeachersRosterPage() {
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && load()}
             placeholder="搜索姓名、编号、毕业院校、专业..."
-            className="input-refined w-full pl-10 pr-3 py-2 text-sm"
+            className="input-refined w-full pl-10 pr-9 py-2 text-sm"
           />
+          {search && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => {
+                skipSearchDebounceRef.current = true;
+                setSearch("");
+                changePage(1);
+                if (visit) visit.filters.appliedQuery = "";
+                load("");
+              }}
+              className="absolute right-2.5 top-2 grid size-6 place-items-center rounded-full text-muted hover:bg-(--surface-hover) hover:text-(--page-text) cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="w-4 h-4 text-muted" />
@@ -568,7 +661,7 @@ export default function TeachersRosterPage() {
             </SelectField>
           )}
           <button
-            onClick={load}
+            onClick={() => load()}
             className="btn-primary-glow px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
           >
             筛选
@@ -609,7 +702,8 @@ export default function TeachersRosterPage() {
         groupBy={groupBy}
         onGroupByChange={setGroupBy}
         allowCohortGroup
-        onResetAll={resetScope}
+        extraFiltered={extraFiltered}
+        onResetAll={handleResetAll}
       />
 
       {listState === "ready" && filteredTeachers.length > 0 && (
@@ -621,7 +715,7 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               disabled={safePage <= 1}
-              onClick={() => setPage(safePage - 1)}
+              onClick={() => changePage(safePage - 1)}
               className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
             >
               上一页
@@ -629,7 +723,7 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               disabled={safePage >= totalPages}
-              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              onClick={() => changePage(Math.min(totalPages, safePage + 1))}
               className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
             >
               下一页
@@ -644,7 +738,7 @@ export default function TeachersRosterPage() {
         ) : listState !== "ready" ? (
           <div className="m-4 rounded-xl p-4 surface-danger-soft">
             <p role="alert">{listState === "denied" ? "目前无法查看新师档案，请检查登录状态或访问权限。" : "没能加载新师档案。筛选条件已保留。"}</p>
-            <button type="button" onClick={load} className="btn-secondary mt-2 px-3 py-2">重新加载档案</button>
+            <button type="button" onClick={() => load()} className="btn-secondary mt-2 px-3 py-2">重新加载档案</button>
           </div>
         ) : filteredTeachers.length === 0 ? (
           <EmptyState
@@ -653,13 +747,16 @@ export default function TeachersRosterPage() {
             description="调整筛选条件或新建候选人档案后即可在此查看。"
           />
         ) : (
-        <table className="w-full text-left border-collapse">
+        <table className="w-full min-w-[1080px] text-left border-collapse">
           <thead>
             <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
               <th className="py-3.5 px-5">新师与学历</th>
               <th className="py-3.5 px-4">项目 / 批次 / 校区 / 导师</th>
               <th className="py-3.5 px-4">当前阶段</th>
               <th className="py-3.5 px-4">职前积分 / 功底测</th>
+              <th className="py-3.5 px-4">职前汇总</th>
+              <th className="py-3.5 px-4">岗前汇总</th>
+              <th className="py-3.5 px-4">带教汇总</th>
               {showSensitive && <th className="py-3.5 px-4">GPI 与关注提示</th>}
               <th className="py-3.5 px-5 text-right">操作</th>
             </tr>
@@ -668,15 +765,56 @@ export default function TeachersRosterPage() {
             <tbody key={group.key} className="divide-y divide-(--border-subtle) text-sm">
               {groupBy !== "none" && (
                 <tr>
-                  <th scope="rowgroup" colSpan={showSensitive ? 6 : 5} className="p-2">
-                    <GroupHeader kind={groupBy} title={group.label} count={group.items.length}
-                      mode={group.mode} status={group.status} />
+                  <th scope="rowgroup" colSpan={showSensitive ? 9 : 8} className="p-2">
+                    {group.items.length < group.totalCount ? (
+                      <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {groupBy === "project" ? (
+                            <ProjectBadge project={group.label} size="md" />
+                          ) : (
+                            <CohortBadge
+                              kind="preservice"
+                              name={group.label}
+                              mode={group.mode}
+                              status={group.status}
+                              showPrefix
+                              size="md"
+                            />
+                          )}
+                          {group.status && (
+                            <span className="text-xs font-medium text-muted">{group.status}</span>
+                          )}
+                        </div>
+                        <span className="text-xs font-semibold text-secondary tabular-nums">
+                          本页 {group.items.length} 人 / 该组共 {group.totalCount} 人
+                        </span>
+                      </div>
+                    ) : (
+                      <GroupHeader kind={groupBy} title={group.label} count={group.totalCount}
+                        mode={group.mode} status={group.status} />
+                    )}
                   </th>
                 </tr>
               )}
               {group.items.map((t) => {
                 const { risks } = t;
-                const pts=t.training?.points;
+                const pts = t.training?.points;
+                const subj = t.training?.subject;
+                const entry = t.training?.entry;
+                const hasAnyTraining = pts != null || subj != null || (entry != null && entry !== "待核验");
+                const preserviceSummary = t.stageSummary?.preservice;
+                const onboardingSummary = t.stageSummary?.onboarding;
+                const mentorshipSummary = t.stageSummary?.mentorship;
+                const isEndedStage = ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage);
+                const isOnboardedStage = ["岗前培训中", "项目试用期", "独立阶段"].includes(t.stage);
+                const cleanSchool = t.university && t.university !== "待补录" ? t.university : "";
+                const cleanTag = t.schoolTag && t.schoolTag !== "待补录" ? t.schoolTag : "";
+                const eduParts = [
+                  cleanSchool ? (cleanTag ? `${cleanSchool}（${cleanTag}）` : cleanSchool) : cleanTag,
+                  t.education && t.education !== "待补录" ? t.education : "",
+                  t.major && t.major !== "待补录" ? t.major : "",
+                  t.graduationYear ? `${t.graduationYear}届` : "",
+                ].filter(Boolean);
                 return (
                   <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
                     <td className="py-4 px-5">
@@ -695,7 +833,7 @@ export default function TeachersRosterPage() {
                         )}
                       </div>
                       <div className="text-xs text-secondary mt-0.5">
-                        {t.university}（{t.schoolTag}）· {t.education} · {t.major} · {t.graduationYear ? t.graduationYear+"届" : "毕业年待补录"}
+                        {eduParts.length > 0 ? eduParts.join(" · ") : "学历背景待补录"}
                       </div>
                     </td>
 
@@ -710,9 +848,9 @@ export default function TeachersRosterPage() {
 
                     <td className="py-4 px-4 whitespace-nowrap">
                       <StatusBadge
-                        tone={STAGE_TONE[displayStageLabel(t.stage)] || "neutral"}
-                        label={displayStageLabel(t.stage)}
-                        icon={t.stage === "独立阶段" ? <CheckCircle2 className="w-3 h-3" /> : undefined}
+                        tone={t.bookingBlocked ? "warm" : STAGE_TONE[displayStageLabel(t.stage)] || "neutral"}
+                        label={t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage)}
+                        icon={t.stage === "独立阶段" && !t.bookingBlocked ? <CheckCircle2 className="w-3 h-3" /> : undefined}
                         className="whitespace-nowrap"
                       />
                       {t.stage === "项目试用期" && (
@@ -728,13 +866,84 @@ export default function TeachersRosterPage() {
                     </td>
 
                     <td className="py-4 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
+                      {t.stage === "待入营" && !hasAnyTraining ? (
+                        <div className="text-xs text-muted">尚未入营</div>
+                      ) : (isOnboardedStage || isEndedStage) && !hasAnyTraining ? (
                         <div className="text-xs text-secondary">
-                          <div>本轮记分（可能含预填）：<strong>{pts==null?"待核验":pts+" 分"}</strong></div>
-                          <div>功底测：{t.training?.subject==null?"待核验":t.training.subject+" 分"}</div>
-                          <div>终试资格：{t.training?.entry ?? "待核验"}</div>
+                          {isEndedStage ? "历史记录" : "已入职"}
                         </div>
-                      </div>
+                      ) : (
+                        <div className="flex items-center gap-2.5">
+                          <div className="text-xs text-secondary">
+                            <div>本轮记分（可能含预填）：<strong>{pts==null?"待核验":pts+" 分"}</strong></div>
+                            <div>功底测：{subj==null?"待核验":subj+" 分"}</div>
+                            <div>终试资格：{entry ?? "待核验"}</div>
+                          </div>
+                        </div>
+                      )}
+                    </td>
+
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      {preserviceSummary ? (
+                        <div className="text-xs text-secondary space-y-0.5">
+                          <div>
+                            积分：
+                            <strong>
+                              {preserviceSummary.points == null
+                                ? "—"
+                                : `${preserviceSummary.points} 分`}
+                            </strong>
+                          </div>
+                          <div>
+                            终试：
+                            <strong>{preserviceSummary.finalDecision ?? "—"}</strong>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted">—</span>
+                      )}
+                    </td>
+
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      {onboardingSummary ? (
+                        <div className="text-xs text-secondary space-y-0.5">
+                          <div>
+                            已签到：
+                            <strong>
+                              {onboardingSummary.attendedDays == null
+                                ? "—"
+                                : `${onboardingSummary.attendedDays} 天`}
+                            </strong>
+                          </div>
+                          <div>
+                            赛课均分：
+                            <strong>
+                              {onboardingSummary.contestAverage == null
+                                ? "—"
+                                : onboardingSummary.contestAverage}
+                            </strong>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted">—</span>
+                      )}
+                    </td>
+
+                    <td className="py-4 px-4 whitespace-nowrap">
+                      {mentorshipSummary ? (
+                        <div className="text-xs text-secondary space-y-0.5">
+                          <div>
+                            记录：
+                            <strong>{mentorshipSummary.logCount} 次</strong>
+                          </div>
+                          <div>
+                            最近：
+                            <strong>{mentorshipSummary.latestLogDate ?? "—"}</strong>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted">—</span>
+                      )}
                     </td>
 
                     {showSensitive && (
@@ -789,7 +998,7 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               disabled={safePage <= 1}
-              onClick={() => setPage(safePage - 1)}
+              onClick={() => changePage(safePage - 1)}
               className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
             >
               上一页
@@ -797,7 +1006,7 @@ export default function TeachersRosterPage() {
             <button
               type="button"
               disabled={safePage >= totalPages}
-              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              onClick={() => changePage(Math.min(totalPages, safePage + 1))}
               className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
             >
               下一页
@@ -1114,7 +1323,7 @@ export default function TeachersRosterPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-secondary mb-1">心理风险等级</label>
+                <label className="block text-secondary mb-1">适应节奏与承压参考</label>
                 <select
                   value={form.gpiRiskLevel}
                   onChange={(e) => setForm({ ...form, gpiRiskLevel: e.target.value })}
@@ -1187,7 +1396,7 @@ export default function TeachersRosterPage() {
         title="批量导入档案与月报"
         subtitle="支持候选人建档、带班转化月报与历史离职记录导入；导入后会自动刷新列表。"
         allowedKinds={rosterImportKinds}
-        onImported={load}
+        onImported={() => load()}
       />
     </PageWrapper>
   );

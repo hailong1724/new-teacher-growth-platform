@@ -6,7 +6,8 @@ import { closedTrainingWork, retireTrainer } from "@/lib/preservice-trainer-serv
 import { selfTeacherProfile } from "@/lib/self-teacher-profile";
 import { isCalendarDate } from "@/lib/retention";
 import type { Prisma, PreServiceEnrollment } from "@prisma/client";
-import { entryInclude, examEntry } from "@/lib/exam-entry";
+import { scoreEntryInclude } from "@/lib/final-exam-score";
+import { trainingEvidence } from "@/lib/preservice-evidence";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -21,9 +22,12 @@ import { canAccessTeacher, getSessionUser, userHasPermission, userHasRole } from
 import { deactivateTeacherAccount, ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
 
-function clamp(val: number, max: number): number {
-  if (Number.isNaN(val)) return 0;
-  return Math.max(0, Math.min(max, val));
+class InvalidScore extends Error {}
+function scoreValue(value: unknown, max: number) {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) throw new InvalidScore();
+  const score = Number(value);
+  if (!Number.isFinite(score) || score < 0 || score > max) throw new InvalidScore();
+  return score;
 }
 
 function normalizeFocusTagsJson(raw: unknown, fallback?: string): string {
@@ -51,8 +55,7 @@ function parseScoresMap(raw?: string | null): Record<string, number> {
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const out: Record<string, number> = {};
       for (const [k, v] of Object.entries(parsed)) {
-        const n = Number(v);
-        if (Number.isFinite(n)) out[k] = n;
+        if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
       }
       return out;
     }
@@ -88,10 +91,6 @@ async function upsertEnrollmentAndSyncSnapshot(tx: Prisma.TransactionClient, par
   trainerAttitudeEval?: unknown;
   trainerSocialEval?: unknown;
 }) {
-  const existingSnapshot = await tx.preServiceScore.findUnique({
-    where: { teacherId: params.teacherId },
-  });
-
   let existingEnrollment = params.cohortId
     ? await tx.preServiceEnrollment.findUnique({
         where: { uniqueKey: `${params.teacherId}_${params.cohortId}_${params.round}` },
@@ -101,6 +100,10 @@ async function upsertEnrollmentAndSyncSnapshot(tx: Prisma.TransactionClient, par
         orderBy: { createdAt: "desc" },
       });
 
+  // 仅无报名历史的首轮旧档可沿用旧汇总。新轮次的空项不能从上轮补入。
+  const existingSnapshot = !existingEnrollment && params.round === 1 &&
+    !await tx.preServiceEnrollment.count({where:{teacherId:params.teacherId}})
+    ? await tx.preServiceScore.findUnique({where:{teacherId:params.teacherId}}) : null;
   const baseMap: Record<string, number> = params.clearScores
     ? {}
     : existingEnrollment
@@ -120,15 +123,10 @@ async function upsertEnrollmentAndSyncSnapshot(tx: Prisma.TransactionClient, par
 
   if (!params.clearScores && params.scoresPatch) {
     for (const item of params.templateItems) {
-      if (params.scoresPatch[item.code] !== undefined && params.scoresPatch[item.code] !== "") {
-        baseMap[item.code] = clamp(Number(params.scoresPatch[item.code]), item.maxScore);
-      } else if (baseMap[item.code] === undefined) {
-        baseMap[item.code] = item.defaultScore;
-      }
-    }
-  } else if (params.clearScores) {
-    for (const item of params.templateItems) {
-      baseMap[item.code] = 0;
+      const value = params.scoresPatch[item.code];
+      if (value === undefined) continue;
+      if (value === "" || value === null) delete baseMap[item.code];
+      else baseMap[item.code] = scoreValue(value, item.maxScore);
     }
   }
 
@@ -138,11 +136,11 @@ async function upsertEnrollmentAndSyncSnapshot(tx: Prisma.TransactionClient, par
     existingEnrollment?.focusTagsJson ?? existingSnapshot?.focusTagsJson
   );
 
-  const subTestScore = params.clearScores
+  const subTestScore = params.clearScores || params.subjectTestScore === "" || params.subjectTestScore === null
     ? null
-    : params.subjectTestScore !== undefined && params.subjectTestScore !== "" && params.subjectTestScore !== null
-      ? clamp(Number(params.subjectTestScore), 100)
-      : (existingEnrollment?.subjectTestScore ?? existingSnapshot?.subjectTestScore ?? null);
+    : params.subjectTestScore === undefined
+      ? (existingEnrollment?.subjectTestScore ?? existingSnapshot?.subjectTestScore ?? null)
+      : scoreValue(params.subjectTestScore, 100);
 
   const f4 =
     params.first4WeeksFocus !== undefined
@@ -430,6 +428,7 @@ export async function PATCH(req: NextRequest) {
       enrollment: result.enrollment,
     });
   } catch (err) {
+    if (err instanceof InvalidScore) return NextResponse.json({error:"请填写范围内的分数，未评项目留空。"}, {status:400});
     console.error("PATCH /api/preservice error:", err);
     return NextResponse.json({ error: "更新职前评分失败" }, { status: 500 });
   }
@@ -494,6 +493,7 @@ export async function PUT(req: NextRequest) {
     if (!saved && stale) return conflict();
     return NextResponse.json({ success: true, saved, stale });
   } catch (err) {
+    if (err instanceof InvalidScore) return NextResponse.json({error:"存在无效分数，请刷新核对已保存的记录。"}, {status:400});
     console.error("PUT /api/preservice error:", err);
     return NextResponse.json({ error: "批量保存失败" }, { status: 500 });
   }
@@ -876,12 +876,16 @@ export async function POST(req: NextRequest) {
             ? [teacherId]
             : [];
         let count = 0;
-        const targets = await tx.teacherProfile.findMany({where:{id:{in:ids}}, include:entryInclude});
+        const targets = await tx.teacherProfile.findMany({where:{id:{in:ids}}, include:{
+          ...scoreEntryInclude,
+          cohort:{select:{pointsThreshold:true,template:{select:{passMode:true,itemsJson:true}}}},
+          enrollments:{select:{...scoreEntryInclude.enrollments.select,scoresJson:true,subjectTestScore:true}},
+        }});
         if (targets.length !== new Set(ids).size || targets.some(t => !canAccessTeacher(user,t) ||
           !permitsProject(user,"approve_preservice_exception",t.project) ||
           t.stage !== "职前培训中" || t.pendingTransferProject || !t.cohort ||
           (body.sourceCohortId !== undefined && t.cohortId !== body.sourceCohortId) ||
-          (body.trainingRound !== undefined && t.trainingRound !== body.trainingRound) || examEntry(t).eligible)) return conflict();
+          (body.trainingRound !== undefined && t.trainingRound !== body.trainingRound) || trainingEvidence(t).eligible !== false)) return conflict();
         for (const t of targets) {
           const tid = t.id;
           await tx.teacherProfile.update({
