@@ -9,7 +9,6 @@ import Link from "next/link";
 import {
   Plus,
   Search,
-  Filter,
   ChevronRight,
   AlertTriangle,
   CheckCircle2,
@@ -31,7 +30,7 @@ import {
   TRAINING_OPS_ROLES,
   getTeacherRiskBadges,
 } from "@/lib/domain";
-import { CohortBadge, GroupHeader, ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, GroupHeader, ProjectBadge, ProjectCohortTags, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayInspectionConclusionLabel, displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
@@ -39,13 +38,17 @@ import type { StageSummary } from "@/lib/teacher-stage-summary";
 import type { CapabilityProfileItem } from "@/components/charts";
 import type { QualityInspectionRecordView } from "@/components/teachers/CapabilityInspectionPanel";
 import { useAuth } from "@/components/AuthContext";
-import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
-  BentoCard,
   EmptyState,
-  SelectField,
   StatusBadge,
 } from "@/components/ui/Primitives";
+import {
+  CompactScopeInline,
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 
 interface TeacherRow {
   bookingBlocked?: boolean;
@@ -486,13 +489,11 @@ export default function TeachersRosterPage() {
     }
   }, [project, cohortId, cohorts, setCohortId]);
 
-  // 服务端已按权限、阶段和搜索词筛选。先统计各项目人数，再应用项目选择。
-  const projectCounts = Object.fromEntries(projectFilterOptions.map((p) => [p, 0]));
+  // 服务端已按权限、阶段和搜索词筛选。再应用批次、关注提示与项目选择。
   const filteredTeachers = teachers.flatMap((t) => {
     if (cohortId !== "全部" && (cohortId === "未分批次" ? t.cohortId : t.cohortId !== cohortId)) return [];
     const risks = getTeacherRiskBadges(t, user?.roles, showSensitive, pointsThreshold);
     if (showSensitive && riskFilter !== "全部" && !risks.some((r) => r.severity === riskFilter)) return [];
-    projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
     return project === "全部" || t.project === project ? [{ ...t, risks }] : [];
   });
   const allGroups: CohortGroup<(typeof filteredTeachers)[number]>[] =
@@ -602,206 +603,200 @@ export default function TeachersRosterPage() {
   };
 
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            新师档案库
-          </h1>
-          <p className="text-xs text-secondary mt-1">
-            由职前培训、岗前培训与导师带教自动汇总，无需重复填报，点姓名看档案。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {rosterImportKinds.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowImportModal(true)}
-              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap"
-            >
-              <Upload className="w-4 h-4" /> 批量导入
-            </button>
+    <StandardListPage
+      header={{
+        title: "新师档案",
+        count: listState === "ready" ? filteredTeachers.length : undefined,
+        meta: <RecordQuality roster project={project} revision={teachers.length} compact />,
+        actions: (
+          <>
+            {rosterImportKinds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowImportModal(true)}
+                className="btn-secondary h-8 px-3 text-xs font-semibold whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" /> 导入
+              </button>
+            )}
+            {canExportRoster && (
+              <button
+                type="button"
+                onClick={handleExportRoster}
+                disabled={listState !== "ready" || exporting || filteredTeachers.length === 0}
+                title={filteredTeachers.length === 0 ? "当前筛选没有可导出的记录" : "导出当前筛选下的全部新师档案"}
+                className="btn-secondary h-8 px-3 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Download className="w-3.5 h-3.5" /> {exporting ? "导出中..." : "导出"}
+              </button>
+            )}
+            {canCreate && (
+              <button
+                onClick={() => {
+                  setUploadErr("");
+                  setParseTip("");
+                  setShowAdd(true);
+                }}
+                className="btn-secondary h-8 px-3 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建档案
+              </button>
+            )}
+          </>
+        ),
+      }}
+      alerts={
+        <>
+          {exportErr && (
+            <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2">
+              <span>{exportErr}</span>
+              <button
+                type="button"
+                onClick={() => setExportErr("")}
+                className="hover:underline cursor-pointer shrink-0"
+              >
+                关闭
+              </button>
+            </div>
           )}
-          {canExportRoster && (
-            <button
-              type="button"
-              onClick={handleExportRoster}
-              disabled={listState !== "ready" || exporting || filteredTeachers.length === 0}
-              title={filteredTeachers.length === 0 ? "当前筛选没有可导出的记录" : "导出当前筛选下的全部新师档案"}
-              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Download className="w-4 h-4" /> {exporting ? "导出中..." : "导出当前名单"}
-            </button>
+          {createdBanner && (
+            <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between">
+              <span>{createdBanner}</span>
+              <button
+                type="button"
+                onClick={() => setCreatedBanner("")}
+                className="hover:underline cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
           )}
-          {canCreate && (
-            <button
-              onClick={() => {
-                setUploadErr("");
-                setParseTip("");
-                setShowAdd(true);
-              }}
-              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" /> 新建候选人档案
-            </button>
-          )}
-        </div>
-      </div>
-
-      <RecordQuality roster project={project} revision={teachers.length}/>
-
-      {exportErr && (
-        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2">
-          <span>{exportErr}</span>
-          <button
-            type="button"
-            onClick={() => setExportErr("")}
-            className="hover:underline cursor-pointer shrink-0"
-          >
-            关闭
-          </button>
-        </div>
-      )}
-
-      {createdBanner && (
-        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold flex items-center justify-between">
-          <span>{createdBanner}</span>
-          <button
-            type="button"
-            onClick={() => setCreatedBanner("")}
-            className="hover:underline cursor-pointer"
-          >
-            关闭
-          </button>
-        </div>
-      )}
-
-      <div className="card-surface p-4 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-muted absolute left-3.5 top-2.5" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && load()}
-            placeholder="搜索姓名、编号、毕业院校、专业..."
-            className="input-refined w-full pl-10 pr-9 py-2 text-sm"
-          />
-          {search && (
-            <button
-              type="button"
-              aria-label="清空搜索"
-              onClick={() => {
-                skipSearchDebounceRef.current = true;
-                setSearch("");
-                changePage(1);
-                if (visit) visit.filters.appliedQuery = "";
-                load("");
-              }}
-              className="absolute right-2.5 top-2 grid size-6 place-items-center rounded-full text-muted hover:bg-(--surface-hover) hover:text-(--page-text) cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Filter className="w-4 h-4 text-muted" />
-          <SelectField
+        </>
+      }
+      toolbar={
+        <FilterToolbar
+          onReset={handleResetAll}
+          resetActive={extraFiltered || project !== "全部" || cohortId !== "全部"}
+          moreFiltersActiveCount={
+            (showSensitive && riskFilter !== "全部" ? 1 : 0) + (groupBy !== "none" ? 1 : 0)
+          }
+          moreFilters={
+            <>
+              {showSensitive && (
+                <label className="block space-y-1">
+                  <span className="font-semibold text-secondary">关注提示</span>
+                  <select
+                    aria-label="筛选关注提示"
+                    value={riskFilter}
+                    onChange={(e) => setRiskFilter(e.target.value)}
+                    className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                  >
+                    <option value="全部">全部关注提示</option>
+                    <option value="high">重点关注</option>
+                    <option value="medium">需关注</option>
+                    <option value="positive">成长亮点</option>
+                  </select>
+                </label>
+              )}
+              <label className="block space-y-1">
+                <span className="font-semibold text-secondary">分组</span>
+                <select
+                  aria-label="分组方式"
+                  value={groupBy}
+                  onChange={(e) => setGroupBy(e.target.value as typeof groupBy)}
+                  className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                >
+                  <option value="none">不分组</option>
+                  <option value="project">按项目</option>
+                  <option value="cohort">按批次</option>
+                </select>
+              </label>
+              {hasRole("hr_lead", "hr_specialist") && (
+                <div className="space-y-1">
+                  <span className="font-semibold text-secondary">HR 常用视角</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {["全部", "待入营", "职前培训中", "待人力核验", "待校长终审", "待入职", "项目试用期"].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setStage(s)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                          stage === s
+                            ? "bg-(--brand-color) text-white"
+                            : "surface-subtle text-secondary hover:bg-(--surface-hover)"
+                        }`}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          }
+        >
+          <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+            <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-2.5" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && load()}
+              placeholder="姓名 / 编号 / 院校 / 专业"
+              className="input-refined h-8 w-full pl-8 pr-8 !py-0 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => {
+                  skipSearchDebounceRef.current = true;
+                  setSearch("");
+                  changePage(1);
+                  if (visit) visit.filters.appliedQuery = "";
+                  load("");
+                }}
+                className="absolute right-2 top-1.5 grid size-5 place-items-center rounded-full text-muted hover:bg-(--surface-hover) hover:text-(--page-text) cursor-pointer"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <select
             aria-label="筛选阶段"
             value={stage}
             onChange={(e) => setStage(e.target.value)}
-            className="text-sm !w-auto px-3 py-2"
+            className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
           >
             <option value="全部">全部阶段</option>
             {STAGES.map((s) => (
               <option key={s} value={s}>{displayStageLabel(s)}</option>
             ))}
-          </SelectField>
-          {showSensitive && (
-            <SelectField
-              aria-label="筛选关注提示"
-              value={riskFilter}
-              onChange={(e) => setRiskFilter(e.target.value)}
-              className="text-sm !w-auto px-3 py-2"
-            >
-              <option value="全部">全部关注提示</option>
-              <option value="high">重点关注</option>
-              <option value="medium">需关注</option>
-              <option value="positive">成长亮点</option>
-            </SelectField>
-          )}
-          <button
-            onClick={() => load()}
-            className="btn-primary-glow px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
-          >
-            筛选
-          </button>
-        </div>
-
-        {hasRole("hr_lead", "hr_specialist") && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs pt-1 border-t border-(--border-subtle) w-full">
-            <span className="text-secondary font-semibold">HR 常用视角：</span>
-            {["全部", "待入营", "职前培训中", "待人力核验", "待校长终审", "待入职", "项目试用期"].map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setStage(s)}
-                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
-                  stage === s
-                    ? "bg-(--brand-color) text-white"
-                    : "surface-subtle text-secondary hover:bg-(--surface-hover)"
-                }`}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <ScopeFilterBar
-        projects={projectFilterOptions}
-        projectValue={project}
-        onProjectChange={setProject}
-        allProjectLabel={isScopedSupervisor ? "全部管辖项目" : "全部项目"}
-        projectCounts={listState === "ready" ? projectCounts : undefined}
-        cohorts={cohorts}
-        cohortValue={cohortId}
-        onCohortChange={setCohortId}
-        includeUnassignedCohort
-        groupBy={groupBy}
-        onGroupByChange={setGroupBy}
-        allowCohortGroup
-        extraFiltered={extraFiltered}
-        onResetAll={handleResetAll}
-      />
-
-      {listState === "ready" && filteredTeachers.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
-          <span>
-            共匹配 {filteredTeachers.length} 位新师 · 第 {safePage} / {totalPages} 页（每页 {PAGE_SIZE} 条）
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => changePage(safePage - 1)}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              上一页
-            </button>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => changePage(Math.min(totalPages, safePage + 1))}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
-      )}
-
-      <BentoCard padding="none" className="overflow-x-auto">
+          </select>
+          <CompactScopeInline
+            projects={projectFilterOptions}
+            projectValue={project}
+            onProjectChange={setProject}
+            allProjectLabel={isScopedSupervisor ? "全部管辖项目" : "全部项目"}
+            cohorts={cohorts}
+            cohortValue={cohortId}
+            onCohortChange={setCohortId}
+            includeUnassignedCohort
+          />
+        </FilterToolbar>
+      }
+      footer={
+        listState === "ready" && filteredTeachers.length > 0 ? (
+          <TablePaginationFooter
+            total={filteredTeachers.length}
+            page={safePage}
+            pageSize={PAGE_SIZE}
+            onPageChange={changePage}
+            unitLabel="人"
+          />
+        ) : undefined
+      }
+    >
+      <div className="overflow-x-auto">
         {listState === "loading" ? (
           <p role="status" className="p-6 text-secondary">正在加载新师档案…</p>
         ) : listState !== "ready" ? (
@@ -812,22 +807,21 @@ export default function TeachersRosterPage() {
         ) : filteredTeachers.length === 0 ? (
           <EmptyState
             illustration="compass"
-            title="暂无符合当前筛选的新师档案"
-            description="调整筛选条件或新建候选人档案后即可在此查看。"
+            title="暂无档案"
           />
         ) : (
         <table className="w-full min-w-[1240px] text-left border-collapse">
           <thead>
             <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
-              <th className="py-3.5 px-5">新师与学历</th>
-              <th className="py-3.5 px-4">项目 / 批次 / 校区 / 导师</th>
-              <th className="py-3.5 px-4">当前阶段</th>
-              <th className="py-3.5 px-4">职前与终试</th>
-              <th className="py-3.5 px-4">岗前汇总</th>
-              <th className="py-3.5 px-4">带教汇总</th>
-              <th className="py-3.5 px-4">课检与 10 维能力</th>
-              {showSensitive && <th className="py-3.5 px-4">GPI 与关注提示</th>}
-              <th className="py-3.5 px-5 text-right">操作</th>
+              <th className="py-2.5 px-4">姓名</th>
+              <th className="py-2.5 px-4">项目与导师</th>
+              <th className="py-2.5 px-4">阶段</th>
+              <th className="py-2.5 px-4">职前</th>
+              <th className="py-2.5 px-4">岗前</th>
+              <th className="py-2.5 px-4">带教</th>
+              <th className="py-2.5 px-4">课检与能力</th>
+              {showSensitive && <th className="py-2.5 px-4">关注</th>}
+              <th className="py-2.5 px-4 text-right">操作</th>
             </tr>
           </thead>
           {groups.map((group) => (
@@ -896,7 +890,7 @@ export default function TeachersRosterPage() {
                 ].filter(Boolean);
                 return (
                   <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
-                    <td className="py-4 px-5">
+                    <td className="py-2.5 px-4">
                       <div className="flex items-center gap-2">
                         <Link
                           href={`/teachers/${t.id}`}
@@ -916,7 +910,7 @@ export default function TeachersRosterPage() {
                       </div>
                     </td>
 
-                    <td className="py-4 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
                       <ProjectCohortTags project={t.project} cohort={t.cohort} onboardDate={t.onboardDate} showMonthFallback />
                       <div className="text-xs text-secondary mt-1">
                         {t.classRole} ·{" "}
@@ -925,7 +919,7 @@ export default function TeachersRosterPage() {
                       </div>
                     </td>
 
-                    <td className="py-4 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
                       <StatusBadge
                         tone={t.bookingBlocked ? "warm" : STAGE_TONE[displayStageLabel(t.stage)] || "neutral"}
                         label={t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage)}
@@ -944,7 +938,7 @@ export default function TeachersRosterPage() {
                       )}
                     </td>
 
-                    <td className="py-4 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
                       {t.stage === "待入营" && !hasAnyTraining && !preserviceSummary ? (
                         <div className="text-xs text-muted">尚未入营</div>
                       ) : (
@@ -969,7 +963,7 @@ export default function TeachersRosterPage() {
                       )}
                     </td>
 
-                    <td className="py-4 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
                       {hasOnboardingData && onboardingSummary ? (
                         <div className="text-xs text-secondary space-y-0.5">
                           <div>
@@ -994,7 +988,7 @@ export default function TeachersRosterPage() {
                       )}
                     </td>
 
-                    <td className="py-4 px-4 whitespace-nowrap">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
                       {mentorshipSummary ? (
                         <div className="text-xs text-secondary space-y-0.5">
                           <div>
@@ -1011,7 +1005,7 @@ export default function TeachersRosterPage() {
                       )}
                     </td>
 
-                    <td className="py-4 px-4">
+                    <td className="py-2.5 px-4">
                       <div className="max-w-[220px] min-w-0 space-y-1.5 text-xs">
                         {latestInsp ? (
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1051,7 +1045,7 @@ export default function TeachersRosterPage() {
                     </td>
 
                     {showSensitive && (
-                      <td className="py-4 px-4">
+                      <td className="py-2.5 px-4">
                         <div className="text-xs text-secondary">
                           基础 <strong>{t.assessment?.gpiBaseScore ?? "-"}</strong> · 抗压{" "}
                           <strong>{t.assessment?.gpiStressScore ?? "-"}</strong>
@@ -1076,7 +1070,7 @@ export default function TeachersRosterPage() {
                       </td>
                     )}
 
-                    <td className="py-4 px-5 text-right whitespace-nowrap">
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <Link
                         href={`/teachers/${t.id}`}
                         className="surface-subtle group-hover:bg-(--brand-color) inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold text-secondary group-hover:text-white transition-all whitespace-nowrap"
@@ -1091,33 +1085,7 @@ export default function TeachersRosterPage() {
           ))}
         </table>
         )}
-      </BentoCard>
-
-      {listState === "ready" && filteredTeachers.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
-          <span>
-            共匹配 {filteredTeachers.length} 位新师 · 第 {safePage} / {totalPages} 页（每页 {PAGE_SIZE} 条）
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => changePage(safePage - 1)}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              上一页
-            </button>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => changePage(Math.min(totalPages, safePage + 1))}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* HR New Candidate Modal with Full Fields + Auto GPI PDF Parser */}
       <ModalPortal open={showAdd} onClose={() => setShowAdd(false)} maxWidth="max-w-3xl">
@@ -1502,6 +1470,6 @@ export default function TeachersRosterPage() {
         allowedKinds={rosterImportKinds}
         onImported={() => load()}
       />
-    </PageWrapper>
+    </StandardListPage>
   );
 }

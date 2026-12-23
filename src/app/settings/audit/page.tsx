@@ -1,11 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, FileSearch, RefreshCw, Search } from "lucide-react";
+import { FileSearch, RefreshCw } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
-import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, EmptyState, SelectField, StatusBadge } from "@/components/ui/Primitives";
+import { EmptyState, StatusBadge } from "@/components/ui/Primitives";
+import {
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 import { displayAuditActionLabel, displayRoleLabel } from "@/lib/ui-copy";
 
 interface AuditRow {
@@ -100,6 +104,16 @@ export default function SettingsAuditPage() {
     return () => { request.current++; };
   }, [loadLogs]);
 
+  useEffect(() => {
+    const next = keyword.trim();
+    const timer = window.setTimeout(() => {
+      if (next === searchTerm) return;
+      setSearchTerm(next);
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [keyword, searchTerm]);
+
   if (user && !canViewAudit) return <SettingsNoAccess />;
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -108,111 +122,139 @@ export default function SettingsAuditPage() {
     setSearchTerm(keyword.trim());
     setPage(1);
   };
+  const resetFilters = () => {
+    setKeyword("");
+    setSearchTerm("");
+    setActionFilter("all");
+    setFromDate("");
+    setToDate("");
+    setPage(1);
+  };
+  const resetActive =
+    keyword.trim() !== "" || actionFilter !== "all" || fromDate !== "" || toDate !== "";
 
   return (
-    <PageWrapper className="space-y-6 text-(--page-text)">
-      <header>
-        <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight">
-          <FileSearch className="size-6 text-brand" />隐私资料查看与操作记录
-        </h1>
-        <p className="mt-1 text-sm text-secondary">查看测评资料的访问、下载和报表导出情况。可按操作类型、日期范围和关键词检索，结果分页展示。</p>
-      </header>
-      <BentoCard padding="none">
-        <div className="space-y-3 border-b border-(--border-subtle) p-4 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <input type="search" value={keyword}
-              onChange={e => {
-                setKeyword(e.target.value);
-                if (!e.target.value.trim()) {
-                  setSearchTerm("");
-                  setPage(1);
-                }
-              }}
-              onKeyDown={e => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  applySearch();
-                }
-              }}
-              aria-label="搜索涉及人员、文件、操作人或操作明细" placeholder="搜索涉及人员、文件、操作人或操作明细"
-              className="input-refined min-w-0 flex-auto basis-64 px-3 py-2.5" />
-            <button type="button" onClick={applySearch} className="btn-secondary whitespace-nowrap">
-              <Search className="size-4" /> 搜索
+    <StandardListPage
+      className="text-(--page-text)"
+      header={{
+        title: "操作记录",
+        icon: <FileSearch className="size-5 shrink-0 text-brand" aria-hidden="true" />,
+        count: total,
+        infoTip: "按北京时间筛选测评访问、下载与导出记录。",
+      }}
+      toolbar={
+        <FilterToolbar
+          onReset={resetFilters}
+          resetActive={resetActive}
+          moreFiltersActiveCount={(fromDate ? 1 : 0) + (toDate ? 1 : 0)}
+          moreFilters={
+            <>
+              <label htmlFor="audit-from" className="block space-y-1">
+                <span className="font-semibold text-secondary">开始日期</span>
+                <input
+                  id="audit-from"
+                  type="date"
+                  value={fromDate}
+                  onChange={e => { setFromDate(e.target.value); setPage(1); }}
+                  className="input-refined h-8 w-full px-2.5 !py-0 text-xs"
+                />
+              </label>
+              <label htmlFor="audit-to" className="block space-y-1">
+                <span className="font-semibold text-secondary">截止日期</span>
+                <input
+                  id="audit-to"
+                  type="date"
+                  value={toDate}
+                  onChange={e => { setToDate(e.target.value); setPage(1); }}
+                  className="input-refined h-8 w-full px-2.5 !py-0 text-xs"
+                />
+              </label>
+            </>
+          }
+          right={
+            <button
+              type="button"
+              disabled={loading}
+              onClick={loadLogs}
+              aria-label="刷新"
+              title="刷新"
+              className="btn-secondary inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold whitespace-nowrap"
+            >
+              <RefreshCw className="size-3.5" aria-hidden="true" />
             </button>
-            <SelectField aria-label="操作类型" value={actionFilter}
-              onChange={e => { setActionFilter(e.target.value); setPage(1); }}>
-              <option value="all">全部操作类型</option>
-              <option value="view_gpi">{displayAuditActionLabel("view_gpi")}</option>
-              {Object.entries(reportActions).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </SelectField>
-            <button type="button" disabled={loading} onClick={loadLogs} className="btn-secondary whitespace-nowrap">
-              <RefreshCw className="size-4" /> 刷新
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="audit-from" className="flex min-w-0 flex-col gap-1 font-semibold text-secondary">
-              开始日期
-              <input id="audit-from" type="date" value={fromDate}
-                onChange={e => { setFromDate(e.target.value); setPage(1); }}
-                className="input-refined px-3 py-2 text-xs" />
-            </label>
-            <label htmlFor="audit-to" className="flex min-w-0 flex-col gap-1 font-semibold text-secondary">
-              截止日期
-              <input id="audit-to" type="date" value={toDate}
-                onChange={e => { setToDate(e.target.value); setPage(1); }}
-                className="input-refined px-3 py-2 text-xs" />
-            </label>
-            <span className="text-secondary">按北京时间筛选，留空表示不限。</span>
-          </div>
+          }
+        >
+          <input
+            type="search"
+            value={keyword}
+            onChange={e => setKeyword(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                applySearch();
+              }
+            }}
+            aria-label="搜索涉及人员、文件、操作人或操作明细"
+            placeholder="搜索人员 / 文件 / 操作人 / 明细"
+            className="input-refined h-8 w-full min-w-[180px] !py-0 text-xs sm:max-w-xs"
+          />
+          <select
+            aria-label="操作类型"
+            value={actionFilter}
+            onChange={e => { setActionFilter(e.target.value); setPage(1); }}
+            className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+          >
+            <option value="all">全部动作</option>
+            <option value="view_gpi">{displayAuditActionLabel("view_gpi")}</option>
+            {Object.entries(reportActions).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        </FilterToolbar>
+      }
+      footer={!loading && !error && logs.length > 0 ? (
+        <TablePaginationFooter
+          total={total}
+          page={safePage}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+          loading={loading}
+          unitLabel="条"
+        />
+      ) : undefined}
+    >
+      {loading ? (
+        <p className="py-12 text-center text-sm text-secondary">正在加载记录…</p>
+      ) : error ? (
+        <p className="surface-danger-soft m-4 rounded-xl p-3 text-sm" role="alert">{error}</p>
+      ) : !logs.length ? (
+        <EmptyState title="暂无记录" />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[800px] text-left text-xs">
+            <thead className="surface-subtle text-secondary">
+              <tr>
+                {["时间", "操作人", "角色", "动作", "对象", "明细"].map(title =>
+                  <th key={title} scope="col" className="px-3 py-2.5">{title}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--border-subtle)">
+              {logs.map(l => (
+                <tr key={l.id} className="hover:bg-(--surface-hover)">
+                  <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-secondary">{formatBeijingTime(l.createdAt)}</td>
+                  <td className="px-3 py-2.5 font-bold">{l.operatorName}</td>
+                  <td className="px-3 py-2.5 text-secondary">{displayRoleLabel(l.operatorRole)}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5">
+                    <StatusBadge label={reportActions[l.action] ?? displayAuditActionLabel(l.action)} />
+                  </td>
+                  <td className="px-3 py-2.5 font-semibold wrap-anywhere">{l.targetName || l.targetId || "—"}</td>
+                  <td className="px-3 py-2.5 text-secondary wrap-anywhere">{l.detail || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-        {loading ? (
-          <p className="py-12 text-center text-sm text-secondary">正在加载记录…</p>
-        ) : error ? (
-          <p className="surface-danger-soft m-4 rounded-xl p-3 text-sm" role="alert">{error}</p>
-        ) : !logs.length ? (
-          <EmptyState title="暂无匹配的操作记录" description={searchTerm || actionFilter !== "all" || fromDate || toDate ? "试试其他关键词、日期范围或操作类型。" : undefined} />
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[800px] text-left text-xs">
-                <thead className="surface-subtle text-secondary">
-                  <tr>{["时间", "操作人", "角色", "操作类型", "涉及人员 / 文件", "操作明细"].map(title =>
-                    <th key={title} scope="col" className="px-4 py-3">{title}</th>)}</tr>
-                </thead>
-                <tbody className="divide-y divide-(--border-subtle)">
-                  {logs.map(l => (
-                    <tr key={l.id} className="hover:bg-(--surface-hover)">
-                      <td className="whitespace-nowrap px-4 py-3 tabular-nums text-secondary">{formatBeijingTime(l.createdAt)}</td>
-                      <td className="px-4 py-3 font-bold">{l.operatorName}</td>
-                      <td className="px-4 py-3 text-secondary">{displayRoleLabel(l.operatorRole)}</td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <StatusBadge label={reportActions[l.action] ?? displayAuditActionLabel(l.action)} />
-                      </td>
-                      <td className="px-4 py-3 font-semibold wrap-anywhere">{l.targetName || l.targetId || "—"}</td>
-                      <td className="px-4 py-3 text-secondary wrap-anywhere">{l.detail || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) px-4 py-3 text-xs text-secondary">
-              <span>第 {safePage} / {totalPages} 页 · 共 {total} 条</span>
-              <div className="flex items-center gap-1.5">
-                <button type="button" disabled={loading || safePage <= 1}
-                  onClick={() => setPage(prev => Math.max(1, prev - 1))}
-                  className="btn-secondary inline-flex items-center gap-1 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
-                  <ChevronLeft className="size-3.5" /> 上一页
-                </button>
-                <button type="button" disabled={loading || safePage >= totalPages}
-                  onClick={() => setPage(prev => Math.min(totalPages, prev + 1))}
-                  className="btn-secondary inline-flex items-center gap-1 px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
-                  下一页 <ChevronRight className="size-3.5" />
-                </button>
-              </div>
-            </div>
-          </>
-        )}
-      </BentoCard>
-    </PageWrapper>
+      )}
+    </StandardListPage>
   );
 }

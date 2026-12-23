@@ -9,8 +9,13 @@ import { UnlockReview } from "@/components/UnlockReview";
 import { StaffIdentityDialog } from "@/components/StaffIdentityDialog";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { RolePermissionsPanel } from "@/components/RolePermissionsPanel";
-import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, EmptyState, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
+import { EmptyState, SegmentedTabs, StatusBadge } from "@/components/ui/Primitives";
+import {
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 import { SearchableOptionPicker } from "@/components/ui/SearchableOptionPicker";
 import { displayRoleLabel } from "@/lib/ui-copy";
 import { RoleProjectsEditor } from "@/components/RoleProjectsEditor";
@@ -462,32 +467,26 @@ export default function SettingsUsersPage() {
   const formError = userErr && <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm">{userErr}</p>;
 
   return (
-    <PageWrapper className="space-y-6 text-(--page-text)">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            员工账号与权限
-          </h1>
-          <p className="text-sm text-secondary mt-1">
-            管理员工与新师账号、负责项目，并直接配置各岗位能查看的资料和操作范围。
-          </p>
-        </div>
-        {canManageUsers && activeTab === "users" && (
+    <StandardListPage
+      header={{
+        title: "员工账号与权限",
+        count: activeTab === "users" ? staffUsers.length : undefined,
+        actions: canManageUsers && activeTab === "users" ? (
           <button
             type="button"
             onClick={() => {
               setUserErr("");
               setShowAddUser(true);
             }}
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="btn-primary-glow h-8 px-3 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
-            <Plus className="w-4 h-4" /> 新增员工账号
+            <Plus className="w-3.5 h-3.5" /> 新增账号
           </button>
-        )}
-      </div>
-
-      {canManageUsers && canManageRbac && (
+        ) : undefined,
+      }}
+      tabs={canManageUsers && canManageRbac ? (
         <SegmentedTabs
+          size="sm"
           ariaLabel="账号与权限切换"
           value={activeTab}
           onChange={(next) => {
@@ -498,12 +497,68 @@ export default function SettingsUsersPage() {
             }
           }}
           options={[
-            { value: "users", label: "员工账号", icon: <Users className="size-4" />, badge: staffUsers.length },
-            { value: "rbac", label: "岗位权限配置", icon: <Shield className="size-4" /> },
+            { value: "users", label: "员工账号", icon: <Users className="size-3.5" />, badge: staffUsers.length },
+            { value: "rbac", label: "岗位权限", icon: <Shield className="size-3.5" /> },
           ]}
         />
-      )}
-
+      ) : undefined}
+      alerts={
+        <>
+          {!showAddUser && !editTarget && !resetTarget && !deleteTarget && formError}
+          {userMsg && (
+            <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">
+              {userMsg}
+            </div>
+          )}
+        </>
+      }
+      toolbar={activeTab === "users" ? (
+        <FilterToolbar onReset={resetListFilters} resetActive={hasListFilter}>
+          <input
+            type="search"
+            value={keyword}
+            onChange={e => setKeyword(e.target.value)}
+            aria-label="搜索姓名、账号、部门或岗位角色"
+            placeholder="姓名 / 账号 / 部门 / 角色"
+            className="input-refined h-8 w-full min-w-[180px] !py-0 text-xs sm:max-w-xs"
+          />
+          <select
+            aria-label="按岗位角色筛选"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+          >
+            <option value="全部">全部角色</option>
+            {Object.values(ROLES).map((r) => (
+              <option key={r.key} value={r.key}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="按账号状态筛选"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "全部" | "启用中" | "已停用")}
+            className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+          >
+            <option value="全部">全部状态</option>
+            <option value="启用中">启用中</option>
+            <option value="已停用">已停用</option>
+          </select>
+        </FilterToolbar>
+      ) : undefined}
+      footer={activeTab === "users" && !loadingUsers && !loadError && filteredUsers.length > 0 ? (
+        <TablePaginationFooter
+          total={filteredUsers.length}
+          page={safePage}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+          unitLabel="人"
+        />
+      ) : undefined}
+      bare={activeTab === "rbac"}
+      className="text-(--page-text)"
+    >
       {activeTab === "rbac" && canManageRbac ? (
         <RolePermissionsPanel
           roleMemberCounts={roleMemberCounts}
@@ -524,80 +579,34 @@ export default function SettingsUsersPage() {
               .catch(() => {});
           }}
         />
-      ) : (
-      <BentoCard className="min-w-0 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
-            <Users className="w-5 h-5 text-brand" />
-            账号列表
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone="neutral" label={`${filteredUsers.length} 个账号`} />
-            <select
-              aria-label="按岗位角色筛选"
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              className="input-refined px-3 py-2 text-xs font-semibold"
-            >
-              <option value="全部">全部岗位角色</option>
-              {Object.values(ROLES).map((r) => (
-                <option key={r.key} value={r.key}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="按账号状态筛选"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as "全部" | "启用中" | "已停用")}
-              className="input-refined px-3 py-2 text-xs font-semibold"
-            >
-              <option value="全部">全部状态</option>
-              <option value="启用中">启用中</option>
-              <option value="已停用">已停用</option>
-            </select>
-            <input type="search" value={keyword} onChange={e => setKeyword(e.target.value)}
-              aria-label="搜索姓名、账号、部门或岗位角色" placeholder="搜索姓名、账号、部门或岗位角色"
-              className="input-refined w-full px-3 py-2 text-sm sm:w-64" />
-          </div>
+      ) : loadingUsers ? (
+        <div className="py-10 text-center text-xs text-secondary">
+          正在加载员工账号列表...
         </div>
-
-        {!showAddUser && !editTarget && !resetTarget && !deleteTarget && formError}
-        {userMsg && (
-          <div className="p-2.5 rounded-xl surface-growth-soft border text-xs font-semibold">
-            {userMsg}
-          </div>
-        )}
-
-        {loadingUsers ? (
-          <div className="py-10 text-center text-xs text-secondary">
-            正在加载员工账号列表...
-          </div>
-        ) : loadError ? (
-          <p role="alert" className="surface-danger-soft rounded-xl border p-3 text-sm">
-            {loadError} <button type="button" className="underline" onClick={loadUsers}>重试</button>
-          </p>
-        ) : !filteredUsers.length ? (
-          <EmptyState
-            title={hasListFilter ? "没有符合当前筛选条件的账号" : "暂无员工账号"}
-            description={hasListFilter ? "可调整岗位角色、账号状态或关键词后再试。" : undefined}
-            action={
-              hasListFilter ? (
-                <button type="button" onClick={resetListFilters} className="btn-secondary text-xs font-semibold">
-                  重置筛选
-                </button>
-              ) : undefined
-            }
-          />
-        ) : (
+      ) : loadError ? (
+        <p role="alert" className="surface-danger-soft m-3 rounded-xl border p-3 text-sm">
+          {loadError} <button type="button" className="underline" onClick={loadUsers}>重试</button>
+        </p>
+      ) : !filteredUsers.length ? (
+        <EmptyState
+          title="暂无账号"
+          action={
+            hasListFilter ? (
+              <button type="button" onClick={resetListFilters} className="btn-secondary text-xs font-semibold">
+                重置筛选
+              </button>
+            ) : undefined
+          }
+        />
+      ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[860px] text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                  <th className="py-2.5 px-3">登录账号 / 工号</th>
-                  <th className="py-2.5 px-3">姓名与状态</th>
-                  <th className="py-2.5 px-3">岗位角色（可多选）</th>
-                  <th className="py-2.5 px-3">负责项目</th>
+                  <th className="py-2.5 px-3">账号</th>
+                  <th className="py-2.5 px-3">姓名</th>
+                  <th className="py-2.5 px-3">角色</th>
+                  <th className="py-2.5 px-3">项目</th>
                   <th className="py-2.5 px-3">部门</th>
                   <th className="py-2.5 px-3 text-right">操作</th>
                 </tr>
@@ -685,25 +694,6 @@ export default function SettingsUsersPage() {
             </table>
           </div>
         )}
-        {!loadingUsers && !loadError && filteredUsers.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-(--border-subtle) pt-3 text-xs text-secondary">
-            <span>第 {safePage} / {totalPages} 页 · 共 {filteredUsers.length} 个账号</span>
-            <div className="flex items-center gap-1.5">
-              <button type="button" disabled={safePage <= 1}
-                onClick={() => setPage(prev => Math.max(1, prev - 1))}
-                className="btn-secondary px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
-                上一页
-              </button>
-              <button type="button" disabled={safePage >= totalPages}
-                onClick={() => setPage(prev => Math.min(totalPages, prev + 1))}
-                className="btn-secondary px-3 py-1.5 disabled:cursor-not-allowed disabled:opacity-40">
-                下一页
-              </button>
-            </div>
-          </div>
-        )}
-      </BentoCard>
-      )}
 
       {identityTarget && <StaffIdentityDialog account={identityTarget} onClose={() => setIdentityTarget(null)} />}
 
@@ -777,11 +767,12 @@ export default function SettingsUsersPage() {
             </div>
             <div>
               {newUserForm.roles.includes("new_teacher") ? <p className="surface-brand-soft rounded-xl border p-3 leading-relaxed">账号开通后，请在账号列表点击「生成激活邀请」，将一次性激活码私发给新师本人。</p> : <>
-              <label className="block font-semibold text-secondary mb-1">初始密码（至少6位）*</label>
+              <label className="block font-semibold text-secondary mb-1">初始密码 *</label>
               <input
                 required
                 type="password"
                 minLength={6}
+                placeholder="至少 6 位"
                 value={newUserForm.password}
                 onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
                 className="input-refined w-full px-3 py-2"
@@ -819,7 +810,7 @@ export default function SettingsUsersPage() {
           </div>
 
           <div className="space-y-2 text-xs">
-            <label className="block font-semibold text-secondary">岗位角色（可多选，多角色权限会叠加）*</label>
+            <label className="block font-semibold text-secondary">岗位角色 *</label>
             <div className="flex flex-wrap gap-2">
               {Object.values(ROLES).map((r) => {
                 const checked = newUserForm.roles.includes(r.key);
@@ -849,7 +840,7 @@ export default function SettingsUsersPage() {
           </div>
 
           <div className="space-y-2 text-xs">
-            <label className="block font-semibold text-secondary">负责项目（可多选，不选则跨项目/按角色控制）</label>
+            <label className="block font-semibold text-secondary">负责项目</label>
             <div className="flex flex-wrap gap-2">
               {projects.map((p) => {
                 const checked = newUserForm.projects.includes(p);
@@ -977,7 +968,7 @@ export default function SettingsUsersPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-semibold text-secondary">岗位角色（可多选，多角色权限会叠加）*</label>
+              <label className="block font-semibold text-secondary">岗位角色 *</label>
               <div className="flex flex-wrap gap-2">
                 {Object.values(ROLES).map((r) => {
                   const checked = editForm.roles.includes(r.key);
@@ -1007,7 +998,7 @@ export default function SettingsUsersPage() {
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-semibold text-secondary">负责项目（可多选）</label>
+              <label className="block font-semibold text-secondary">负责项目</label>
               <div className="flex flex-wrap gap-2">
                 {projects.map((p) => {
                   const checked = editForm.projects.includes(p);
@@ -1103,7 +1094,7 @@ export default function SettingsUsersPage() {
             <p className="text-sm text-secondary">重置后，所有使用原密码登录的设备都需重新登录。公司登录不受影响。</p>
             <div className="text-xs">
               <label className="block font-semibold text-secondary mb-1">
-                新密码（至少 6 位）*
+                新密码 *
               </label>
               <input
                 required
@@ -1111,7 +1102,7 @@ export default function SettingsUsersPage() {
                 minLength={6}
                 value={resetPwd}
                 onChange={(e) => setResetPwd(e.target.value)}
-                placeholder="请输入新密码"
+                placeholder="至少 6 位"
                 className="input-refined w-full px-3 py-2 text-sm"
               />
             </div>
@@ -1135,6 +1126,6 @@ export default function SettingsUsersPage() {
           </form>
         )}
       </ModalPortal>
-    </PageWrapper>
+    </StandardListPage>
   );
 }
