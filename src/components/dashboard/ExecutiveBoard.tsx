@@ -1,5 +1,5 @@
 import { displayStageLabel } from "@/lib/ui-copy";
-import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { getProjectMascot } from "@/lib/illustrations";
@@ -8,27 +8,22 @@ import { useProjectScope } from "@/components/ProjectScopeContext";
 import { CareerBoard } from "./CareerBoard";
 import { useBoardFilter } from "./useBoardFilter";
 import { useVisit } from "./ListVisit";
+import { CoreDataTab, type DashboardOverviewResponse } from "./tabs/CoreDataTab";
+import { FollowUpQueueTab } from "./tabs/FollowUpQueueTab";
+import { StabilityStructureTab } from "./tabs/StabilityStructureTab";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning, Target, Pencil } from "lucide-react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { hasStarted, isCalendarDate, retentionDays, retentionLabels, retentionLedger, type retentionAt, type RetentionGroup } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
-import { summarizeDemographics, summarizeMonthlyFlow, summarizeTenureBuckets } from "@/lib/dashboard-insights";
+import { summarizeTenureBuckets } from "@/lib/dashboard-insights";
 import {
   percentagePointDelta,
   summarizeHiringTargets,
   summarizeTeachingOps,
 } from "@/lib/leader-metrics";
 import { outcome, previousMonth, type DashboardTeacher } from "@/lib/workbench";
+import type { RoleKey } from "@/lib/domain";
 
 
 type Metric = "started" | "retention" | "regular" | "complaints" | "gaps";
@@ -94,15 +89,30 @@ function Curve({ values, comparison, index, choose }: {
   );
 }
 
+export type ExecutiveTab = "core" | "followup" | "stability";
+
 type ExecutiveExtraProps = {
   /** 档案统计说明卡片（置于标题下方）。 */
   recordQualityNode?: React.ReactNode;
-  /** 紧急处理队列（审批/求助/亮灯等），仅当非空时传入；跟随 Tab 1 展示在两栏网格下方，锚点直达。 */
+  /** 紧急处理队列（审批/求助/提醒等），由调用方拼装，归入「待办跟进」Tab。 */
   actionQueuesNode?: React.ReactNode;
-  /** 风险与追踪内容（重点新师/追踪指标/待补全），由调用方拼装，占独立 Tab。 */
+  /** 风险与追踪内容（重点新师/追踪指标/待补全），由调用方拼装，归入「待办跟进」Tab。 */
   trackingNode?: React.ReactNode;
-  /** 风险与追踪 Tab 上的角标数量。 */
+  /** 待办跟进 Tab 上的角标数量。 */
   trackingBadge?: number;
+  /** 默认停留的 Tab；页面可据此从 ProjectBoard 旧待办入口直达待办跟进。 */
+  initialTab?: ExecutiveTab;
+  /** 传给待办队列的当前角色与权限上下文。 */
+  role?: RoleKey;
+  approve?: boolean;
+  manageMentors?: boolean;
+  managePractice?: boolean;
+  early?: number;
+  late?: number;
+  /** 年度目标接口失败/加载状态：失败时绝不回退为 0 目标。 */
+  targetsError?: string | null;
+  targetsLoading?: boolean;
+  onRetryTargets?: () => void;
 };
 
 export type AnalyticsFunnel = {
@@ -158,7 +168,7 @@ function targetFormFrom(target: ProjectTargetRecord | undefined, fiscalYear: num
   };
 }
 
-export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunnel, viewerId, projectTargets = [], canEditTargets = false, probationReviewEnabled = false, onTargetSaved, recordQualityNode, actionQueuesNode, trackingNode, trackingBadge }: {
+export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, projectTargets = [], canEditTargets = false, probationReviewEnabled = false, onTargetSaved, recordQualityNode, actionQueuesNode, trackingNode, trackingBadge, initialTab = "core", role, approve = true, manageMentors = true, managePractice = true, early = 14, late = 7, targetsError = null, targetsLoading = false, onRetryTargets }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
   analyticsFunnel?: AnalyticsFunnel; viewerId?: string;
   projectTargets?: ProjectTargetRecord[]; canEditTargets?: boolean;
@@ -178,8 +188,56 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
   const [point, setPoint] = useBoardFilter<string>("dayIndex", ["0", "1", "2", "3", "4"], "4");
   const index = Number(point);
   const [detail, setDetail] = useBoardFilter<Metric | "">("executiveMetric", ["", "started", "retention", "regular", "complaints", "gaps"], "");
-  const [boardTab, setBoardTab] = useBoardFilter<"focus" | "cohorts" | "tracking">("executiveTab",
-    trackingNode != null ? ["focus", "cohorts", "tracking"] : ["focus", "cohorts"], "focus");
+  const [boardTab, setBoardTab] = useBoardFilter<ExecutiveTab>("executiveTab",
+    ["core", "followup", "stability"], initialTab);
+  const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [overviewAttempt, retryOverview] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    setOverviewLoading(true);
+    setOverviewError(null);
+    setOverview(null);
+    const query = project && project !== "全部"
+      ? `?project=${encodeURIComponent(project)}`
+      : "";
+    fetch(`/api/dashboard/overview${query}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message =
+            data && typeof data.error === "string" && data.error
+              ? data.error
+              : "核心数据加载失败，请稍后重试。";
+          throw new Error(message);
+        }
+        if (!cancelled) {
+          setOverview(data as DashboardOverviewResponse);
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setOverviewError(
+          error instanceof Error && error.message
+            ? error.message
+            : "核心数据加载失败，请稍后重试。"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setOverviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [project, viewerId, today, overviewAttempt]);
   // 曲线上的选中点只是预览；必须点“查看名单”才更换已打开名单的观察期。
   const [rosterDays, setRosterDays] = useBoardFilter("executiveRosterDays", retentionDays.map(String), "90");
   const [subgroup, setSubgroup] = useBoardFilter<RetentionGroup>("executiveRetentionGroup", groups, "sample");
@@ -228,9 +286,6 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
     [teachers, project]
   );
   const tenureBuckets = useMemo(() => summarizeTenureBuckets(projectRows, today), [projectRows, today]);
-  const demographics = useMemo(() => summarizeDemographics(projectRows), [projectRows]);
-  const monthlyFlow = useMemo(() => summarizeMonthlyFlow(projectRows, today), [projectRows, today]);
-  const conversionAvg = useMemo(() => meanConversion(projectRows, today), [projectRows, today]);
   const fiscalYear = Number(today.slice(0, 4));
   const visibleProjects = useMemo(
     () =>
@@ -253,16 +308,11 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
   );
   const effectiveTargets = useMemo(() => {
     const byProject = new Map(annualTargets.map((target) => [target.project, target]));
-    return visibleProjects.map(
-      (name) =>
-        byProject.get(name) ?? {
-          project: name,
-          fiscalYear,
-          hiringTargetCount: 0,
-          currentStagePlanPct: null,
-        }
-    );
-  }, [annualTargets, visibleProjects, fiscalYear]);
+    return visibleProjects.flatMap((name) => {
+      const hit = byProject.get(name);
+      return hit ? [hit] : [];
+    });
+  }, [annualTargets, visibleProjects]);
   const hiringSummary = useMemo(
     () =>
       summarizeHiringTargets(
@@ -274,6 +324,17 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
       ),
     [teachers, effectiveTargets, fiscalYear, today, project]
   );
+  const actualOnboardedByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    const year = String(fiscalYear);
+    for (const teacher of teachers) {
+      if (!hasStarted(teacher, today)) continue;
+      if (!teacher.onboardDate || !isCalendarDate(teacher.onboardDate)) continue;
+      if (!teacher.onboardDate.startsWith(year)) continue;
+      map.set(teacher.project, (map.get(teacher.project) ?? 0) + 1);
+    }
+    return map;
+  }, [teachers, today, fiscalYear]);
   const hiringRows = useMemo(
     () =>
       visibleProjects.map((name) => {
@@ -283,13 +344,13 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
           configured,
           project: name,
           targetCount: row?.targetCount ?? 0,
-          actualOnboarded: row?.actualOnboarded ?? 0,
+          actualOnboarded: row?.actualOnboarded ?? actualOnboardedByProject.get(name) ?? 0,
           gap: row?.gap ?? 0,
           achieveRate: row?.achieveRate ?? null,
           planPct: row?.planPct ?? null,
         };
       }),
-    [visibleProjects, hiringSummary.projects, annualTargets]
+    [visibleProjects, hiringSummary.projects, annualTargets, actualOnboardedByProject]
   );
   const teachingOps = useMemo(() => summarizeTeachingOps(projectRows, today), [projectRows, today]);
   const targetBaseline = (field: keyof ProjectTargetRecord): number | null => {
@@ -331,28 +392,6 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
       delta: renewalYoyDelta,
     },
   ];
-  const funnelStages = (analyticsFunnel?.funnel ?? []).filter(
-    (stage) => typeof stage?.stage === "string" && Number.isFinite(stage?.count)
-  );
-  const admissions = analyticsFunnel?.admissions;
-  const fallbackStages = admissions
-    ? [
-        { stage: "累计终审通过", count: admissions.confirmed ?? 0 },
-        { stage: "已放弃入职", count: admissions.withdrawn ?? 0 },
-        { stage: "待入职或已入职", count: admissions.pendingOrStarted ?? 0 },
-      ]
-    : [];
-  const overviewStages = funnelStages.length ? funnelStages : fallbackStages;
-  const overviewBase = overviewStages[0]?.count || tenureBuckets.totalArchived;
-  const chartTooltipStyle = {
-    background: "var(--surface-card)",
-    border: "1px solid var(--border-subtle)",
-    borderRadius: "0.65rem",
-    boxShadow: "var(--card-shadow)",
-    color: "var(--page-text)",
-    fontSize: "12px",
-  } as const;
-  const axisTick = { fontSize: 11, fill: "var(--text-secondary)" } as const;
   const kpis = [
     { id: "started", icon: UsersRound, label: "实际入职", value: group.length, hint: `其中试用期 ${group.filter(t => t.stage === "项目试用期").length} 人` },
     { id: "regular", icon: GraduationCap, label: "当前独立阶段", value: stats.regular.length, hint: probationReviewEnabled ? (stats.days == null ? "暂无转正周期" : `平均 ${stats.days} 天转正（${stats.dated} 人）`) : "已进入独立授课阶段" },
@@ -521,6 +560,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
           : [...prev, saved];
       });
       await onTargetSaved?.(saved);
+      retryOverview((value) => value + 1);
       setTargetModalOpen(false);
     } catch (error) {
       setTargetError(error instanceof Error ? error.message : "目标没有保存成功，请核对后重试。");
@@ -531,33 +571,40 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
 
   return (
     <div className="space-y-4 tabular-nums">
-      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3">
+      <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
         <h1 className="text-2xl font-extrabold tracking-tight max-[360px]:text-xl">新师数据看板</h1>
-        <Link href="/analytics" className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2">人才分析 <ArrowUpRight size={15}/></Link>
-        <p className="col-span-2 text-sm leading-6 text-secondary">按项目和入职月份查看新师核心数据，点数字看名单，点姓名看档案。</p>
+        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setBoardTab("followup")}
+            className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2"
+          >
+            待办跟进
+          </button>
+          <Link href="/analytics" className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2">人才分析 <ArrowUpRight size={15}/></Link>
+        </div>
+        <p className="w-full text-sm leading-6 text-secondary">先看核心数据了解招聘与队伍全貌，再去待办跟进处理需要你关心的事项，点数字看名单，点姓名看档案。</p>
       </header>
       {recordQualityNode}
-      <SegmentedTabs<"focus" | "cohorts" | "tracking">
+      <SegmentedTabs<ExecutiveTab>
         ariaLabel="新师数据看板分区"
         value={boardTab}
         onChange={setBoardTab}
         className="[&_button]:min-h-11 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs max-[360px]:[&_button]:px-1"
         options={[
-          { value: "focus", label: "今日聚焦" },
-          { value: "cohorts", label: "入职月份与项目对比" },
-          ...(trackingNode != null
-            ? [{ value: "tracking" as const, label: "风险与追踪", badge: trackingBadge ? trackingBadge : undefined }]
-            : []),
+          { value: "core", label: "核心数据" },
+          { value: "followup", label: "待办跟进", badge: trackingBadge ? trackingBadge : undefined },
+          { value: "stability", label: "稳定性与队伍结构" },
         ]}
       />
-      {boardTab !== "tracking" && <div className="flex flex-wrap items-end gap-3">
+      {boardTab !== "followup" && <div className="flex flex-wrap items-end gap-3">
         <SelectField label="入职月份" wrapperClassName="min-w-0 flex-1 sm:flex-none" aria-label="入职月份"
           className="min-h-11 w-full text-sm" value={month} onChange={e => setMonth(e.target.value)}>
           <option value="">全部入职月份</option>
           {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（暂无记录）</option>}
           {months.map(m => <option key={m} value={m}>{m} 入职</option>)}
         </SelectField>
-        {boardTab === "focus" && project && (
+        {boardTab === "core" && project && (
           <span className="surface-brand-soft inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold">
             正在查看 <ProjectBadge project={project} size="xs" />
             {canSwitch && selectedProject !== "全部" && (
@@ -573,9 +620,9 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
           <CalendarDays size={14} aria-hidden /> 留存统计{cutoff}
         </span>
       </div>}
-      {boardTab !== "tracking" && emptyMonth && month === emptyMonth &&
+      {boardTab !== "followup" && emptyMonth && month === emptyMonth &&
         <p role="status" className="text-sm text-secondary">{month} 暂无可见的入职记录，已保留原月份。可切换月份查看。</p>}
-      {boardTab === "focus" && <>
+      {boardTab === "core" && <>
       <section aria-label="核心人数总览" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
         {[
           { label: "建档总数", value: tenureBuckets.totalArchived, hint: "含未入职档案" },
@@ -741,42 +788,16 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
         </section>}
       </section>
 
-      <section id="recruitment-progress" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-bold">招聘与培训进展</h2>
-            <p className="mt-0.5 text-xs leading-5 text-secondary">
-              各关键阶段并列展示人数与占比，方便对照当前进度。
-            </p>
-          </div>
-          <span className="text-xs text-muted">按当前项目范围汇总</span>
-        </div>
-        {overviewStages.length ? (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-4">
-            {overviewStages.map((stage) => {
-              const pct = overviewBase > 0 ? Number(((stage.count / overviewBase) * 100).toFixed(1)) : null;
-              return (
-                <div key={stage.stage} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
-                  <div className="text-xs font-semibold text-secondary wrap-anywhere">{stage.stage}</div>
-                  <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <strong className="text-xl font-extrabold tabular-nums">{stage.count}</strong>
-                    <span className="text-xs text-muted tabular-nums">
-                      {pct == null ? "—" : `占比 ${pct}%`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <EmptyState
-            compact
-            illustration="compass"
-            title="暂无招聘与培训进展数据"
-            description="同步完成后，这里会并列展示各阶段人数与占比。"
-          />
-        )}
-      </section>
+      <CoreDataTab
+        overview={overview}
+        loading={overviewLoading}
+        error={overviewError}
+        onRetry={() => retryOverview((value) => value + 1)}
+        fiscalYear={fiscalYear}
+        targetsError={targetsError}
+        targetsLoading={targetsLoading}
+        onRetryTargets={onRetryTargets}
+      />
 
       <section id="target-progress" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -787,10 +808,12 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="surface-subtle inline-flex min-h-9 items-center rounded-full border px-3 text-xs font-semibold">
-              汇总总缺口 <b className="ml-1 text-brand tabular-nums">{hiringSummary.totalGap}</b> 人
-            </span>
-            {canEditTargets && (
+            {!targetsError && (
+              <span className="surface-subtle inline-flex min-h-9 items-center rounded-full border px-3 text-xs font-semibold">
+                汇总总缺口 <b className="ml-1 text-brand tabular-nums">{hiringSummary.totalGap}</b> 人
+              </span>
+            )}
+            {canEditTargets && !targetsError && (
               <button
                 type="button"
                 onClick={() => openTargetModal()}
@@ -801,7 +824,28 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
             )}
           </div>
         </div>
-        {hiringRows.length ? (
+        {targetsError ? (
+          <div
+            role="alert"
+            className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+          >
+            <span className="min-w-0 leading-5">
+              {targetsError} 当前不显示项目目标与缺口，这不代表目标为 0。
+            </span>
+            {onRetryTargets && (
+              <button
+                type="button"
+                onClick={onRetryTargets}
+                disabled={targetsLoading}
+                className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
+              >
+                {targetsLoading ? "正在重新加载…" : "重新加载"}
+              </button>
+            )}
+          </div>
+        ) : targetsLoading && annualTargets.length === 0 ? (
+          <p role="status" className="text-xs text-secondary">正在加载年度项目目标…</p>
+        ) : hiringRows.length ? (
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             {hiringRows.map((row) => {
               const progress = row.achieveRate == null ? 0 : Math.min(100, Math.max(0, row.achieveRate));
@@ -874,37 +918,39 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
             description="当前授权范围内还没有项目目标记录。"
           />
         )}
-        <div className="rounded-xl border border-(--border-subtle) p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold">同比 / 环比对比</h3>
-            <span className="text-[11px] text-muted">差值以百分点计，缺少基期时显示待补基期</span>
-          </div>
-          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {comparisonItems.map((item) => (
-              <div key={item.key} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
-                <div className="text-[11px] font-semibold text-secondary">{item.label}</div>
-                <div className="mt-1 text-sm font-bold text-(--page-text)">
-                  {item.base == null
-                    ? "待补基期"
-                    : item.current == null || item.delta == null
-                      ? "当前暂无数据"
-                      : `${item.delta > 0 ? "+" : ""}${item.delta} 个百分点`}
+        {!targetsError && (
+          <div className="rounded-xl border border-(--border-subtle) p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">同比 / 环比对比</h3>
+              <span className="text-[11px] text-muted">差值以百分点计，缺少基期时显示待补基期</span>
+            </div>
+            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {comparisonItems.map((item) => (
+                <div key={item.key} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
+                  <div className="text-[11px] font-semibold text-secondary">{item.label}</div>
+                  <div className="mt-1 text-sm font-bold text-(--page-text)">
+                    {item.base == null
+                      ? "待补基期"
+                      : item.current == null || item.delta == null
+                        ? "当前暂无数据"
+                        : `${item.delta > 0 ? "+" : ""}${item.delta} 个百分点`}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted">
+                    {item.base == null
+                      ? "尚未维护对比基期"
+                      : `基期 ${item.base}% · 当前 ${item.current == null ? "—" : item.current + "%"}`}
+                  </div>
                 </div>
-                <div className="mt-0.5 text-[11px] text-muted">
-                  {item.base == null
-                    ? "尚未维护对比基期"
-                    : `基期 ${item.base}% · 当前 ${item.current == null ? "—" : item.current + "%"}`}
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       <section id="teaching-ops" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="font-bold">新师教学负荷与续班运营</h2>
+            <h2 className="font-bold">新师教学安排与续班运营</h2>
             <p className="mt-0.5 text-xs leading-5 text-secondary">
               按授权项目范围，取每位已入职新师最新一条有效月报汇总。
             </p>
@@ -989,97 +1035,32 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
           </div>
         </aside>}
       </div>
-      <section id="teacher-structure" className="card-surface min-w-0 space-y-5 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-bold">新师结构与人员流动</h2>
-            <p className="mt-0.5 text-xs leading-5 text-secondary">
-              查看年龄、学历分布与近 6 个月入职离开趋势，了解当前队伍构成。
-            </p>
-          </div>
-          <span className="text-xs text-muted">按当前项目范围汇总</span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">优质学历人数</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">{demographics.highQualityEduCount}</div>
-          </div>
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">档案优秀人数</div>
-            <div className="mt-1 text-2xl font-extrabold text-(--growth-text) tabular-nums">{demographics.excellentCount}</div>
-          </div>
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">体验课转化均值</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
-              {conversionAvg == null ? "—" : `${conversionAvg}%`}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-          <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <h3 className="text-sm font-bold">年龄分布</h3>
-            <div className="mt-2 h-56 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={demographics.ageBuckets} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
-                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-                  <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} interval={0} />
-                  <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
-                  <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string) => [`${value} 人`, "人数"]} />
-                  <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} maxBarSize={42} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <h3 className="text-sm font-bold">学历分布</h3>
-            <div className="mt-2 h-56 w-full min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={demographics.educationBuckets} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
-                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-                  <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} interval={0} />
-                  <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
-                  <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string) => [`${value} 人`, "人数"]} />
-                  <Bar dataKey="count" name="人数" fill="var(--chart-secondary)" radius={[6, 6, 0, 0]} maxBarSize={42} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-        </div>
-
-        <div className="min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold">近 6 个月入职与离开人数趋势</h3>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
-              <span className="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-(--chart-primary)" />
-                入职
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span aria-hidden="true" className="inline-block size-2.5 rounded-sm bg-(--chart-secondary)" />
-                离开
-              </span>
-            </div>
-          </div>
-          <div className="mt-2 h-64 w-full min-w-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlyFlow} margin={{ top: 8, right: 8, bottom: 4, left: -18 }}>
-                <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-                <XAxis dataKey="month" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-grid)" }} />
-                <YAxis allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} />
-                <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }} itemStyle={{ color: "var(--brand-text)" }} formatter={(value: number | string, name: string) => [`${value} 人`, name]} />
-                <Bar dataKey="joined" name="入职" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} maxBarSize={30} />
-                <Bar dataKey="left" name="离开" fill="var(--chart-secondary)" radius={[6, 6, 0, 0]} maxBarSize={30} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
-      {actionQueuesNode}
       </>}
-      {boardTab === "cohorts" && <>
+      {boardTab === "followup" && (
+        <FollowUpQueueTab
+          teachers={teachers}
+          today={today}
+          projects={project ? [project] : projects}
+          tasks={tasks}
+          role={role}
+          approve={approve}
+          manageMentors={manageMentors}
+          managePractice={managePractice}
+          early={early}
+          late={late}
+          actionQueuesNode={actionQueuesNode}
+          trackingNode={trackingNode}
+        />
+      )}
+      {boardTab === "stability" && <>
+      <StabilityStructureTab
+        overview={overview}
+        teachers={projectRows}
+        today={today}
+        loading={overviewLoading}
+        error={overviewError}
+        onRetry={() => retryOverview((value) => value + 1)}
+      />
       <CareerBoard teachers={teachers} today={today} month={month}/>
       <section className="card-surface min-w-0 p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -1091,7 +1072,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
             </p>
           </>} />
           </div>
-          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目返回今日聚焦</span>
+          <span className="text-xs text-muted">{month || "全部月份"}入职，点击项目返回核心数据</span>
         </div>
         {projects.length ? <div className="overflow-x-auto">
           <table className="w-full min-w-[690px] text-right text-sm">
@@ -1107,7 +1088,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
                 <th scope="row" className="text-left"><button type="button" onClick={() => {
                   setProject(p);
                   setDetail("");
-                  setBoardTab("focus");
+                  setBoardTab("core");
                   requestAnimationFrame(() => document.getElementById("outcome-metrics")?.scrollIntoView({ block: "start" }));
                 }}
                   className="inline-flex cursor-pointer items-center gap-1.5 px-2 py-3 text-brand hover:underline">
@@ -1136,7 +1117,6 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, analyticsFunn
         </div> : <EmptyState compact illustration="garden" title="暂无可对比的项目" />}
       </section>
       </>}
-      {boardTab === "tracking" && trackingNode}
       {targetModalOpen && (
         <ModalPortal
           open={targetModalOpen}
