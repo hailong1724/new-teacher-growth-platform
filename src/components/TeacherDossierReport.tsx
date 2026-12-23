@@ -25,7 +25,7 @@ import {
   Tooltip,
 } from "recharts";
 import { CohortBadge } from "@/components/ui/ScopeBadges";
-import { StatusBadge } from "@/components/ui/Primitives";
+import { InfoTip, StatusBadge } from "@/components/ui/Primitives";
 import {
   buildCandidateEvalBrief,
   sanitizeBriefText,
@@ -213,7 +213,7 @@ function barFillClass(tone: "growth" | "brand" | "warm" | "danger"): string {
 
 function SectionHeading({ index, title, right }: { index: string; title: string; right?: React.ReactNode }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
       <h2 className="flex items-center gap-2 text-base font-extrabold tracking-tight text-(--page-text)">
         <span className="report-idx" aria-hidden="true">
           {index}
@@ -601,7 +601,7 @@ export function TeacherDossierReport({
     return (
       <article className="report-sheet min-w-0">
         {/* 顶部深色结论横幅 */}
-        <header className="hero-aurora px-4 py-5 text-white sm:px-7 sm:py-6">
+        <header className="hero-aurora px-4 py-4 text-white sm:px-6 sm:py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -776,9 +776,9 @@ export function TeacherDossierReport({
             <table className="report-kv">
               <tbody>
                 <tr className="grid grid-cols-1 sm:table-row">
-                  <td className="report-k">档案编号</td>
+                  <td className="report-k">编号</td>
                   <td>{teacher.candidateCode || "-"}</td>
-                  <td className="report-k">教资 / 进修意向</td>
+                  <td className="report-k">教资意向</td>
                   <td>
                     {teacher.certStatus || "待补充"}
                     {teacher.hasCivilServicePlan === true
@@ -793,7 +793,7 @@ export function TeacherDossierReport({
                   <td colSpan={3}>{eduFullText || "待补充"}</td>
                 </tr>
                 <tr className="grid grid-cols-1 sm:table-row">
-                  <td className="report-k">合同与培训师</td>
+                  <td className="report-k">合同培训</td>
                   <td id={isPrintMode ? undefined : "dossier-trainer"} tabIndex={isPrintMode ? undefined : -1}>
                     <span>{teacher.contractType || "正式"}</span>
                     {!isPrintMode && primaryTrainerLine}
@@ -804,7 +804,7 @@ export function TeacherDossierReport({
                       </span>
                     )}
                   </td>
-                  <td className="report-k">意向校区 / 分组</td>
+                  <td className="report-k">校区分组</td>
                   <td>
                     {teacher.targetCampus || "不限"} · {teacher.drawGroup || "默认组"}
                   </td>
@@ -812,19 +812,19 @@ export function TeacherDossierReport({
                 {!isPrintMode && (
                   <>
                     <tr className="grid grid-cols-1 sm:table-row">
-                      <td className="report-k">户籍 / 现居住</td>
+                      <td className="report-k">户籍居住</td>
                       <td>
                         {teacher.hometown || "-"}
                         {teacher.residenceArea ? ` / ${teacher.residenceArea}` : ""}
                       </td>
-                      <td className="report-k">手机 / 邮箱</td>
+                      <td className="report-k">联系</td>
                       <td className="tabular-nums">
                         {teacher.phone || "-"}
                         {teacher.email ? ` / ${teacher.email}` : ""}
                       </td>
                     </tr>
                     <tr className="grid grid-cols-1 sm:table-row">
-                      <td className="report-k">招聘渠道 / 期望薪资</td>
+                      <td className="report-k">渠道薪资</td>
                       <td colSpan={3}>
                         {teacher.channel || "-"}
                         {teacher.expectedSalary ? ` · ${teacher.expectedSalary}` : ""}
@@ -1066,9 +1066,13 @@ export function TeacherDossierReport({
           <section className="report-section" aria-label="北森性格与胜任力">
             <SectionHeading
               index={nextSec()}
-              title="北森性格与胜任力全貌"
+              title="性格与胜任力"
               right={
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <InfoTip
+                    label="评分说明"
+                    content="0–10 分制。适应关注项分值越低越平稳；胜任力维度分值越高越突出。"
+                  />
                   {gpiModel.recommendation && (
                     <StatusBadge
                       tone={gpiModel.recommendation.includes("不") ? "danger" : "success"}
@@ -1096,7 +1100,7 @@ export function TeacherDossierReport({
               <div className="min-w-0 space-y-4">
                 {gpiModel.radarAxes.length >= 3 && !isPrintMode && (
                   <div className="rounded-xl border border-(--border-subtle) p-3">
-                    <div className="mb-1 text-xs font-bold text-secondary">关键维度轮廓（0–10 分）</div>
+                    <div className="mb-1 text-xs font-bold text-secondary">维度轮廓</div>
                     <div className="h-60">
                       <ResponsiveContainer width="100%" height="100%">
                         <RadarChart data={gpiModel.radarAxes} outerRadius="68%">
@@ -1126,7 +1130,7 @@ export function TeacherDossierReport({
                     <table className="report-table">
                       <thead>
                         <tr>
-                          <th>适应关注项（越低越平稳）</th>
+                          <th>适应关注项</th>
                           <th className="w-24">分布</th>
                           <th className="w-12 text-right">分值</th>
                           <th className="w-20 whitespace-nowrap text-center">状态</th>
@@ -1238,7 +1242,7 @@ export function TeacherDossierReport({
 
             {(gpiModel.commItems.length > 0 || teacher.priorBackground) && (
               <div className="report-callout report-callout-brand mt-4 space-y-2 text-xs leading-5">
-                <div className="font-bold text-(--page-text)">带教沟通与跨阶段交接参考</div>
+                <div className="font-bold text-(--page-text)">带教沟通参考</div>
                 {teacher.priorBackground && (
                   <p className="text-secondary">
                     <strong className="text-(--page-text)">过往经历与特长：</strong>
