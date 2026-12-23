@@ -14,6 +14,8 @@ import {
   getMentorOverdueThresholdDays,
   resolveDynamicOnboardWeeks,
 } from "@/lib/domain";
+import { buildStaffGrowthExtras } from "@/lib/teacher-growth-board";
+import { displayInspectionConclusionLabel } from "@/lib/ui-copy";
 
 export async function GET(req: NextRequest) {
   try {
@@ -29,6 +31,10 @@ export async function GET(req: NextRequest) {
 
     const scopedProjects = getScopedProjects(user);
     const ownId = userHasRole(user, "new_teacher") ? user.teacherProfileId : null;
+    const canViewQualityDetail = userHasPermission(
+      user,
+      "view_quality_inspection_detail"
+    );
     const mentorWhere = scopedProjects ? { project: { in: scopedProjects } } : undefined;
     const unassignedWhere = {
       stage: { in: activeMentorStages },
@@ -67,7 +73,22 @@ export async function GET(req: NextRequest) {
               include: {
                 assignmentLogs: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { id: true, createdAt: true } },
                 handoffReceipts: { select: { actorId: true, mentorId: true, assignmentId: true } },
-                mentorshipLogs: { where: { logType: { not: "新师自打卡" } }, orderBy: { logDate: "desc" }, take: 1 },
+                mentorshipLogs: {
+                  where: { logType: { not: "新师自打卡" } },
+                  orderBy: { logDate: "desc" },
+                  take: 20,
+                  include: { templateVersion: { include: { family: true } } },
+                },
+                qualityInspectionRecords: {
+                  orderBy: { createdAt: "desc" },
+                  include: {
+                    session: {
+                      include: {
+                        templateVersion: { include: { family: true } },
+                      },
+                    },
+                  },
+                },
                 teachingMetrics: { orderBy: { period: "desc" }, select: {period:true,trialConversionRate:true} },
                 preService: true,
                 churnRecord: true,
@@ -186,29 +207,82 @@ export async function GET(req: NextRequest) {
         status: m.status,
         onlineProjects,
         activeCount: allActiveMentees.length,
-        activeMentees: activeMentees.map((t) => ({
-          id: t.id,
-          name: t.name,
-          project: t.project,
-          targetCampus: t.targetCampus,
-          stage: t.stage,
-          onboardDate: t.onboardDate ?? null,
-          mentorshipLogCount: t._count.mentorshipLogs,
-          mentoringStartDate: t.assignmentLogs[0]?.createdAt
-            ? businessDate(t.assignmentLogs[0].createdAt)
-            : null,
-          halfYearStatus: !hasStarted(t, today)
-            ? "待入职"
-            : calcTenureDays(t.onboardDate, today) >= 180
-              ? "已满半年"
-              : "半年内",
-          latestConversionRate: meanConversion([t], today),
-          handoffStatus: !onlineProjects.includes(t.project) || linked?.ownTeacherId === t.id ? "身份待关联"
-            : t.handoffReceipts.some(r => r.mentorId === m.id && r.actorId === linked?.userId &&
-                r.assignmentId === (t.assignmentLogs[0]?.id ?? "")) ? "已签收" : "待签收",
-          onboardWeeks: resolveDynamicOnboardWeeks(t),
-          lastLogDate: t.mentorshipLogs[0]?.logDate || "暂无",
-        })),
+        activeMentees: activeMentees.map((t) => {
+          const staffExtras = buildStaffGrowthExtras(
+            {
+              id: t.id,
+              mentorshipLogs: t.mentorshipLogs as never,
+              qualityInspectionRecords: t.qualityInspectionRecords as never,
+            },
+            {
+              includeQualityInspectionDetail: canViewQualityDetail,
+              includePushedQualitySummary: true,
+            }
+          );
+          const nonAbsentInspections = staffExtras.qualityInspectionRecords
+            .filter(
+              (r) =>
+                r.rowStatus !== "absent" &&
+                displayInspectionConclusionLabel(r.conclusion) !== "请假"
+            )
+            .sort((a, b) =>
+              (b.inspectionDate || "").localeCompare(a.inspectionDate || "")
+            );
+          const latestInsp = nonAbsentInspections[0] ?? null;
+          const isPotentialModel =
+            canViewQualityDetail &&
+            latestInsp?.detailLevel === "full" &&
+            displayInspectionConclusionLabel(latestInsp.conclusion) === "通过" &&
+            typeof latestInsp.scorePct === "number" &&
+            latestInsp.scorePct >= 90;
+          const validCaps = staffExtras.capabilityProfile.filter(
+            (c) =>
+              c.sampleCount > 0 &&
+              typeof c.avgPct === "number" &&
+              Number.isFinite(c.avgPct)
+          );
+          const topStrengthCapabilities = validCaps
+            .filter((c) => (c.avgPct as number) >= 80)
+            .sort((a, b) => (b.avgPct as number) - (a.avgPct as number))
+            .slice(0, 2)
+            .map((c) => c.shortLabel || c.label);
+          const topFocusCapabilities = validCaps
+            .filter((c) => (c.avgPct as number) < 80)
+            .sort((a, b) => (a.avgPct as number) - (b.avgPct as number))
+            .slice(0, 2)
+            .map((c) => c.shortLabel || c.label);
+          return {
+            id: t.id,
+            name: t.name,
+            project: t.project,
+            targetCampus: t.targetCampus,
+            stage: t.stage,
+            onboardDate: t.onboardDate ?? null,
+            mentorshipLogCount: t._count.mentorshipLogs,
+            mentoringStartDate: t.assignmentLogs[0]?.createdAt
+              ? businessDate(t.assignmentLogs[0].createdAt)
+              : null,
+            halfYearStatus: !hasStarted(t, today)
+              ? "待入职"
+              : calcTenureDays(t.onboardDate, today) >= 180
+                ? "已满半年"
+                : "半年内",
+            latestConversionRate: meanConversion([t], today),
+            handoffStatus: !onlineProjects.includes(t.project) || linked?.ownTeacherId === t.id ? "身份待关联"
+              : t.handoffReceipts.some(r => r.mentorId === m.id && r.actorId === linked?.userId &&
+                  r.assignmentId === (t.assignmentLogs[0]?.id ?? "")) ? "已签收" : "待签收",
+            onboardWeeks: resolveDynamicOnboardWeeks(t),
+            lastLogDate: t.mentorshipLogs[0]?.logDate || "暂无",
+            latestInspectionConclusion: latestInsp
+              ? displayInspectionConclusionLabel(latestInsp.conclusion)
+              : null,
+            latestInspectionDate: latestInsp?.inspectionDate || null,
+            inspectionCount: staffExtras.qualityInspectionRecords.length,
+            isPotentialModel,
+            topStrengthCapabilities,
+            topFocusCapabilities,
+          };
+        }),
         overdueMentees,
         totalMentored: visibleTeachers.length,
         regularizedCount: regularized.length,

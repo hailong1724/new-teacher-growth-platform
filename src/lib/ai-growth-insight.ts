@@ -9,7 +9,7 @@ import {
   type ProjectTargetLike,
 } from "./leader-metrics";
 import { businessDate, hasStarted } from "./retention";
-import { displayStageLabel } from "./ui-copy";
+import { displayInspectionConclusionLabel, displayStageLabel } from "./ui-copy";
 
 export type InsightIntent =
   | "overview"
@@ -167,6 +167,21 @@ export interface AnalyticsInsightTeacher {
     dimension: string;
     setting: string;
     level: string;
+  }>;
+  qualityInspectionRecords?: Array<{
+    conclusion?: string | null;
+    rowStatus?: string | null;
+    scorePct?: number | null;
+    inspectionDate?: string | null;
+    isPotentialModel?: boolean;
+  }>;
+  capabilityProfile?: Array<{
+    code: string;
+    label: string;
+    shortLabel?: string;
+    group: "classroom" | "home_school";
+    avgPct: number | null;
+    sampleCount: number;
   }>;
 }
 
@@ -397,6 +412,184 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
     0
   );
 
+  // V4 课检结论与 10 维能力聚合：严格遵循最小群体保护，不足 5 人不输出比率/高潜计数。
+  const isNonLeaveInspection = (record: {
+    conclusion?: string | null;
+    rowStatus?: string | null;
+  }) =>
+    record.rowStatus !== "absent" &&
+    displayInspectionConclusionLabel(record.conclusion) !== "请假";
+
+  let inspectionTeacherCount = 0;
+  let inspectionPassTeachers = 0;
+  let potentialModelTeachers = 0;
+  for (const teacher of teachers) {
+    const records = (teacher.qualityInspectionRecords ?? [])
+      .filter(isNonLeaveInspection)
+      .slice()
+      .sort((a, b) =>
+        String(b.inspectionDate ?? "").localeCompare(String(a.inspectionDate ?? ""))
+      );
+    if (records.length === 0) continue;
+    inspectionTeacherCount += 1;
+    const latest = records[0];
+    const latestPass = displayInspectionConclusionLabel(latest.conclusion) === "通过";
+    if (latestPass) inspectionPassTeachers += 1;
+    const hasPotentialModel =
+      records.some((record) => record.isPotentialModel === true) ||
+      (latestPass && typeof latest.scorePct === "number" && latest.scorePct >= 90);
+    if (hasPotentialModel) potentialModelTeachers += 1;
+  }
+  const inspectionPassRate =
+    inspectionTeacherCount >= MIN_GROUP_SIZE
+      ? Number(((inspectionPassTeachers / inspectionTeacherCount) * 100).toFixed(1))
+      : null;
+  const potentialModelCount =
+    inspectionTeacherCount >= MIN_GROUP_SIZE ? potentialModelTeachers : null;
+
+  type CapabilityBucket = {
+    code: string;
+    label: string;
+    group: "classroom" | "home_school";
+    sum: number;
+    count: number;
+  };
+  const capabilityBuckets = new Map<string, CapabilityBucket>();
+  for (const teacher of teachers) {
+    const seenCodes = new Set<string>();
+    for (const item of teacher.capabilityProfile ?? []) {
+      if (!item || typeof item.code !== "string" || !item.code) continue;
+      if (seenCodes.has(item.code)) continue;
+      if (!(item.sampleCount > 0)) continue;
+      if (typeof item.avgPct !== "number" || !Number.isFinite(item.avgPct)) continue;
+      const label = clean(item.label);
+      if (!label || containsBannedTerm(label)) continue;
+      seenCodes.add(item.code);
+      const group: "classroom" | "home_school" =
+        item.group === "home_school" ? "home_school" : "classroom";
+      const bucket =
+        capabilityBuckets.get(item.code) ?? {
+          code: item.code,
+          label,
+          group,
+          sum: 0,
+          count: 0,
+        };
+      bucket.sum += item.avgPct;
+      bucket.count += 1;
+      capabilityBuckets.set(item.code, bucket);
+    }
+  }
+  const eligibleCapabilities = Array.from(capabilityBuckets.values())
+    .filter((bucket) => bucket.count >= MIN_GROUP_SIZE)
+    .map((bucket) => ({ ...bucket, mean: bucket.sum / bucket.count }));
+  const pickTopCapability = (dims: typeof eligibleCapabilities) =>
+    dims.length === 0
+      ? null
+      : [...dims].sort((a, b) => b.mean - a.mean || a.code.localeCompare(b.code))[0];
+  const pickFocusCapability = (dims: typeof eligibleCapabilities) => {
+    if (dims.length === 0) return null;
+    const below = dims
+      .filter((dim) => dim.mean < 80)
+      .sort((a, b) => a.mean - b.mean || a.code.localeCompare(b.code));
+    if (below.length > 0) return below[0];
+    if (dims.length >= 2) {
+      return [...dims].sort(
+        (a, b) => a.mean - b.mean || a.code.localeCompare(b.code)
+      )[0];
+    }
+    return null;
+  };
+  const classroomCapabilities = eligibleCapabilities.filter(
+    (dim) => dim.group === "classroom"
+  );
+  const homeSchoolCapabilities = eligibleCapabilities.filter(
+    (dim) => dim.group === "home_school"
+  );
+  const topCapability = pickTopCapability(eligibleCapabilities);
+  const focusCapability = pickFocusCapability(eligibleCapabilities);
+  const topClassroom = pickTopCapability(classroomCapabilities);
+  const focusClassroom = pickFocusCapability(classroomCapabilities);
+  const topHomeSchool = pickTopCapability(homeSchoolCapabilities);
+  const focusHomeSchool = pickFocusCapability(homeSchoolCapabilities);
+  const distinctFocusLabel = (
+    top: { code: string; label: string } | null,
+    focus: { code: string; label: string } | null
+  ) => (focus && top && focus.code !== top.code ? focus.label : null);
+  const topCapabilityLabel = topCapability?.label ?? null;
+  const focusCapabilityLabel = focusCapability?.label ?? null;
+  const topClassroomLabel = topClassroom?.label ?? null;
+  const focusClassroomLabel = distinctFocusLabel(topClassroom, focusClassroom);
+  const topHomeSchoolLabel = topHomeSchool?.label ?? null;
+  const focusHomeSchoolLabel = distinctFocusLabel(topHomeSchool, focusHomeSchool);
+  const overallFocusLabel = distinctFocusLabel(topCapability, focusCapability);
+
+  const inspectionHighlightLines: string[] = [];
+  const inspectionSuggestionLines: string[] = [];
+  const capabilityHighlightLines: string[] = [];
+  const capabilitySuggestionLines: string[] = [];
+
+  if (inspectionTeacherCount >= MIN_GROUP_SIZE && inspectionPassRate != null) {
+    inspectionHighlightLines.push(
+      `已累计 ${inspectionTeacherCount} 位新师的课检记录，最近一次课检结论为“通过”的占比 ${inspectionPassRate}%。`
+    );
+    if (potentialModelCount != null && potentialModelCount > 0) {
+      inspectionHighlightLines.push(
+        `其中 ${potentialModelCount} 位在最近一次课检中表现突出，可作为课堂观摩参考。`
+      );
+    }
+    inspectionSuggestionLines.push(
+      "可结合课检中表现稳定的课堂场景，组织同组观摩与经验分享，并围绕待提升环节安排练习。"
+    );
+  } else if (inspectionTeacherCount > 0) {
+    inspectionHighlightLines.push(
+      `课检记录还在持续积累中（目前覆盖 ${inspectionTeacherCount} 位新师），暂不形成整体通过率结论。`
+    );
+    inspectionSuggestionLines.push(
+      "可继续积累课检记录，待覆盖范围更完整后再一起观察整体通过情况。"
+    );
+  } else {
+    inspectionHighlightLines.push("目前课检记录还在积累中，暂未形成整体结论。");
+    inspectionSuggestionLines.push("可结合日常课检安排持续积累记录，再一起复盘整体情况。");
+  }
+
+  if (topClassroomLabel) {
+    capabilityHighlightLines.push(
+      `课堂相关能力中，${topClassroomLabel}整体表现较好${
+        focusClassroomLabel ? `，${focusClassroomLabel}可作为下一阶段的重点练习方向` : ""
+      }。`
+    );
+  }
+  if (topHomeSchoolLabel) {
+    capabilityHighlightLines.push(
+      `家校沟通相关能力中，${topHomeSchoolLabel}整体表现较好${
+        focusHomeSchoolLabel ? `，${focusHomeSchoolLabel}可作为下一阶段的重点练习方向` : ""
+      }。`
+    );
+  }
+  if (!topClassroomLabel && !topHomeSchoolLabel && topCapabilityLabel) {
+    capabilityHighlightLines.push(
+      `10 维能力中，${topCapabilityLabel}整体表现较好${
+        overallFocusLabel ? `，${overallFocusLabel}可作为下一阶段的重点练习方向` : ""
+      }。`
+    );
+  }
+  const primaryFocusLabel =
+    overallFocusLabel || focusClassroomLabel || focusHomeSchoolLabel;
+  if (primaryFocusLabel) {
+    capabilitySuggestionLines.push(
+      `可围绕${primaryFocusLabel}安排同场景练习与复盘，把已有优势迁移到日常课堂。`
+    );
+  } else if (topCapabilityLabel || topClassroomLabel || topHomeSchoolLabel) {
+    capabilitySuggestionLines.push(
+      "可继续保持当前优势课堂场景，并在日常带教中互相观摩与复盘。"
+    );
+  } else {
+    capabilitySuggestionLines.push(
+      "可结合日常磨课与课检逐步积累能力观察，再一起看各维度的成长变化。"
+    );
+  }
+
   const metrics: InsightMetrics = {
     totalTeachers: teachers.length,
     startedTeachers: startedTeachers.length,
@@ -420,6 +613,11 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
     hiringTargetTotal: hiringSummary.totalTarget,
     hiringGapCount: hiringSummary.totalGap,
     hiringAchieveRate: hiringSummary.achieveRate,
+    inspectionTeacherCount,
+    inspectionPassRate,
+    potentialModelCount,
+    topCapabilityLabel,
+    focusCapabilityLabel,
   };
 
   let summary = "";
@@ -567,9 +765,11 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
           "转化均值仅统计已结束月份的有效月报，最新完整月份未填写时不退回更早月份。"
         );
       }
+      highlights.push(...inspectionHighlightLines, ...capabilityHighlightLines);
       suggestions = [
+        ...inspectionSuggestionLines,
+        ...capabilitySuggestionLines,
         "可围绕带教成长期与独立授课阶段的课堂观察，安排同场景复盘与练习。",
-        "可结合最近完整月份的带班记录，与导师一起关注课堂互动和转化环节。",
       ];
     }
   } else if (intent === "issues") {
@@ -592,9 +792,11 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
       if (validChurns.length > 0) {
         highlights.push(`已登记离职 ${validChurns.length} 位，可结合离职时间与结构化分类继续核对。`);
       }
+      highlights.push(...inspectionHighlightLines, ...capabilityHighlightLines);
       suggestions = [
+        ...inspectionSuggestionLines,
+        ...capabilitySuggestionLines,
         "可优先查看带教成长期新师的近期带教记录，确保持续跟进与支持。",
-        "可结合导师反馈与课堂观察，围绕需要协助的具体场景安排后续支持。",
       ];
     }
   } else {
@@ -614,15 +816,17 @@ export function buildAnalyticsInsight(input: AnalyticsInsightInput): AnalyticsIn
           ? `已登记离职 ${validChurns.length} 位，其中结构化记录涉及通勤或地域因素的 ${commuteChurns.length} 位。`
           : "目前没有已登记的离职记录。"
       );
+      highlights.push(...inspectionHighlightLines, ...capabilityHighlightLines);
       suggestions = [
+        ...inspectionSuggestionLines,
+        ...capabilitySuggestionLines,
         "可先关注带教成长期与独立授课阶段的人数变化，结合导师记录安排下一步支持。",
-        "可结合最近完整月份的带班记录，持续观察课堂节奏与转化情况。",
       ];
     }
   }
 
   const safeSummary = clean(summary);
-  const safeHighlights = highlights.map(clean).filter(Boolean).slice(0, 4);
+  const safeHighlights = highlights.map(clean).filter(Boolean).slice(0, 7);
   const safeSuggestions = suggestions.map(clean).filter(Boolean).slice(0, 3);
 
   return {
@@ -672,6 +876,24 @@ export interface TeacherInsightInput {
   teacher: TeacherInsightTeacher;
   observations?: TeacherInsightObservation[];
   today?: string;
+  qualityInspectionSummary?: {
+    totalCount: number;
+    scoredCount: number;
+    passCount: number;
+    recheckCount: number;
+    latestConclusion: string | null;
+    latestDate: string | null;
+    isPotentialModel: boolean;
+    detailLevel: "full" | "pushed_summary";
+  } | null;
+  capabilityProfile?: Array<{
+    code: string;
+    label: string;
+    shortLabel?: string;
+    group: "classroom" | "home_school";
+    avgPct: number | null;
+    sampleCount: number;
+  }> | null;
 }
 
 function countAttendedDays(raw: unknown): number {
@@ -749,6 +971,36 @@ export function buildTeacherInsight(input: TeacherInsightInput): FactualInsight 
   );
   const stageLabel = friendlyStage(teacher.stage);
 
+  const qualitySummary = input.qualityInspectionSummary ?? null;
+  const inspectionCount = qualitySummary?.totalCount ?? 0;
+  const latestInspectionConclusion = qualitySummary?.latestConclusion
+    ? clean(displayInspectionConclusionLabel(qualitySummary.latestConclusion))
+    : null;
+  const isFullDetail = qualitySummary?.detailLevel === "full";
+
+  const validCapabilities = (
+    Array.isArray(input.capabilityProfile) ? input.capabilityProfile : []
+  )
+    .filter(
+      (item) =>
+        item &&
+        item.sampleCount > 0 &&
+        typeof item.avgPct === "number" &&
+        Number.isFinite(item.avgPct)
+    )
+    .map((item) => ({ ...item, cleanLabel: clean(item.label) }))
+    .filter((item) => item.cleanLabel && !containsBannedTerm(item.cleanLabel));
+  const strengthCapabilities = [...validCapabilities]
+    .filter((item) => (item.avgPct as number) >= 80)
+    .sort((a, b) => (b.avgPct as number) - (a.avgPct as number))
+    .slice(0, 2)
+    .map((item) => item.cleanLabel);
+  const focusCapabilities = [...validCapabilities]
+    .filter((item) => (item.avgPct as number) < 80)
+    .sort((a, b) => (a.avgPct as number) - (b.avgPct as number))
+    .slice(0, 2)
+    .map((item) => item.cleanLabel);
+
   const metrics: InsightMetrics = {
     tenureDays,
     preserviceRecordCount,
@@ -756,6 +1008,10 @@ export function buildTeacherInsight(input: TeacherInsightInput): FactualInsight 
     mentorshipRecordCount,
     observationCount,
     conversionAverage,
+    inspectionCount,
+    latestInspectionConclusion,
+    topStrengthCapability: strengthCapabilities[0] ?? null,
+    topFocusCapability: focusCapabilities[0] ?? null,
   };
 
   const highlights: string[] = [];
@@ -800,6 +1056,53 @@ export function buildTeacherInsight(input: TeacherInsightInput): FactualInsight 
     highlights.push("目前还没有已授权的结构化能力观察记录。");
   }
 
+  // 课检摘要：严格区分明细视图与已推送摘要，纯导师视图绝不出现裸分、高潜标记或个人排名。
+  if (inspectionCount > 0 && latestInspectionConclusion) {
+    if (isFullDetail) {
+      const potentialText =
+        qualitySummary?.isPotentialModel === true
+          ? "最近一次课检表现突出，可作为课堂观摩参考。"
+          : "";
+      highlights.push(
+        `已累计 ${inspectionCount} 条课检记录，最近一次课检结论为“${latestInspectionConclusion}”。${potentialText}`
+      );
+    } else {
+      highlights.push(
+        `已收到 ${inspectionCount} 条已推送的课检反馈，最近一次课检结论为“${latestInspectionConclusion}”。`
+      );
+    }
+  } else if (inspectionCount > 0) {
+    highlights.push(
+      isFullDetail
+        ? `已累计 ${inspectionCount} 条课检记录，最近一次课检结论待确认。`
+        : `已收到 ${inspectionCount} 条已推送的课检反馈。`
+    );
+  } else {
+    highlights.push(
+      isFullDetail
+        ? "目前还没有课检记录，后续可结合日常课检继续积累。"
+        : "目前还没有已推送的课检反馈。"
+    );
+  }
+
+  if (strengthCapabilities.length > 0 || focusCapabilities.length > 0) {
+    const strengthText =
+      strengthCapabilities.length > 0
+        ? `${strengthCapabilities.join("、")}表现较为突出`
+        : "";
+    const focusText =
+      focusCapabilities.length > 0
+        ? `${focusCapabilities.join("、")}可作为下一阶段的重点练习方向`
+        : "";
+    highlights.push(
+      `从近期带教与课检的能力观察看，${[strengthText, focusText]
+        .filter(Boolean)
+        .join("，")}。`
+    );
+  } else {
+    highlights.push("目前能力观察还在积累中，后续可结合磨课与课检继续补充。");
+  }
+
   const summary =
     observationCount === 0 &&
     mentorshipRecordCount === 0 &&
@@ -821,6 +1124,23 @@ export function buildTeacherInsight(input: TeacherInsightInput): FactualInsight 
   } else {
     suggestions.push("可保持当前带教节奏，继续围绕课堂互动与转化环节做阶段复盘。");
   }
+  if (focusCapabilities.length > 0) {
+    suggestions.push(
+      `可围绕${focusCapabilities[0]}安排同场景练习与复盘，并请导师现场观察具体表现。`
+    );
+  } else if (strengthCapabilities.length > 0) {
+    suggestions.push(
+      `可继续保持${strengthCapabilities[0]}方面的课堂优势，并结合日常带教持续复盘。`
+    );
+  } else if (isFullDetail && latestInspectionConclusion) {
+    suggestions.push(
+      "可结合最近一次课检反馈，与导师一起梳理下一阶段可练习的课堂场景。"
+    );
+  } else if (inspectionCount > 0) {
+    suggestions.push("可结合已推送的课检反馈，与导师一起安排下一步练习场景。");
+  } else {
+    suggestions.push("可继续结合日常磨课与课检积累记录，便于后续一起复盘成长变化。");
+  }
   if (mentorshipRecordCount > 0 && observationCount > 0) {
     suggestions.push("可把结构化能力观察与带教记录放在一起看，优先安排下一次可观察的练习场景。");
   }
@@ -830,7 +1150,7 @@ export function buildTeacherInsight(input: TeacherInsightInput): FactualInsight 
     modeLabel: "基于系统记录自动汇总",
     title: `成长分析 · ${stageLabel}`,
     summary: clean(summary),
-    highlights: highlights.map(clean).filter(Boolean).slice(0, 5),
+    highlights: highlights.map(clean).filter(Boolean).slice(0, 6),
     suggestions: suggestions.map(clean).filter(Boolean).slice(0, 3),
     metrics,
     scopeNote: "仅依据当前已授权的系统记录自动汇总，不包含测评原稿、匿名求助内容、单次评分与评语原文。",
