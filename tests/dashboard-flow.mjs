@@ -1099,7 +1099,8 @@ async function verifyLifecycleTasks({session, hr, supervisor, director}) {
     for (const own of [(await learner(path)).teacher,(await learner("teachers")).teachers.find(t=>t.id===teacherId)]) {
       assert.deepEqual(own.probationReview,{status,extendUntil});
       assert.equal(own.mentorshipLogs[0].score,null);
-      assert.equal(own.radarMentorAvg,null);
+      assert.equal(own.radarMentorAvg ?? null,null);
+      assert.equal(Object.hasOwn(own,"radarMentorAvg"),false);
       assert.equal(own.mentorshipLogs[0].strengths,"给孩子留了思考时间");
       assert.ok(!JSON.stringify(own).includes(feedback));
     }

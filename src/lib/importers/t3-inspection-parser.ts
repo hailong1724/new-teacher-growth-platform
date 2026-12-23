@@ -769,19 +769,21 @@ function parseT3Row(
   if (parts.strengths && !parts.improvements && !/(优势|建议)\s*[:：]/.test(genericComment)) {
     fallbackStrengths = parts.strengths;
   }
-  const serviceCommentParts = splitEvaluationText(serviceCommentRaw);
+  const cleanServiceText = (text: string) =>
+    hasServiceSection ? text : text.replace(/^\s*无磨服\s*$/, "").trim();
+  const serviceCommentParts = splitEvaluationText(cleanServiceText(serviceCommentRaw));
   const classroomStrengths = classStrengthCol || fallbackStrengths || parts.strengths;
   const classroomImprovements = classImproveCol || fallbackImprovements || parts.improvements;
-  const serviceStrengths = serviceStrengthCol || serviceCommentParts.strengths;
-  const serviceImprovements = serviceImproveCol || serviceCommentParts.improvements;
+  const serviceStrengths = cleanServiceText(serviceStrengthCol) || serviceCommentParts.strengths;
+  const serviceImprovements = cleanServiceText(serviceImproveCol) || serviceCommentParts.improvements;
   const comment =
     genericComment ||
     [
       classStrengthCol,
       classImproveCol,
-      serviceCommentRaw,
-      serviceStrengthCol,
-      serviceImproveCol,
+      cleanServiceText(serviceCommentRaw),
+      cleanServiceText(serviceStrengthCol),
+      cleanServiceText(serviceImproveCol),
     ]
       .filter(Boolean)
       .join("\n");

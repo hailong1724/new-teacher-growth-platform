@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowUpRight, FileSearch, FileSpreadsheet, Sliders, Users } from "lucide-react";
+import { ArrowUpRight, ClipboardList, FileSearch, FileSpreadsheet, Sliders, Users } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
@@ -35,6 +35,16 @@ export default function SettingsIndexPage() {
             icon: Sliders,
             title: "业务规则与提醒",
             description: "设置转正评估、带教提醒和项目选项。",
+          },
+        ]
+      : []),
+    ...(can("manage_rubric_templates")
+      ? [
+          {
+            href: "/settings/rubrics",
+            icon: ClipboardList,
+            title: "评分模板与分档",
+            description: "维护磨课与课检评分模板版本、分档线、提醒线及项目默认绑定。",
           },
         ]
       : []),
