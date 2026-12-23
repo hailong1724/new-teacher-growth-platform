@@ -1,29 +1,12 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import { SegmentedTabs } from "@/components/ui/Primitives";
+import { InfoTip, SegmentedTabs } from "@/components/ui/Primitives";
 import {
   ChartEmptyCard,
-  chartAxisLine,
-  chartAxisTick,
   chartContainerClass,
   chartInnerCardClass,
-  chartPlotClass,
-  chartTooltipItemStyle,
-  chartTooltipLabelStyle,
-  chartTooltipStyle,
   formatChartPct,
-  useChartPalette,
 } from "./ChartTheme";
 
 export type FunnelUnitKey = "unique_teachers" | "active_enrollments" | "training_rounds";
@@ -34,11 +17,13 @@ const UNIT_OPTIONS: ReadonlyArray<{ value: FunnelUnitKey; label: string }> = [
   { value: "training_rounds", label: "培训轮次" },
 ];
 
-const UNIT_NAMES: Record<FunnelUnitKey, string> = {
-  unique_teachers: "去重人数",
-  active_enrollments: "有效报名",
-  training_rounds: "培训轮次",
-};
+const FUNNEL_TIER_FILLS: readonly string[] = [
+  "var(--brand-strong)",
+  "var(--chart-primary)",
+  "color-mix(in oklab, var(--chart-primary) 78%, var(--chart-primary-light))",
+  "var(--chart-primary-light)",
+  "var(--growth-color)",
+];
 
 export type FunnelStageDatum = {
   key?: string;
@@ -110,9 +95,9 @@ export function FunnelConversionChart({
   title = "招聘与培训转化漏斗",
   className = "",
 }: FunnelConversionChartProps) {
-  const palette = useChartPalette();
   const source = funnel ?? data ?? null;
   const [innerUnit, setInnerUnit] = useState<FunnelUnitKey>(unit ?? source?.unit ?? "unique_teachers");
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
   useEffect(() => {
     if (unit) setInnerUnit(unit);
@@ -126,6 +111,7 @@ export function FunnelConversionChart({
 
   const changeUnit = (next: FunnelUnitKey) => {
     if (!unit) setInnerUnit(next);
+    setActiveIndex(null);
     onUnitChange?.(next);
   };
 
@@ -136,33 +122,57 @@ export function FunnelConversionChart({
       return detailStages.map((stage, index) => ({
         key: stage.key ?? `${stage.label}-${index}`,
         label: stage.label,
-        count: Number.isFinite(stage.count) ? stage.count : 0,
+        count: Number.isFinite(stage.count) ? Math.max(0, stage.count) : 0,
       }));
     }
     const stages = Array.isArray(source.stages) ? source.stages : [];
     return stages.map((stage, index) => {
       const fromUnit = stage.byUnit?.[activeUnit];
-      return {
-        key: stage.key ?? `${stage.label}-${index}`,
-        label: stage.label,
-        count: typeof fromUnit === "number" && Number.isFinite(fromUnit)
+      const raw =
+        typeof fromUnit === "number" && Number.isFinite(fromUnit)
           ? fromUnit
           : Number.isFinite(stage.count)
             ? stage.count
-            : 0,
+            : 0;
+      return {
+        key: stage.key ?? `${stage.label}-${index}`,
+        label: stage.label,
+        count: Math.max(0, raw),
       };
     });
   }, [source, activeUnit]);
 
   const withdrawn = resolveWithdrawn(source, activeUnit);
-  const stepRates = useMemo(() => {
-    return rows.map((row, index) => {
+
+  const { maxCount, firstCount, stepRates, geometry } = useMemo(() => {
+    const max = rows.reduce((acc, row) => (row.count > acc ? row.count : acc), 0);
+    const first = rows[0]?.count ?? 0;
+    const rates = rows.map((row, index) => {
       if (index === 0) return null;
       const previous = rows[index - 1]?.count ?? 0;
       if (!Number.isFinite(previous) || previous <= 0) return null;
       const rate = Number(((row.count / previous) * 100).toFixed(1));
       return Number.isFinite(rate) ? rate : null;
     });
+    const topPcts = rows.map((row, index) => {
+      if (max <= 0) return Math.max(28, 72 - index * 10);
+      if (row.count <= 0) return 22;
+      return 24 + (Math.min(row.count, max) / max) * 76;
+    });
+    const geo = rows.map((_, index) => {
+      const topPct = topPcts[index];
+      const bottomPct =
+        index < rows.length - 1
+          ? topPcts[index + 1]
+          : Math.max(18, topPct * 0.86);
+      const topHalf = (topPct / 100) * 200;
+      const botHalf = (bottomPct / 100) * 200;
+      return {
+        topPct,
+        points: `${(200 - topHalf).toFixed(2)},1 ${(200 + topHalf).toFixed(2)},1 ${(200 + botHalf).toFixed(2)},43 ${(200 - botHalf).toFixed(2)},43`,
+      };
+    });
+    return { maxCount: max, firstCount: first, stepRates: rates, geometry: geo };
   }, [rows]);
 
   return (
@@ -170,27 +180,27 @@ export function FunnelConversionChart({
       className={`${chartContainerClass} ${className}`}
       aria-label={title}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <h3 className="text-sm font-bold text-(--page-text)">{title}</h3>
-          <p className="mt-0.5 text-xs leading-5 text-secondary">
-            从签培到稳定入职逐环节查看人数，可切换三种统计方式对照。
-          </p>
+          <InfoTip
+            label="漏斗统计说明"
+            content="按签培、入培、出池、入职、稳定展示各环节人数；支持切换去重人数、有效报名、培训轮次，零分母环节显示「—」。"
+          />
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="surface-subtle inline-flex min-h-8 items-center rounded-full border px-2.5 text-[11px] font-semibold text-(--warm-text)">
             已放弃入职 <b className="ml-1 tabular-nums">{withdrawn}</b> 人
           </span>
+          <SegmentedTabs<FunnelUnitKey>
+            size="sm"
+            ariaLabel="招聘漏斗统计方式"
+            value={activeUnit}
+            onChange={changeUnit}
+            options={UNIT_OPTIONS.map((option) => ({ ...option }))}
+          />
         </div>
       </div>
-
-      <SegmentedTabs<FunnelUnitKey>
-        size="sm"
-        ariaLabel="招聘漏斗统计方式"
-        value={activeUnit}
-        onChange={changeUnit}
-        options={UNIT_OPTIONS.map((option) => ({ ...option }))}
-      />
 
       {rows.length === 0 ? (
         <ChartEmptyCard
@@ -199,54 +209,95 @@ export function FunnelConversionChart({
         />
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-muted">
-            <span>当前统计方式：{UNIT_NAMES[activeUnit]}</span>
-            <span>零分母环节显示为「—」，不写成 0%</span>
-          </div>
-          <div className={`${chartPlotClass} h-56`}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={rows}
-                layout="vertical"
-                margin={{ top: 4, right: 28, bottom: 4, left: 4 }}
-              >
-                <CartesianGrid
-                  stroke={palette.grid}
-                  strokeDasharray="3 3"
-                  horizontal={false}
-                  vertical
-                />
-                <XAxis
-                  type="number"
-                  allowDecimals={false}
-                  tick={chartAxisTick(palette)}
-                  tickLine={false}
-                  axisLine={chartAxisLine(palette)}
-                />
-                <YAxis
-                  type="category"
-                  dataKey="label"
-                  width={54}
-                  tick={chartAxisTick(palette)}
-                  tickLine={false}
-                  axisLine={false}
-                />
-                <Tooltip
-                  contentStyle={chartTooltipStyle(palette)}
-                  labelStyle={chartTooltipLabelStyle}
-                  itemStyle={chartTooltipItemStyle}
-                  formatter={(value: number | string) => [`${value} 人`, UNIT_NAMES[activeUnit]]}
-                />
-                <Bar dataKey="count" name="人数" radius={[0, 6, 6, 0]} maxBarSize={34}>
-                  {rows.map((row, index) => (
-                    <Cell
-                      key={row.key}
-                      fill={palette.categorical[index % palette.categorical.length]}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+          <div
+            className="mx-auto flex w-full max-w-2xl flex-col gap-1 py-1"
+            onMouseLeave={() => setActiveIndex(null)}
+          >
+            {rows.map((row, index) => {
+              const isEmpty = row.count <= 0;
+              const isActive = activeIndex === index;
+              const fill = isEmpty
+                ? "var(--surface-subtle)"
+                : FUNNEL_TIER_FILLS[index % FUNNEL_TIER_FILLS.length];
+              const overallPct =
+                firstCount > 0 ? formatChartPct((row.count / firstCount) * 100) : "—";
+              const prevLabel = index > 0 ? rows[index - 1].label : "";
+              const stepRateText =
+                index === 0
+                  ? firstCount > 0
+                    ? "基准 100%"
+                    : "基准 —"
+                  : `↓ ${formatChartPct(stepRates[index])}`;
+
+              return (
+                <div
+                  key={row.key}
+                  tabIndex={0}
+                  onMouseEnter={() => setActiveIndex(index)}
+                  onFocus={() => setActiveIndex(index)}
+                  onBlur={() => setActiveIndex(null)}
+                  aria-label={`${row.label} ${row.count} 人${index === 0 ? "" : `，${prevLabel}到${row.label}转化率 ${formatChartPct(stepRates[index])}`}`}
+                  className="group grid grid-cols-[54px_minmax(0,1fr)_74px] items-center gap-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-(--brand-color) sm:grid-cols-[72px_minmax(0,1fr)_96px]"
+                >
+                  <div className="truncate text-right text-xs font-semibold text-(--page-text) sm:text-sm">
+                    {row.label}
+                  </div>
+
+                  <div className="relative flex h-11 w-full items-center justify-center">
+                    <svg
+                      viewBox="0 0 400 44"
+                      preserveAspectRatio="none"
+                      aria-hidden
+                      className={`h-full w-full transition-opacity duration-150 ${
+                        activeIndex !== null && !isActive ? "opacity-75" : "opacity-100"
+                      }`}
+                    >
+                      <polygon
+                        points={geometry[index].points}
+                        fill={fill}
+                        stroke={
+                          isActive
+                            ? "var(--page-text)"
+                            : isEmpty
+                              ? "var(--border-strong)"
+                              : "none"
+                        }
+                        strokeWidth={isActive ? 2 : isEmpty ? 1.5 : 0}
+                        strokeDasharray={isEmpty && !isActive ? "4 3" : undefined}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                    <span
+                      className={`pointer-events-none absolute inset-0 flex items-center justify-center gap-1.5 px-2 text-xs font-bold tabular-nums sm:text-sm ${
+                        isEmpty || (maxCount > 0 && geometry[index].topPct < 24)
+                          ? "text-secondary"
+                          : "text-(--surface-card)"
+                      }`}
+                    >
+                      <span>{row.count} 人</span>
+                      {index > 0 && firstCount > 0 && (
+                        <span className="hidden text-[11px] font-medium opacity-90 sm:inline">
+                          · {overallPct}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  <div
+                    title={index === 0 ? "首环节基准" : `${prevLabel} → ${row.label} 转化率`}
+                    className={`truncate text-left text-[11px] font-semibold tabular-nums sm:text-xs ${
+                      index === 0
+                        ? "text-muted"
+                        : isActive
+                          ? "text-brand"
+                          : "text-secondary"
+                    }`}
+                  >
+                    {stepRateText}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className={`${chartInnerCardClass} grid grid-cols-2 gap-2 sm:grid-cols-4`}>
@@ -254,8 +305,16 @@ export function FunnelConversionChart({
               const index = offset + 1;
               const previous = rows[index - 1];
               const rate = stepRates[index];
+              const highlighted = activeIndex === index || activeIndex === index - 1;
               return (
-                <div key={`${previous.key}-${row.key}`} className="min-w-0">
+                <div
+                  key={`${previous.key}-${row.key}`}
+                  className={`min-w-0 rounded-lg px-2 py-1.5 transition-colors ${
+                    highlighted
+                      ? "bg-(--brand-soft) ring-1 ring-(--brand-soft-border)"
+                      : ""
+                  }`}
+                >
                   <div className="text-[11px] leading-4 text-secondary wrap-anywhere">
                     {previous.label} → {row.label}
                   </div>
