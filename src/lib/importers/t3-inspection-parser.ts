@@ -11,10 +11,13 @@ import {
 import { scoreTemplateItems } from "../rubric-scoring";
 import { normalizeProjectName } from "../import-parser";
 import {
+  ABSENCE_MARKER_RE,
   cellText,
   detectProjectFromText,
   findDateInSheet,
   findLabeledValue,
+  isStandaloneAbsenceMarker,
+  looksLikeInvalidDateText,
   normalizeDotName,
   normalizeTeacherName,
   parseDateTextValue,
@@ -108,7 +111,7 @@ export interface T3InspectionRow {
   matchedTeacherName?: string;
   matchedProject?: string;
   matchedMentorName?: string;
-  matchStatus?: "matched" | "unmatched" | "ambiguous";
+  matchStatus?: "matched" | "unmatched" | "ambiguous" | "conflict";
   unmatched?: boolean;
 }
 
@@ -149,6 +152,7 @@ export interface T3InspectionParseResult {
   inspectionDate: string;
   dateRaw: string;
   needsYearConfirmation: boolean;
+  dateError?: string;
   project: string;
   campus: string;
   venue: string;
@@ -603,7 +607,8 @@ function parseFeedbackSheet(sheet: SafeSheetData): T3FeedbackRow[] {
 function findSheetDate(
   sheet: SafeSheetData,
   maxRow: number,
-  confirmedYear?: number | null
+  confirmedYear?: number | null,
+  onInvalid?: (raw: string) => void
 ): ReturnType<typeof parseDateTextValue> {
   for (let r = 1; r <= Math.min(maxRow, sheet.rows.length); r++) {
     const row = sheet.rows[r - 1] ?? [];
@@ -613,14 +618,17 @@ function findSheetDate(
       if (/日期|时间/.test(text)) {
         const direct = parseDateTextValue(text, confirmedYear);
         if (direct) return direct;
+        if (looksLikeInvalidDateText(text)) onInvalid?.(text);
         for (let offset = 1; offset <= 3; offset++) {
           const near = parseDateTextValue(row[c + offset], confirmedYear);
           if (near) return near;
+          const nearText = cellText(row[c + offset]);
+          if (nearText && looksLikeInvalidDateText(nearText)) onInvalid?.(nearText);
         }
       }
     }
   }
-  return findDateInSheet(sheet, { maxRow, confirmedYear });
+  return findDateInSheet(sheet, { maxRow, confirmedYear, onInvalid });
 }
 
 function findT3Title(sheet: SafeSheetData, maxRow: number): string {
@@ -687,15 +695,30 @@ function parseT3Row(
   }
   const effectiveMaxScore = hasServiceSection ? 100 : 70;
 
-  // 缺席识别：整行任意单元格包含请假/生病请假/缺席
+  // 缺席识别：仅检查分值单元格或独立短文本标记，避免长评语误判
   let absentReason = "";
-  for (const cell of rawRow) {
-    const text = cellText(cell);
+  const scoreCols = new Set<number>();
+  for (const col of Object.values(header.itemCols)) {
+    if (col) scoreCols.add(col);
+  }
+  if (header.totalCol) scoreCols.add(header.totalCol);
+  for (const col of scoreCols) {
+    const text = cellText(getSheetCell(sheet, row1, col, false));
     if (!text) continue;
-    const match = text.match(/(生病请假|请假|缺席)/);
+    const match = text.match(ABSENCE_MARKER_RE);
     if (match) {
       absentReason = match[0];
       break;
+    }
+  }
+  if (!absentReason) {
+    for (const cell of rawRow) {
+      const text = cellText(cell);
+      if (!text) continue;
+      if (isStandaloneAbsenceMarker(text)) {
+        absentReason = text.trim();
+        break;
+      }
     }
   }
 
@@ -733,7 +756,7 @@ function parseT3Row(
       const text = cellText(getSheetCell(sheet, row1, c, true));
       if (!text) continue;
       if (text.includes("无磨服")) continue;
-      if (/(生病请假|请假|缺席)/.test(text)) continue;
+      if (isStandaloneAbsenceMarker(text)) continue;
       if (c === header.teacherCol || c === header.judgeCol || c === header.projectCol) continue;
       if (c === header.mentorCol || c === header.stageCol || c === header.serialCol) continue;
       if (c === header.totalCol) continue;
@@ -1079,6 +1102,7 @@ export function parseT3InspectionWorkbook(
   let inspectionDate = "";
   let dateRaw = "";
   let needsYearConfirmation = false;
+  let dateError = "";
   let project = options?.defaultProject
     ? normalizeProjectName(options.defaultProject).project
     : "";
@@ -1156,11 +1180,14 @@ export function parseT3InspectionWorkbook(
     );
     const sheetJudge = metaJudge || extractJudgeFromSheetName(sheet.name);
     if (!dateRaw) {
-      const dateInfo = findSheetDate(sheet, maxMetaRow, options?.confirmedYear);
+      const dateInfo = findSheetDate(sheet, maxMetaRow, options?.confirmedYear, (raw) => {
+        if (!dateError) dateError = `日期「${raw}」不是合法日期，请核对后重新上传。`;
+      });
       if (dateInfo) {
         inspectionDate = dateInfo.sessionDate;
         dateRaw = dateInfo.raw;
         needsYearConfirmation = dateInfo.needsYearConfirmation;
+        dateError = "";
       }
     }
     if (!project) {
@@ -1210,6 +1237,7 @@ export function parseT3InspectionWorkbook(
     let sheetHasNonZero = false;
     let sheetHasComment = false;
     let sheetHasAbsent = false;
+    let sheetHasError = false;
 
     for (let r = header.headerRow + 1; r <= sheet.rows.length; r++) {
       const rawRow = sheet.rows[r - 1];
@@ -1231,12 +1259,13 @@ export function parseT3InspectionWorkbook(
       if (hasNonZeroScore) sheetHasNonZero = true;
       if (hasComment) sheetHasComment = true;
       if (hasAbsent) sheetHasAbsent = true;
+      if (row.errors.length > 0 || row.hardErrors.length > 0) sheetHasError = true;
     }
 
-    // 自动跳过空白或全 0 的评委打分表（无分数、无评语、无缺席标记）
+    // 自动跳过空白或全 0 的评委打分表（无分数、无评语、无缺席标记、无解析错误）
     if (
       sheetRows.length === 0 ||
-      (!sheetHasNonZero && !sheetHasComment && !sheetHasAbsent)
+      (!sheetHasNonZero && !sheetHasComment && !sheetHasAbsent && !sheetHasError)
     ) {
       skippedBlankSheets++;
       continue;
@@ -1251,11 +1280,14 @@ export function parseT3InspectionWorkbook(
       const header = findT3Header(sheet) ?? findOrderHeader(sheet) ?? findFeedbackHeader(sheet);
       const maxRow = header ? header.headerRow - 1 : Math.min(8, sheet.rows.length);
       if (maxRow <= 0) continue;
-      const dateInfo = findSheetDate(sheet, maxRow, options?.confirmedYear);
+      const dateInfo = findSheetDate(sheet, maxRow, options?.confirmedYear, (raw) => {
+        if (!dateError) dateError = `日期「${raw}」不是合法日期，请核对后重新上传。`;
+      });
       if (dateInfo) {
         inspectionDate = dateInfo.sessionDate;
         dateRaw = dateInfo.raw;
         needsYearConfirmation = dateInfo.needsYearConfirmation;
+        dateError = "";
         break;
       }
     }
@@ -1298,6 +1330,7 @@ export function parseT3InspectionWorkbook(
   }
 
   for (const row of scoringRows) errors.push(...row.errors);
+  if (dateError) errors.unshift(dateError);
   if (scoringSheetCount === 0) {
     errors.push(
       "未识别到新教师课检打分表（需包含磨课部分 1.教学目标…7.教学互动 等评分列）。"
@@ -1317,6 +1350,7 @@ export function parseT3InspectionWorkbook(
     inspectionDate,
     dateRaw,
     needsYearConfirmation,
+    ...(dateError ? { dateError } : {}),
     project,
     campus,
     venue,
