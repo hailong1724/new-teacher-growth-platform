@@ -37,11 +37,11 @@ import { PublicGrowthJourneyCard } from "@/components/my-growth/PublicGrowthJour
 import { GrowthPathMap } from "@/components/my-growth/GrowthPathMap";
 import { CapabilityFocusCards } from "@/components/my-growth/CapabilityFocusCards";
 import type { PublicRehearsalGrowthDTO } from "@/lib/rehearsal-public-map";
-import { SproutGrowthPath } from "@/components/ui/Illustrations";
 import { GROWTH_BADGE_ARTWORK, getProjectMascot } from "@/lib/illustrations";
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SegmentedTabs,
   SelectField,
   SmoothDisclosure,
@@ -55,8 +55,6 @@ import { displayStageLabel } from "@/lib/ui-copy";
 import {
   computeGrowthBadges,
   computeOnboardDays,
-  getTeacherJourneyStep,
-  teacherJourneySteps,
   type GrowthBadge,
 } from "@/lib/teacher-journey";
 import type { TeachingResourceItem } from "@/app/api/config/route";
@@ -77,6 +75,10 @@ const RESOURCE_CATEGORY_STYLE: Record<string, string> = {
   家长沟通: "surface-warm-soft",
   入职指引: "surface-subtle text-secondary",
 };
+const SUPPORT_DESK_HELP =
+  "备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交；不勾选保密时，带教导师可以看到你的求助。回复都会出现在「我的求助记录」里。";
+const LEAVE_FORM_HELP =
+  "本项目培训师和师训人员可能收到安排提醒。通知不含事由和证明，详情保存在有权限查看的档案中。只写安排所需的信息即可。";
 
 interface MyProfile {
   selfCheckin?: {canCheckin:boolean; reason:string; mentorStatus:string; canContact:boolean};
@@ -207,12 +209,12 @@ function PreServiceContacts({ account, cohortId, round }: { account: string; coh
       <div className="min-w-0 wrap-anywhere">
         <h2 className="text-sm font-semibold">本期培训师 · {contact ? primaryLabel(contact) : data ? "待安排" : "正在查询…"}</h2>
         <p className="mt-1 text-secondary">{contact?.trainerName
-          ? "作业、磨课和心得可以找这位老师。实际点评人见每条批注。"
-          : "有作业或磨课问题，可以先找师训老师。"}</p>
+          ? "作业、磨课与心得可找这位老师。"
+          : "作业或磨课问题可先找师训老师。"}</p>
       </div>
       <div className="min-w-0 wrap-anywhere">
         <h2 className="text-sm font-semibold">班务与调期 · {contact?.opsOwnerName || "师训老师"}</h2>
-        <p className="mt-1 text-secondary">排课和调期可以找师训老师。请假仍在下方提交。</p>
+        <p className="mt-1 text-secondary">排课、调期可找师训老师。</p>
       </div>
     </BentoCard>
   );
@@ -751,7 +753,8 @@ function MyGrowthContent() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-bold text-sm flex items-center gap-2">
           <CheckCircle2 className="size-4 text-(--growth-color)" />
-          首次接班准备清单
+          接班准备清单
+          <InfoTip content="勾选进度只保存在你自己的浏览器里，不进入考核。" label="清单说明" />
         </h2>
         <span className="surface-growth-soft rounded-full border px-2.5 py-1 text-xs font-bold tabular-nums">
           {prepDoneCount} / {PREP_CHECKLIST_ITEMS.length}
@@ -779,21 +782,20 @@ function MyGrowthContent() {
           </div>
         ))}
       </div>
-      <p className="text-muted text-[11px]">勾选进度只保存在你自己的浏览器里，不进入考核。</p>
     </BentoCard>
   ) : null;
   const teachingResourcesCard = (
     <BentoCard as="section" ariaLabel="教学资源快捷入口" className="space-y-3">
       <h2 className="font-bold text-sm flex items-center gap-2">
         <BookOpen className="text-brand size-4" />
-        教学资源快捷入口
+        教学资源
       </h2>
       {myResources.length === 0 ? (
         <EmptyState
           illustration="garden"
           compact
           title="资源整理中"
-          description="教研与师训团队正在整理示范课与备课资源链接，可先向带教导师获取。"
+          description="可先向带教导师获取。"
         />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -897,9 +899,6 @@ function MyGrowthContent() {
             <h1 className="text-2xl font-extrabold tracking-tight">
               {me.name}（{me.classRole}）
             </h1>
-            <p className="mt-1 text-sm leading-6 text-white/90">
-              这里陪你看见每次进步、查看导师鼓励与随时发起求助。
-            </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/85">
               <StatusBadge label={displayStageLabel(me.stage, "teacher")} tone="brand" />
               <ProjectBadge project={me.project} size="sm" />
@@ -915,7 +914,7 @@ function MyGrowthContent() {
             <div className="mt-3 inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-(--border-subtle) bg-(--surface-card) px-3.5 py-2 text-(--page-text) shadow-xs">
               <Sparkles className="size-4 shrink-0 text-brand" aria-hidden="true" />
               <span className="text-sm font-extrabold tabular-nums">{onboardInfo.label}</span>
-              <span className="text-xs text-secondary">{me.name}，欢迎回到你的成长空间</span>
+              <span className="text-xs text-secondary">{me.name}，欢迎回来</span>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-3 max-sm:w-full max-sm:justify-between">
@@ -950,15 +949,6 @@ function MyGrowthContent() {
             )}
           </div>
         </div>
-
-        <div className="mt-5 rounded-2xl bg-(--surface-card) text-(--page-text) p-4 shadow-xs">
-          <p className="mb-3 text-xs text-secondary">
-            {moduleFlags.probationReview
-              ? "当前成长阶段 · 独立授课经历与转正阶段分开记录"
-              : "当前成长阶段 · 按真实学习与课堂历程逐步记录"}
-          </p>
-          <SproutGrowthPath currentStep={getTeacherJourneyStep(me.stage)} steps={teacherJourneySteps} />
-        </div>
       </div>
 
       <GrowthPathMap
@@ -977,12 +967,12 @@ function MyGrowthContent() {
             <h2 className="flex items-center gap-2 text-sm font-bold">
               <Award className="size-4 text-(--warm-color)" aria-hidden="true" />
               我的成长徽章墙
+              <InfoTip content="点击任意勋章，可查看大图与解锁条件。" label="徽章说明" />
             </h2>
             <span className="text-xs font-semibold text-secondary tabular-nums">
               已点亮 {unlockedBadgeCount} / {growthBadges.length}
             </span>
           </div>
-          <p className="text-[11px] leading-4 text-muted">点击任意勋章，可查看大图与解锁条件。</p>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
             {growthBadges.map((badge) => {
               const artwork = GROWTH_BADGE_ARTWORK[badge.key];
@@ -1116,7 +1106,7 @@ function MyGrowthContent() {
               </div>
               {me.stage === "二培待分班" && (
                 <span className="surface-warm-soft rounded-lg border px-2.5 py-1 text-xs font-semibold">
-                  下一轮培训安排以师训老师通知为准。想了解接下来怎么练，可以联系师训老师。
+                  安排以师训老师通知为准。
                 </span>
               )}
             </div>
@@ -1164,7 +1154,7 @@ function MyGrowthContent() {
                 className="card-surface p-5 space-y-3 text-xs">
                 <div className="flex items-center justify-between">
                   <h2 className="font-bold text-sm flex items-center gap-1.5">
-                    <BookOpen className="size-4 text-(--brand-color)" /> 在线提交培训心得
+                    <BookOpen className="size-4 text-(--brand-color)" /> 培训心得
                   </h2>
                 </div>
                 {preErr && <div role="alert" className="surface-danger-soft rounded-lg border p-2 font-semibold">{preErr}</div>}
@@ -1228,8 +1218,8 @@ function MyGrowthContent() {
                     <EmptyState
                       illustration="garden"
                       compact
-                      title="还没有培训心得记录"
-                      description="在线提交后，培训师与师训老师会在这里审阅并回复。"
+                      title="暂无心得"
+                      description="提交后由培训师审阅。"
                     />
                   </div>
                 )}
@@ -1237,12 +1227,19 @@ function MyGrowthContent() {
 
               <form onSubmit={e => submitTraining(e,"leave")} onChangeCapture={() => { leaveContext.current ??= currentPreserviceContext(); }}
                 className="card-surface p-5 space-y-3 text-xs">
-                <h2 className="font-bold text-sm flex items-center gap-1.5">
-                  <Calendar className="size-4 text-(--warm-color)" /> 职前在线请假申请
-                </h2>
-                <p className="text-secondary leading-relaxed">
-                  本项目培训师和师训人员可能收到安排提醒。通知不含事由和证明，详情保存在有权限查看的档案中。只写安排所需的信息即可。
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-bold text-sm flex items-center gap-1.5">
+                    <Calendar className="size-4 text-(--warm-color)" /> 职前请假申请
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <InfoTip content={LEAVE_FORM_HELP} label="请假说明" />
+                    <StatusBadge
+                      tone="neutral"
+                      label="保密"
+                      icon={<Shield className="size-3" aria-hidden="true" />}
+                    />
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="text-secondary block font-semibold mb-1">请假日期</label>
@@ -1325,10 +1322,10 @@ function MyGrowthContent() {
             />
             <div>
               <h2 className="font-bold text-sm" tabIndex={-1}>
-                今日出勤与磨课打卡（{today}，北京时间）
+                今日打卡 <span className="text-muted text-xs font-medium">{today}</span>
               </h2>
               <div className="text-muted text-xs">
-                {checkedToday ? "今天已打卡" : "完成出勤与磨课后再打卡。"}
+                {checkedToday ? "已打卡" : "出勤与磨课完成后打卡。"}
               </div>
             </div>
           </div>
@@ -1359,16 +1356,23 @@ function MyGrowthContent() {
           </div>
         </div>
 
-        {!me.selfCheckin.canContact ? <p className="text-secondary text-xs">{showSupportDesk && showToolsTab ? "带教导师安排中。需要了解进展，可在「备课与求助」里留言。" : "带教导师安排中，有需要可以联系师训老师。"}</p> : <>
-        <p className="text-secondary text-xs leading-5">小记对导师可见，有回复后可到成长档案查看。{showSupportDesk && showToolsTab && <>如果有不方便直接向导师说的心里话或排班压力，可以用「备课与求助」里的
-          <button
-            type="button"
-            onClick={() => switchTab("tools", true)}
-            className="text-(--brand-text) cursor-pointer font-semibold underline"
-          >
-            成长小树洞
-          </button>。</>}
-        </p>
+        {!me.selfCheckin.canContact ? <p className="text-secondary text-xs">{showSupportDesk && showToolsTab ? "带教导师安排中，可在「备课与求助」留言。" : "带教导师安排中，可联系师训老师。"}</p> : <>
+        <div className="flex flex-wrap items-center gap-2 text-xs leading-5 text-secondary">
+          <StatusBadge tone="brand" label="导师可见" />
+          <span>有回复可在成长档案查看。</span>
+          {showSupportDesk && showToolsTab && (
+            <span>
+              不方便直接说的，可用
+              <button
+                type="button"
+                onClick={() => switchTab("tools", true)}
+                className="text-(--brand-text) cursor-pointer font-semibold underline"
+              >
+                成长小树洞
+              </button>
+            </span>
+          )}
+        </div>
         {/* 手机端 H5 一键状态快捷点选 */}
         <div className="flex flex-wrap gap-1.5">
           {["今日状态很好", "首班有点紧张", "有课堂控场疑问", "通勤有些疲惫"].map((chip) => {
@@ -1440,9 +1444,7 @@ function MyGrowthContent() {
       {!isPreServiceStage && tab === "today" && showToolsTab && (
         <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-dashed px-4 py-3 text-xs">
           <span className="text-secondary">
-            {showSupportDesk
-              ? "需要首次接班自检清单、教学资源入口或私密求助？"
-              : "需要首次接班自检清单或教学资源？"}
+            {showSupportDesk ? "备课清单、教学资源与私密求助" : "备课清单与教学资源"}
           </span>
           <button
             type="button"
@@ -1483,13 +1485,14 @@ function MyGrowthContent() {
                   <MessageCircleHeart className="size-4 text-(--warm-color)" />
                   <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
                 </h2>
-                <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-                  <Shield className="size-3" /> 可保密 · 可匿名
-                </span>
-              </div>
-
-              <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-                备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交；不勾选保密时，带教导师可以看到你的求助。回复都会出现在「我的求助记录」里。
+                <div className="flex flex-wrap items-center gap-2">
+                  <InfoTip content={SUPPORT_DESK_HELP} label="求助说明" />
+                  <StatusBadge
+                    tone="brand"
+                    label="保密 · 可匿名"
+                    icon={<Shield className="size-3" aria-hidden="true" />}
+                  />
+                </div>
               </div>
 
               <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
@@ -1579,16 +1582,11 @@ function MyGrowthContent() {
       <>
       <BentoCard as="section" ariaLabel="历次磨课与能力进步轨迹" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-sm font-bold">
-              <Sparkles className="size-4 text-(--brand-color)" aria-hidden="true" />
-              历次磨课与能力进步轨迹
-            </h2>
-            <p className="mt-0.5 text-xs leading-5 text-secondary">
-              这里只汇总导师公开给你的课堂亮点与建议，以及练习与授课足迹。
-            </p>
-          </div>
-          <span className="text-xs text-muted">按时间先后排列</span>
+          <h2 className="flex items-center gap-2 text-sm font-bold">
+            <Sparkles className="size-4 text-(--brand-color)" aria-hidden="true" />
+            历次磨课与能力进步轨迹
+            <InfoTip content="这里只汇总导师公开给你的课堂亮点与建议，以及练习与授课足迹。" label="轨迹说明" />
+          </h2>
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1598,8 +1596,8 @@ function MyGrowthContent() {
               <EmptyState
                 illustration="garden"
                 compact
-                title="还没有导师公开的磨课记录"
-                description="导师保存磨课反馈后，会按时间顺序出现在这里。"
+                title="暂无磨课记录"
+                description="导师保存反馈后会显示在这里。"
               />
             ) : (
               <ol className="divide-y divide-(--border-subtle) rounded-xl border border-(--border-subtle) px-3">
@@ -1636,8 +1634,8 @@ function MyGrowthContent() {
                 <EmptyState
                   illustration="compass"
                   compact
-                  title="暂无课堂观察与授课足迹"
-                  description="完成模拟练习或真实授课记录后，这里会逐步积累。"
+                  title="暂无课堂足迹"
+                  description="练习或授课后会逐步积累。"
                 />
               ) : (
                 <div className="space-y-2">
@@ -1701,20 +1699,22 @@ function MyGrowthContent() {
 
       <div className="card-surface p-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-bold">导师鼓励与练习建议</h2>
-          <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold">
-            <Shield className="size-3" aria-hidden="true" /> 你和导师可见
-          </span>
+          <h2 className="font-bold flex items-center gap-1.5">
+            导师鼓励与练习建议
+            <InfoTip content="这里记录你与导师互相留下的文字鼓励与练习建议，不展示单次评分。" label="反馈说明" />
+          </h2>
+          <StatusBadge
+            tone="brand"
+            label="你和导师可见"
+            icon={<Shield className="size-3" aria-hidden="true" />}
+          />
         </div>
-        <p className="text-xs leading-5 text-secondary">
-          这里记录你与导师互相留下的文字鼓励与练习建议，不展示单次评分。
-        </p>
         <div className="max-h-72 divide-y divide-(--border-subtle) overflow-y-auto pr-1">
             {me.mentorshipLogs.length === 0 ? (
               <EmptyState
                 illustration="garden"
-                title="暂无导师反馈与打卡记录"
-                description="入职后导师的每次磨课反馈与你的每日打卡都会沉淀在这里。"
+                title="暂无反馈记录"
+                description="导师反馈与打卡会沉淀在这里。"
               />
             ) : (
               me.mentorshipLogs.map((l) => (
@@ -1822,10 +1822,6 @@ function MyGrowthContent() {
             </h2>
           </div>
 
-          <p className="surface-subtle rounded-xl border p-3 text-xs leading-5 text-secondary">
-            培训期间的练习、心得与导师建议会陆续同步在这里，帮助你从容开启第一阶段。
-          </p>
-
           {(focusTags.length > 0 || me.preService?.first4WeeksFocus) && (
             <div className="surface-warm-soft rounded-xl p-4 space-y-2 text-xs">
               <div className="font-bold">前 4 周成长小目标</div>
@@ -1874,13 +1870,14 @@ function MyGrowthContent() {
               <MessageCircleHeart className="size-4 text-(--warm-color)" />
               <span id="private-support" className="scroll-mt-24">成长小树洞 · 适应与求助</span>
             </h2>
-            <span className="surface-brand-soft inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
-              <Shield className="size-3" /> 可保密 · 可匿名
-            </span>
-          </div>
-
-          <div className="surface-warm-soft rounded-xl border p-3 text-xs leading-5">
-            备课卡壳、排班太满，或是想找人聊聊，都可以写在这里。你可以选择对导师保密或匿名提交；不勾选保密时，带教导师可以看到你的求助。回复都会出现在「我的求助记录」里。
+            <div className="flex flex-wrap items-center gap-2">
+              <InfoTip content={SUPPORT_DESK_HELP} label="求助说明" />
+              <StatusBadge
+                tone="brand"
+                label="保密 · 可匿名"
+                icon={<Shield className="size-3" aria-hidden="true" />}
+              />
+            </div>
           </div>
 
           <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
