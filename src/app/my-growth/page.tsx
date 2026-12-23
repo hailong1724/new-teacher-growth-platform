@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { CelebrateBurst, ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import { PublicGrowthJourneyCard } from "@/components/my-growth/PublicGrowthJourneyCard";
+import { GrowthPathMap } from "@/components/my-growth/GrowthPathMap";
 import { CapabilityFocusCards } from "@/components/my-growth/CapabilityFocusCards";
 import type { PublicRehearsalGrowthDTO } from "@/lib/rehearsal-public-map";
 import { SproutGrowthPath } from "@/components/ui/Illustrations";
@@ -959,6 +960,14 @@ function MyGrowthContent() {
           <SproutGrowthPath currentStep={getTeacherJourneyStep(me.stage)} steps={teacherJourneySteps} />
         </div>
       </div>
+
+      <GrowthPathMap
+        stage={me.stage}
+        onboardWeeks={me.onboardWeeks}
+        onboardLabel={onboardInfo.label}
+        unlockedBadgeCount={unlockedBadgeCount}
+        totalBadgeCount={growthBadges.length}
+      />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PublicGrowthJourneyCard publicGrowth={me.publicGrowth ?? null} />
