@@ -109,12 +109,14 @@ interface CohortItem extends CohortLike {
 interface SavedMetricItem {
   id: string;
   name: string;
-  total: number;
-  negativeCount: number;
-  negativeRate: number;
-  regRate: number;
+  total: number | null;
+  negativeCount: number | null;
+  negativeRate: number | null;
+  regRate: number | null;
   focusTarget: string;
-  lift: number;
+  lift: number | null;
+  lowSample?: boolean;
+  obsoletePoints?: boolean;
 }
 
 interface IncompleteTeacher {
@@ -1223,27 +1225,52 @@ export default function DashboardPage() {
               <EmptyState compact illustration="compass" title="暂未固定追踪指标，可在「人才分析」中一键固定关注的流失/留存规律。" />
             ) : (
               <div className="space-y-2">
-                {savedMetrics.map((m) => (
-                  <Link
-                    key={m.id}
-                    href="/analytics"
-                    className="block p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) text-xs hover:border-(--brand-color) transition-colors"
-                  >
-                    <div className="font-bold text-(--page-text)">{m.name}</div>
-                    <div className="text-secondary mt-1 flex items-center justify-between">
-                      <span>符合 {m.total} 人</span>
-                      <span
-                        className={`font-bold ${
-                          m.focusTarget === "retention" ? "text-(--growth-text)" : "text-(--danger-text)"
-                        }`}
-                      >
-                        {m.focusTarget === "retention"
-                          ? `${probationReviewEnabled ? "转正率" : "独立率"} ${m.regRate}%`
-                          : `流失率 ${m.negativeRate}%（${m.lift}倍）`}
-                      </span>
-                    </div>
-                  </Link>
-                ))}
+                {savedMetrics.map((m) => {
+                  const unavailable = m.obsoletePoints || m.lowSample || m.total == null;
+                  const retentionText =
+                    m.regRate == null
+                      ? "暂不展示比率"
+                      : `${probationReviewEnabled ? "转正率" : "独立率"} ${m.regRate}%`;
+                  const negativeText =
+                    m.negativeRate == null
+                      ? "暂不展示比率"
+                      : m.lift == null
+                        ? `流失率 ${m.negativeRate}%`
+                        : `流失率 ${m.negativeRate}%（${m.lift}倍）`;
+                  return (
+                    <Link
+                      key={m.id}
+                      href="/analytics"
+                      className="block p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle) text-xs hover:border-(--brand-color) transition-colors"
+                    >
+                      <div className="font-bold text-(--page-text)">{m.name}</div>
+                      <div className="text-secondary mt-1 flex items-center justify-between gap-2">
+                        <span>
+                          {m.obsoletePoints
+                            ? "旧分组已停用，请重选条件"
+                            : m.lowSample || m.total == null
+                              ? "分组或对照不足 5 人"
+                              : `符合 ${m.total} 人`}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            unavailable
+                              ? "text-muted"
+                              : m.focusTarget === "retention"
+                                ? "text-(--growth-text)"
+                                : "text-(--danger-text)"
+                          }`}
+                        >
+                          {unavailable
+                            ? "暂不展示比率"
+                            : m.focusTarget === "retention"
+                              ? retentionText
+                              : negativeText}
+                        </span>
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </BentoCard>
