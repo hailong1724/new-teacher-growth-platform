@@ -1,6 +1,8 @@
 "use client";
 import { RecordQuality } from "@/components/RecordQuality";
-import { BentoCard, EmptyState, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
+import { FilterToolbar, PageHeaderBar, TablePaginationFooter } from "@/components/ui/StandardListPage";
 
 import { CohortBadge, ProjectBadge } from "@/components/ui/ScopeBadges";
 import type { CohortLike } from "@/lib/project-cohort";
@@ -12,6 +14,7 @@ import { ExecutiveBoard, type ProjectTargetRecord } from "@/components/dashboard
 import type { DashboardTeacher } from "@/lib/workbench";
 import { businessDate, hasStarted } from "@/lib/retention";
 import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
+import { summarizeHiringTargets } from "@/lib/leader-metrics";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -21,16 +24,12 @@ import {
   Award,
   BarChart3,
   BellRing,
-  BookOpenText,
   Bookmark,
   CheckCircle2,
   ClipboardCheck,
   FileWarning,
-  HeartHandshake,
-  Lock,
   MessageCircleHeart,
   Plus,
-  Sparkles,
   TrendingUp,
   UserCog,
   UserPlus,
@@ -46,12 +45,7 @@ import {
   getTeacherRiskBadges,
   parseStringListJson,
 } from "@/lib/domain";
-import {
-  AnimatedNumber,
-  PageWrapper,
-  StaggerGrid,
-  StaggerItem,
-} from "@/components/ui/MotionPrimitives";
+import { PageWrapper } from "@/components/ui/MotionPrimitives";
 
 interface TeacherItem extends DashboardTeacher {
   bookingBlocked?: boolean;
@@ -94,6 +88,20 @@ interface MentorItem {
   maxCapacity: number;
   regularizedCount: number;
   overdueMentees: Array<{ id: string; name: string; lastLogDate: string }>;
+  activeMentees?: Array<{
+    id: string;
+    name: string;
+    project: string;
+    stage: string;
+    onboardDate?: string | null;
+    mentorshipLogCount: number;
+    halfYearStatus: string;
+    latestConversionRate: number | null;
+    latestInspectionConclusion: string | null;
+    isPotentialModel: boolean;
+    topFocusCapabilities: string[];
+    topStrengthCapabilities: string[];
+  }>;
 }
 
 interface CohortItem extends CohortLike {
@@ -252,8 +260,9 @@ export default function DashboardPage() {
   const visit = useVisit();
   const [activeViewRole, setActiveViewRole] = useState<RoleKey | null>(null);
   const [hrTab, setHrTab] = useBoardFilter<"todo" | "funnel">("hrTab", ["todo", "funnel"], "todo");
-  const [trainingTab, setTrainingTab] = useBoardFilter<"todo" | "overview">("trainingTab", ["todo", "overview"], "todo");
-  const [msTab, setMsTab] = useBoardFilter<"todo" | "team">("msTab", ["todo", "team"], "todo");
+  const [trainingTab, setTrainingTab] = useBoardFilter<"overview" | "todo">("trainingTab", ["overview", "todo"], "overview");
+  const [trainerTab, setTrainerTab] = useBoardFilter<"todo" | "overview">("trainerTab", ["todo", "overview"], "todo");
+  const [msTab, setMsTab] = useBoardFilter<"overview" | "todo" | "team">("msTab", ["overview", "todo", "team"], "overview");
   const [teachers, setTeachers] = useState<TeacherItem[]>([]);
   const [cohorts, setCohorts] = useState<CohortItem[]>([]);
   const [pointsThreshold, setPointsThreshold] = useState(50);
@@ -333,6 +342,10 @@ export default function DashboardPage() {
   const [msUnassignedFilter, setMsUnassignedFilter] = useState<"all" | "onboarded" | "pending">("all");
   const [msUnassignedPage, setMsUnassignedPage] = useState(1);
   const [msOverduePage, setMsOverduePage] = useState(1);
+  const [msMenteeSearch, setMsMenteeSearch] = useState("");
+  const [msHalfYearFilter, setMsHalfYearFilter] = useState("all");
+  const [msMentorFilter, setMsMentorFilter] = useState("all");
+  const [msMenteePage, setMsMenteePage] = useState(1);
   const [hrOnboardSearch, setHrOnboardSearch] = useState("");
   const [hrOnboardFilter, setHrOnboardFilter] = useState<"all" | "ready" | "review">("all");
   const [hrOnboardPage, setHrOnboardPage] = useState(1);
@@ -344,6 +357,7 @@ export default function DashboardPage() {
     setPendingOnboardPage(1);
     setMsUnassignedPage(1);
     setMsOverduePage(1);
+    setMsMenteePage(1);
     setHrOnboardPage(1);
   }, [selectedProject]);
 
@@ -577,7 +591,7 @@ export default function DashboardPage() {
   }
 
   if (!user || !roleInfo || loading) {
-    return <div className="py-12 text-center text-sm text-muted">加载工作台中...</div>;
+    return <div className="py-12 text-center text-sm text-muted">加载中…</div>;
   }
 
   const userRoles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
@@ -834,7 +848,7 @@ export default function DashboardPage() {
         </Link>
       </div>
       {items.length === 0 ? (
-        <EmptyState compact illustration="caught-up" title="当前无重点关注新师" />
+        <EmptyState compact illustration="caught-up" title="暂无重点关注" />
       ) : (
         <div className="space-y-2.5">
           {items.slice(0, 5).map((t) => {
@@ -888,8 +902,7 @@ export default function DashboardPage() {
             ? <StatusBadge tone={supportPendingCount ? "warm" : "neutral"} label={`${supportPendingCount} 条待回复`} />
             : <StatusBadge tone="neutral" label="暂未取得待回复数量" />}
         </div>
-        <p className="text-xs text-secondary">进入求助工作台查看记录并回复新师。</p>
-        <Link href="/support" className="text-sm font-semibold text-brand hover:underline">打开求助工作台</Link>
+        <Link href="/support" className="text-sm font-semibold text-brand hover:underline">求助工作台 →</Link>
       </BentoCard>
     );
 
@@ -899,7 +912,7 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
             <BellRing className="w-4 h-4 text-(--warm-text)" />
-            带教协同与关注提醒
+            带教关注提醒
           </h2>
           <Link href="/mentors?tab=alerts" className="text-xs text-(--warm-text) font-bold hover:underline">
             {pendingAlertsInScope.length} 条待协同 →
@@ -943,7 +956,7 @@ export default function DashboardPage() {
         <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
           <span className="flex items-center gap-1.5">
             <FileWarning className="w-4 h-4 text-(--warm-text)" />
-            档案待补全提醒
+            档案待补
           </span>
           <StatusBadge tone="warm" label={`${items.length}`} />
         </h2>
@@ -1061,8 +1074,7 @@ export default function DashboardPage() {
           <EmptyState
             compact
             illustration="garden"
-            title="这一期没有在营学员"
-            description={`还有 ${staleClosedPreService.length} 位已结营期次学员等待核对，可以单独查看，不混进今天的提醒。`}
+            title="本期无在营学员"
             action={
               <button
                 type="button"
@@ -1072,7 +1084,7 @@ export default function DashboardPage() {
                   setPreServicePage(1);
                 }}
               >
-                查看已结营待核对 ({staleClosedPreService.length} 人)
+                查看待核对 ({staleClosedPreService.length})
               </button>
             }
           />
@@ -1080,7 +1092,7 @@ export default function DashboardPage() {
           <EmptyState
             compact
             illustration="caught-up"
-            title={preServiceSearch || preServiceFilter !== "all" ? "没有符合条件的学员" : "当前没有待核对的学员"}
+            title={preServiceSearch || preServiceFilter !== "all" ? "无匹配学员" : "暂无学员"}
           />
         )
       ) : (
@@ -1222,7 +1234,7 @@ export default function DashboardPage() {
               </Link>
             </div>
             {savedMetrics.length === 0 ? (
-              <EmptyState compact illustration="compass" title="暂未固定追踪指标，可在「人才分析」中一键固定关注的流失/留存规律。" />
+              <EmptyState compact illustration="compass" title="暂未固定指标" />
             ) : (
               <div className="space-y-2">
                 {savedMetrics.map((m) => {
@@ -1296,7 +1308,7 @@ export default function DashboardPage() {
             canEditTargets={canEditTargets}
             probationReviewEnabled={probationReviewEnabled}
             onTargetSaved={handleTargetSaved}
-            recordQualityNode={<RecordQuality project={selectedProject} />}
+            recordQualityNode={<RecordQuality project={selectedProject} compact />}
             actionQueuesNode={actionQueuesNode}
             trackingNode={trackingNode}
             trackingBadge={trackingBadge}
@@ -1371,11 +1383,25 @@ export default function DashboardPage() {
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
         {targetsErrorBanner}
+        {scopedTasks.length > 0 && (
+          <nav aria-label="当前待办" className="flex flex-wrap items-center gap-1.5">
+            {scopedTasks.map((task) => (
+              <Link
+                key={task.label}
+                href={task.href}
+                className="surface-subtle inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors hover:border-(--brand-color)"
+              >
+                {task.label} <b className="text-brand tabular-nums">{task.count}</b>
+              </Link>
+            ))}
+          </nav>
+        )}
         <ExecutiveBoard
           teachers={teachers}
           today={businessDate()}
           tasks={scopedTasks}
           projects={scope}
+          title={scope.length === 1 ? `${scope[0]} · 项目看板` : "项目新师看板"}
           compact={false}
           analyticsFunnel={selectedProject !== "全部"
             ? analyticsOverviewByProject[selectedProject]
@@ -1385,7 +1411,7 @@ export default function DashboardPage() {
           canEditTargets={canEditTargets}
           probationReviewEnabled={probationReviewEnabled}
           onTargetSaved={handleTargetSaved}
-          recordQualityNode={<RecordQuality project={selectedProject} />}
+          recordQualityNode={<RecordQuality project={selectedProject} compact />}
           trackingNode={projectTrackingNode}
           trackingBadge={scopedIncomplete.length}
           role={effectiveRole}
@@ -1428,144 +1454,270 @@ export default function DashboardPage() {
     });
     const msUnassignedPaged = paginate(filteredUnassigned, msUnassignedPage, 8);
     const msOverduePaged = paginate(overdueMentorsInScope, msOverduePage, 6);
+    const allActiveMentees = mentorsInScope.flatMap((m) =>
+      (m.activeMentees ?? []).map((t) => ({
+        ...t,
+        mentorId: m.id,
+        mentorName: m.name,
+      }))
+    );
+    const mentorNames = Array.from(new Set(mentorsInScope.map((m) => m.name)));
+    const msMenteeKeyword = msMenteeSearch.trim().toLowerCase();
+    const filteredMentees = allActiveMentees.filter((t) => {
+      const matchesQuery = !msMenteeKeyword ||
+        t.name.toLowerCase().includes(msMenteeKeyword) ||
+        t.project.toLowerCase().includes(msMenteeKeyword) ||
+        t.mentorName.toLowerCase().includes(msMenteeKeyword) ||
+        (t.topFocusCapabilities || []).some((c) => c.toLowerCase().includes(msMenteeKeyword));
+      const matchesHalf = msHalfYearFilter === "all" || t.halfYearStatus === msHalfYearFilter;
+      const matchesMentor = msMentorFilter === "all" || t.mentorName === msMentorFilter;
+      return matchesQuery && matchesHalf && matchesMentor;
+    });
+    const msMenteePaged = paginate(filteredMentees, msMenteePage, 15);
     return (
-      <PageWrapper className="space-y-6">
+      <PageWrapper className="space-y-4">
         {renderRoleViewSwitcher()}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-              {user.name} · 导师团队与配对工作台
-            </h1>
-            <p className="mt-1.5 text-sm leading-6 text-secondary">先帮待配对的新师选好导师，再看看哪几位导师最近需要协同支持。</p>
-          </div>
-          <Link
-            href="/mentors?tab=unassigned"
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-          >
-            <UserCog className="w-4 h-4" /> 进入导师配对台（{unassignedInScope.length} 位待配对）
-          </Link>
-        </div>
+        <PageHeaderBar
+          title="导师团队工作台"
+          count={allActiveMentees.length}
+          actions={
+            <Link
+              href="/mentors?tab=unassigned"
+              className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+            >
+              待配对 <b className="tabular-nums">{unassignedInScope.length}</b>
+            </Link>
+          }
+        />
 
-        <SegmentedTabs
-          ariaLabel="导师配对与带教视图"
-          value={msTab}
-          onChange={setMsTab}
-          options={[
-            { value: "todo", label: "待配对与带教提醒" },
-            { value: "team", label: "导师带教人数与档案提醒" },
+        <CompactStatStrip
+          ariaLabel="导师团队指标"
+          items={[
+            {
+              key: "active",
+              label: "在组新师",
+              value: allActiveMentees.length,
+              unit: "人",
+              tone: "brand",
+            },
+            {
+              key: "unassigned",
+              label: "待配对",
+              value: unassignedInScope.length,
+              unit: "人",
+              tone: unassignedInScope.length ? "warm" : "default",
+              onClick: () => setMsTab("todo"),
+            },
+            {
+              key: "overdue",
+              label: "超时未更新",
+              value: overdueMentorsInScope.length,
+              unit: "位导师",
+              tone: overdueMentorsInScope.length ? "danger" : "default",
+              infoTip: `近 ${mentorOverdueDays} 天待同步带教记录`,
+              onClick: () => setMsTab("todo"),
+            },
+            {
+              key: "slots",
+              label: "可承接名额",
+              value: availableMentorSlots,
+              unit: "位",
+              tone: "success",
+              onClick: () => setMsTab("team"),
+            },
           ]}
         />
 
-        {msTab === "todo" ? (
-        <>
-        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem>
-            <BentoCard tone="brand" className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">待配对导师的新师</div>
-              <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={unassignedInScope.length} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">
-                近 {mentorOverdueDays} 天待同步记录的导师
-              </div>
-              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-                <AnimatedNumber value={overdueMentorsInScope.length} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">导师可承接名额</div>
-              <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={availableMentorSlots} suffix=" 位" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">{probationReviewEnabled ? "导师团队累计转正" : "导师团队累计独立登台"}</div>
-              <div className="text-3xl font-extrabold text-(--growth-text) mt-1.5">
-                <AnimatedNumber value={mentorTotalReg} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-        </StaggerGrid>
+        <SegmentedTabs
+          ariaLabel="导师团队视图"
+          size="sm"
+          value={msTab}
+          onChange={setMsTab}
+          options={[
+            { value: "overview", label: "在组总览" },
+            { value: "todo", label: "配对与提醒", badge: unassignedInScope.length ? unassignedInScope.length : undefined },
+            { value: "team", label: "带教分布" },
+          ]}
+        />
 
+        {msTab === "overview" && (
+          <section className="min-w-0 overflow-hidden rounded-xl border border-(--border-subtle) bg-(--surface-card)">
+            <FilterToolbar className="px-3.5 pt-3">
+              <input
+                type="search"
+                value={msMenteeSearch}
+                onChange={(e) => {
+                  setMsMenteeSearch(e.target.value);
+                  setMsMenteePage(1);
+                }}
+                placeholder="搜姓名 / 项目 / 导师"
+                aria-label="搜索在组新师"
+                className="input-refined h-8 min-w-0 flex-1 px-2.5 py-1 text-xs sm:max-w-xs"
+              />
+              <select
+                aria-label="半年节点"
+                value={msHalfYearFilter}
+                onChange={(e) => {
+                  setMsHalfYearFilter(e.target.value);
+                  setMsMenteePage(1);
+                }}
+                className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+              >
+                <option value="all">全部节点</option>
+                <option value="待入职">待入职</option>
+                <option value="半年内">半年内</option>
+                <option value="已满半年">已满半年</option>
+              </select>
+              <select
+                aria-label="导师"
+                value={msMentorFilter}
+                onChange={(e) => {
+                  setMsMentorFilter(e.target.value);
+                  setMsMenteePage(1);
+                }}
+                className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+              >
+                <option value="all">全部导师</option>
+                {mentorNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </FilterToolbar>
+            {filteredMentees.length === 0 ? (
+              <EmptyState
+                compact
+                illustration="caught-up"
+                title={allActiveMentees.length ? "无匹配结果" : "暂无在组新师"}
+              />
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[860px] text-left text-xs">
+                    <thead className="bg-(--surface-subtle) text-muted">
+                      <tr className="border-b border-(--border-subtle)">
+                        {["姓名", "项目", "导师", "半年节点", "带教次数", "课检结论", "能力关注", "体验转化", "操作"].map((label) => (
+                          <th key={label} className="px-3 py-2 font-medium whitespace-nowrap">
+                            {label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-(--border-subtle)">
+                      {msMenteePaged.rows.map((t) => (
+                        <tr key={`${t.mentorId}-${t.id}`} className="hover:bg-(--surface-hover)">
+                          <td className="px-3 py-2 font-semibold whitespace-nowrap">
+                            <Link href={`/teachers/${t.id}`} className="text-(--page-text) hover:text-brand">
+                              {t.name}
+                            </Link>
+                          </td>
+                          <td className="px-3 py-2">
+                            <ProjectBadge project={t.project} size="xs" />
+                          </td>
+                          <td className="px-3 py-2 text-secondary whitespace-nowrap">{t.mentorName}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{t.halfYearStatus}</td>
+                          <td className="px-3 py-2 tabular-nums">{t.mentorshipLogCount}</td>
+                          <td className="px-3 py-2">
+                            {t.latestInspectionConclusion ? (
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <span className={t.latestInspectionConclusion === "通过" ? "font-semibold text-(--growth-text)" : "font-semibold text-(--warm-text)"}>
+                                  {t.latestInspectionConclusion}
+                                </span>
+                                {t.isPotentialModel && (
+                                  <StatusBadge tone="success" label="标杆候选" className="!px-1.5 !py-0 text-[10px]" />
+                                )}
+                              </span>
+                            ) : "—"}
+                          </td>
+                          <td className="px-3 py-2 text-secondary max-w-[180px] truncate" title={t.topFocusCapabilities.join("、")}>
+                            {t.topFocusCapabilities.length ? t.topFocusCapabilities.join("、") : "—"}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-brand tabular-nums whitespace-nowrap">
+                            {t.latestConversionRate == null ? "—" : `${t.latestConversionRate}%`}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <Link
+                              href={`/teachers/${t.id}?tab=mentor`}
+                              className="text-xs font-semibold text-brand hover:underline"
+                            >
+                              查看
+                            </Link>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <TablePaginationFooter
+                  total={filteredMentees.length}
+                  page={msMenteePaged.safePage}
+                  pageSize={15}
+                  onPageChange={setMsMenteePage}
+                  unitLabel="人"
+                />
+              </>
+            )}
+          </section>
+        )}
+
+        {msTab === "todo" && (
+        <>
         <Link
           href="/mentors?tab=pool"
-          className="block card-surface p-4 hover:border-(--brand-color) transition-colors"
+          className="block card-surface px-4 py-3 hover:border-(--brand-color) transition-colors"
         >
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-secondary">
-            <strong className="text-(--page-text)">导师培养执行概览</strong>
+            <strong className="text-(--page-text)">培养执行概览</strong>
             <span>待确认交接 <b className="text-brand">{pendingHandoff.length}</b> 人</span>
-            <span>待验证练习目标 <b className="text-brand">{pendingVerifyGoals.length}</b> 人</span>
-            <span>待导师复查支持 <b className="text-brand">{pendingRecheck.length}</b> 人</span>
-            <span className="ml-auto text-xs font-semibold text-brand">进入导师管理台 →</span>
+            <span>待验证目标 <b className="text-brand">{pendingVerifyGoals.length}</b> 人</span>
+            <span>待复查支持 <b className="text-brand">{pendingRecheck.length}</b> 人</span>
+            <span className="ml-auto text-xs font-semibold text-brand">导师管理台 →</span>
           </div>
         </Link>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-4">
             <BentoCard className="min-w-0 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                   <UserCog className="w-4 h-4 text-brand" />
-                  待配对导师的新师
+                  待配对新师
                 </h2>
                 <Link href="/mentors?tab=unassigned" className="text-xs font-semibold text-brand hover:underline">
-                  去一键分配 →
+                  一键分配 →
                 </Link>
               </div>
               {unassignedInScope.length === 0 ? (
-                <EmptyState compact illustration="caught-up" title="当前没有待配对的新师" />
+                <EmptyState compact illustration="caught-up" title="暂无待配对" />
               ) : (
                 <>
-                  <div className="flex flex-col gap-2">
-                    <ListSearch
+                  <FilterToolbar>
+                    <input
+                      type="search"
                       value={msUnassignedSearch}
-                      onChange={(value) => {
-                        setMsUnassignedSearch(value);
+                      onChange={(e) => {
+                        setMsUnassignedSearch(e.target.value);
                         setMsUnassignedPage(1);
                       }}
-                      placeholder="搜姓名 / 项目 / 意向校区 / 批次"
-                      label="搜索待配对的新师"
+                      placeholder="搜姓名 / 项目 / 校区 / 批次"
+                      aria-label="搜索待配对的新师"
+                      className="input-refined h-8 min-w-0 flex-1 px-2.5 py-1 text-xs sm:max-w-xs"
                     />
                     <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按入职状态筛选待配对的新师">
-                      <FilterButton
-                        active={msUnassignedFilter === "all"}
-                        onClick={() => {
-                          setMsUnassignedFilter("all");
-                          setMsUnassignedPage(1);
-                        }}
-                      >
+                      <FilterButton active={msUnassignedFilter === "all"} onClick={() => { setMsUnassignedFilter("all"); setMsUnassignedPage(1); }}>
                         全部
                       </FilterButton>
-                      <FilterButton
-                        active={msUnassignedFilter === "onboarded"}
-                        onClick={() => {
-                          setMsUnassignedFilter("onboarded");
-                          setMsUnassignedPage(1);
-                        }}
-                      >
-                        已入职优先
+                      <FilterButton active={msUnassignedFilter === "onboarded"} onClick={() => { setMsUnassignedFilter("onboarded"); setMsUnassignedPage(1); }}>
+                        已入职
                       </FilterButton>
-                      <FilterButton
-                        active={msUnassignedFilter === "pending"}
-                        onClick={() => {
-                          setMsUnassignedFilter("pending");
-                          setMsUnassignedPage(1);
-                        }}
-                      >
+                      <FilterButton active={msUnassignedFilter === "pending"} onClick={() => { setMsUnassignedFilter("pending"); setMsUnassignedPage(1); }}>
                         待入职
                       </FilterButton>
                     </div>
-                  </div>
+                  </FilterToolbar>
                   {msUnassignedPaged.rows.length === 0 ? (
-                    <EmptyState compact illustration="caught-up" title="没有符合条件的新师" />
+                    <EmptyState compact illustration="caught-up" title="无匹配结果" />
                   ) : (
                     <>
                       <div className="space-y-2">
@@ -1605,10 +1757,10 @@ export default function DashboardPage() {
             <BentoCard className="min-w-0 space-y-3">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-(--warm-text)" />
-                近 {mentorOverdueDays} 天待同步带教记录的导师
+                超时未更新导师
               </h2>
               {overdueMentorsInScope.length === 0 ? (
-                <EmptyState compact illustration="caught-up" title={`所有带教导师近 ${mentorOverdueDays} 天均有磨课或督课记录`} />
+                <EmptyState compact illustration="caught-up" title="暂无超时导师" />
               ) : (
                 <>
                   <div className="space-y-2">
@@ -1620,7 +1772,7 @@ export default function DashboardPage() {
                         <div className="min-w-0">
                           <div className="text-sm font-bold text-(--page-text)">导师：{m.name} <ProjectBadge project={m.project} size="xs" /></div>
                           <div className="mt-0.5 text-(--warm-text)">
-                            待同步记录的新师：
+                            待同步记录：
                             {m.overdueMentees
                               .map((t) => `${t.name}（上次：${t.lastLogDate}）`)
                               .join("、")}
@@ -1630,7 +1782,7 @@ export default function DashboardPage() {
                           href="/mentors?tab=pool"
                           className="btn-secondary whitespace-nowrap font-semibold"
                         >
-                          去关心跟进
+                          去跟进
                         </Link>
                       </div>
                     ))}
@@ -1652,12 +1804,14 @@ export default function DashboardPage() {
           </div>
         </div>
         </>
-        ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
+        )}
+
+        {msTab === "team" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-4">
             <BentoCard className="min-w-0 space-y-3">
-              <h2 className="font-bold text-(--page-text) text-sm">导师当前带教人数</h2>
-              {!mentorsInScope.length && <EmptyState compact illustration="garden" title="暂无导师带教数据" />}
+              <h2 className="font-bold text-(--page-text) text-sm">导师带教人数</h2>
+              {!mentorsInScope.length && <EmptyState compact illustration="garden" title="暂无导师数据" />}
               <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1 text-xs">
                 {mentorsInScope.map((m) => (
                   <div key={m.id} className="space-y-1">
@@ -1730,6 +1884,28 @@ export default function DashboardPage() {
       (t.cohort?.name || "").toLowerCase().includes(pendingOnboardKeyword)
     );
     const pendingOnboardPaged = paginate(filteredPendingOnboard, pendingOnboardPage, 8);
+
+    const cohortIdSet = new Set(cohortsInScope.map((c) => c.id));
+    const totalCohorts = cohortsInScope.length;
+    const totalTrainees = teachersInScope.filter((t) => {
+      const cid = t.cohortId || t.cohort?.id;
+      return Boolean(cid && cohortIdSet.has(cid)) || (t.stage !== "待入营" && Boolean(t.cohortId));
+    }).length;
+    const exitedStages = [
+      "待总监审批",
+      "待人力核验",
+      "待校长终审",
+      "待入职",
+      "岗前培训中",
+      "项目试用期",
+      "独立阶段",
+    ];
+    const exitedPool = teachersInScope.filter((t) => exitedStages.includes(t.stage)).length;
+    const enteredTrainingCount = teachersInScope.filter((t) => t.stage !== "待入营").length;
+    const enterRate = teachersInScope.length
+      ? Math.round((enteredTrainingCount / teachersInScope.length) * 100)
+      : null;
+
     const activeCohortBadges = activeCohorts.length > 0 && (
       <div className="flex flex-wrap gap-2">
         {activeCohorts.map((c) => {
@@ -1752,106 +1928,159 @@ export default function DashboardPage() {
       </div>
     );
     return (
-      <PageWrapper className="space-y-6">
+      <PageWrapper className="space-y-4">
         {renderRoleViewSwitcher()}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-              {user.name} · {ROLES[effectiveRole]?.label || "师训运营工作台"}
-            </h1>
-            <p className="mt-1.5 text-sm leading-6 text-secondary">查看本期记分和终试资格。积分可能含预填值，辅导前请核对实际表现。</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/preservice?tab=inbox"
-              className="btn-secondary text-xs font-semibold"
-            >
-              <MessageCircleHeart className="w-4 h-4 text-brand" /> 心得与请假审阅
-            </Link>
-            <Link
-              href="/onboarding-camp"
-              className="btn-secondary text-xs font-semibold"
-            >
-              <BookOpenText className="w-4 h-4 text-brand" /> 岗前训练营
-            </Link>
-            <Link
-              href="/preservice"
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-            >
-              <ClipboardCheck className="w-4 h-4" /> 职前训练营管理
-            </Link>
-            <Link
-              href="/final-exam"
-              className="btn-secondary text-xs font-semibold"
-            >
-              <Award className="w-4 h-4 text-brand" /> 终试抽签与排班
-            </Link>
-          </div>
-        </div>
+        <PageHeaderBar
+          title="职前培训总览"
+          count={totalCohorts}
+          actions={
+            <>
+              <Link href="/preservice" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                职前管理
+              </Link>
+              <Link href="/final-exam" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                终试排班
+              </Link>
+              <Link href="/preservice?tab=inbox" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                心得与请假
+              </Link>
+            </>
+          }
+        />
         {renderAdmissionBanner()}
 
-        <SegmentedTabs
-          ariaLabel="师训运营视图"
-          value={trainingTab}
-          onChange={setTrainingTab}
-          options={[
-            { value: "todo", label: "今日营期与待办" },
-            { value: "overview", label: "期次概况与重点关注" },
+        <CompactStatStrip
+          ariaLabel="职前培训累计指标"
+          items={[
+            {
+              key: "cohorts",
+              label: "累计批次",
+              value: totalCohorts,
+              unit: "期",
+              tone: "brand",
+            },
+            {
+              key: "trainees",
+              label: "累计参培",
+              value: totalTrainees,
+              unit: "人",
+              tone: "brand",
+              delta: enterRate == null ? undefined : `入营率 ${enterRate}%`,
+              infoTip: "已建档新师中进入职前培训的比例",
+            },
+            {
+              key: "exited",
+              label: "累计出池",
+              value: exitedPool,
+              unit: "人",
+              tone: "success",
+              infoTip: "已进入待审批、待入职、岗前或项目阶段",
+            },
+            {
+              key: "active",
+              label: "当期在营",
+              value: inActivePreService.length,
+              unit: "人",
+              tone: "brand",
+              infoTip: staleClosedPreService.length
+                ? `另有已结营期次未流转 ${staleClosedPreService.length} 人`
+                : undefined,
+            },
+            {
+              key: "below",
+              label: "低于门槛",
+              value: lowPointsTrainees.length,
+              unit: "人",
+              tone: lowPointsTrainees.length ? "danger" : "default",
+            },
           ]}
         />
 
-        {trainingTab === "todo" ? (
-        <>
-        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem>
-            <BentoCard tone="brand" className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">进行中培训期次</div>
-              <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
-                <AnimatedNumber value={activeCohorts.length} suffix=" 期" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">在营培训学员</div>
-              <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={inActivePreService.length} suffix=" 人" />
-              </div>
-              {staleClosedPreService.length > 0 && (
-                <div className="mt-1 text-[11px] leading-4 text-muted">
-                  另有已结营期次未流转 {staleClosedPreService.length} 人
-                </div>
-              )}
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">
-                本轮记分低于本期分数线
-              </div>
-              <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-                <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">待入职或待确认入职</div>
-              <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>
-        </StaggerGrid>
+        <SegmentedTabs
+          ariaLabel="师训运营视图"
+          size="sm"
+          value={trainingTab}
+          onChange={setTrainingTab}
+          options={[
+            { value: "overview", label: "期次概况" },
+            { value: "todo", label: "今日待办" },
+          ]}
+        />
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
+        {trainingTab === "overview" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <BentoCard className="min-w-0 space-y-3 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-2">
+                <Award className="w-4 h-4 text-brand" />
+                各期次训练营概况
+              </h2>
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Link href="/final-exam" className="text-brand hover:underline">终试排班 →</Link>
+                <Link href="/preservice" className="text-brand hover:underline">管理期次 →</Link>
+              </div>
+            </div>
+            {cohortRows.length === 0 ? (
+              <EmptyState compact illustration="garden" title="暂无培训期次" />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-xs">
+                  <thead className="text-muted">
+                    <tr className="border-b border-(--border-subtle)">
+                      <th className="py-2.5 pr-3 font-medium">批次</th>
+                      <th className="py-2.5 pr-3 font-medium">档案</th>
+                      <th className="py-2.5 pr-3 font-medium">在营</th>
+                      <th className="py-2.5 pr-3 font-medium">达线</th>
+                      <th className="py-2.5 pr-3 font-medium">待审批</th>
+                      <th className="py-2.5 font-medium">未通过</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-(--border-subtle)">
+                    {visibleCohortRows.map((row) => (
+                      <tr key={row.cohort.id} className="hover:bg-(--surface-hover)">
+                        <td className="py-2.5 pr-3">
+                          <CohortBadge name={row.cohort.name} mode={row.cohort.mode} status={row.cohort.status} size="xs" />
+                        </td>
+                        <td className="py-2.5 pr-3">{row.members}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-brand">{row.inCamp}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-(--growth-text)">{row.reached}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-(--warm-text)">{row.waitingAdmission}</td>
+                        <td className="py-2.5 font-semibold text-(--danger-text)">{row.eliminated}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {closedCohortRows.length > 6 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  className="btn-secondary min-h-9 px-3 text-xs font-semibold"
+                  onClick={() => setShowAllCohortRows((value) => !value)}
+                >
+                  {showAllCohortRows ? "收起历史期次" : `展开全部 ${cohortRows.length} 期`}
+                </button>
+              </div>
+            )}
+          </BentoCard>
+
+          <div className="space-y-4">
+            {renderRiskCard()}
+            {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
+          </div>
+        </div>
+        )}
+
+        {trainingTab === "todo" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-4">
             {renderPreServiceExplorer({
-              title: "在营期次进度与辅导提醒",
+              title: "在营学员",
               icon: <ClipboardCheck className="w-4 h-4 text-brand" />,
               action: (
                 <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
-                  管理期次与打分 →
+                  管理期次 →
                 </Link>
               ),
               extra: activeCohortBadges,
@@ -1862,20 +2091,22 @@ export default function DashboardPage() {
           <div className="space-y-4">
             <BentoCard className="min-w-0 space-y-2.5">
               <h2 className="font-bold text-(--page-text) text-sm flex flex-wrap items-center justify-between gap-2">
-                <span>入职移交与核实</span>
+                <span>入职移交</span>
                 <StatusBadge tone="neutral" label={`${pendingOnboard.filter(t=>t.bookingBlocked).length} 份待核实`} />
               </h2>
-              <ListSearch
+              <input
+                type="search"
                 value={pendingOnboardSearch}
-                onChange={(value) => {
-                  setPendingOnboardSearch(value);
+                onChange={(e) => {
+                  setPendingOnboardSearch(e.target.value);
                   setPendingOnboardPage(1);
                 }}
                 placeholder="搜姓名 / 项目 / 批次"
-                label="搜索待移交学员"
+                aria-label="搜索待移交学员"
+                className="input-refined h-8 w-full px-2.5 py-1 text-xs"
               />
               {filteredPendingOnboard.length === 0 ? (
-                <EmptyState compact illustration="caught-up" title="暂无待移交学员" />
+                <EmptyState compact illustration="caught-up" title="暂无待移交" />
               ) : (
                 <>
                   <div className="space-y-1.5">
@@ -1905,74 +2136,9 @@ export default function DashboardPage() {
                 </>
               )}
               <Link href="/teachers?stage=待入职" className="inline-flex text-xs font-semibold text-brand hover:underline">
-                前往新师档案查看全部 →
+                查看全部 →
               </Link>
             </BentoCard>
-          </div>
-        </div>
-        </>
-        ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
-            <BentoCard className="min-w-0 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="font-bold text-(--page-text) flex items-center gap-2">
-                  <Award className="w-4 h-4 text-brand" />
-                  各期次训练营概况
-                </h2>
-                <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
-                  管理期次 →
-                </Link>
-              </div>
-              {cohortRows.length === 0 ? (
-                <EmptyState compact illustration="garden" title="暂无培训期次" />
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[560px] text-left text-xs">
-                    <thead className="text-muted">
-                      <tr className="border-b border-(--border-subtle)">
-                        <th className="py-2.5 pr-3 font-medium">职前培训批次</th>
-                        <th className="py-2.5 pr-3 font-medium">关联档案</th>
-                        <th className="py-2.5 pr-3 font-medium">在营人数</th>
-                        <th className="py-2.5 pr-3 font-medium">本轮积分达线</th>
-                        <th className="py-2.5 pr-3 font-medium">待审批/待入职</th>
-                        <th className="py-2.5 font-medium">未通过人数</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-(--border-subtle)">
-                      {visibleCohortRows.map((row) => (
-                        <tr key={row.cohort.id} className="hover:bg-(--surface-hover)">
-                          <td className="py-2.5 pr-3">
-                            <CohortBadge name={row.cohort.name} mode={row.cohort.mode} status={row.cohort.status} size="xs" />
-                          </td>
-                          <td className="py-2.5 pr-3">{row.members}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-brand">{row.inCamp}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-(--growth-text)">{row.reached}</td>
-                          <td className="py-2.5 pr-3 font-semibold text-(--warm-text)">{row.waitingAdmission}</td>
-                          <td className="py-2.5 font-semibold text-(--danger-text)">{row.eliminated}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {closedCohortRows.length > 6 && (
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    className="btn-secondary min-h-9 px-3 text-xs font-semibold"
-                    onClick={() => setShowAllCohortRows((value) => !value)}
-                  >
-                    {showAllCohortRows ? "收起部分历史期次" : `展开全部 ${cohortRows.length} 期`}
-                  </button>
-                </div>
-              )}
-            </BentoCard>
-          </div>
-
-          <div className="space-y-4">
-            {renderRiskCard()}
-            {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
           </div>
         </div>
         )}
@@ -1986,122 +2152,105 @@ export default function DashboardPage() {
   if (effectiveRole === "trainer") {
     const mayScore = desk.can("score_preservice");
     const mayJudge = desk.can("judge_final_exam");
+    const trainerItems = [
+      {
+        key: "active",
+        label: "在营学员",
+        value: inActivePreService.length,
+        unit: "人",
+        tone: "brand" as const,
+        active: preServiceScope === "active" && preServiceFilter === "all",
+        infoTip: staleClosedPreService.length
+          ? `另有已结营期次未流转 ${staleClosedPreService.length} 人`
+          : undefined,
+        onClick: () => focusPreServiceFilter("all"),
+      },
+      {
+        key: "missing",
+        label: "功底测待核",
+        value: missingTestTrainees.length,
+        unit: "人",
+        tone: "warm" as const,
+        active: preServiceScope === "active" && preServiceFilter === "missing_subject",
+        onClick: () => focusPreServiceFilter(preServiceFilter === "missing_subject" ? "all" : "missing_subject"),
+      },
+      {
+        key: "below",
+        label: "低于分数线",
+        value: lowPointsTrainees.length,
+        unit: "人",
+        tone: "danger" as const,
+        active: preServiceScope === "active" && preServiceFilter === "below",
+        onClick: () => focusPreServiceFilter(preServiceFilter === "below" ? "all" : "below"),
+      },
+      ...(mayJudge
+        ? [
+            {
+              key: "exam",
+              label: "我未评分",
+              value: pendingMyExamScore.length,
+              unit: "人",
+              tone: "brand" as const,
+              onClick: () => router.push("/final-exam"),
+            },
+          ]
+        : []),
+    ];
     return (
-      <PageWrapper className="space-y-6">
+      <PageWrapper className="space-y-4">
         {renderRoleViewSwitcher()}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-              {user.name} · 培训师授课与终试工作台
-            </h1>
-            <p className="mt-1.5 text-sm leading-6 text-secondary">{user.roleProjects ? user.roleProjects.trainer.length
-              ? "培训项目：" + user.roleProjects.trainer.join("、") + "。从这里记录日常表现，查看分给你的工作。"
-              : "目前没有安排培训项目，如需调整请联系管理员。"
-              : "查看在营学员的培训进度，按本人分工记录课堂表现或核对终试。"}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {mayScore && <Link
-              href="/preservice"
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-            >
-              <ClipboardCheck className="w-4 h-4" /> 全班按天打分
-            </Link>}
-            {(mayScore || desk.can("approve_preservice_exception")) && (
-              <Link href="/preservice?view=my-reflections" className="btn-secondary text-xs font-semibold">
-                我负责的待点评心得
-              </Link>
-            )}
-            {mayJudge && <Link href="/final-exam" className="btn-secondary text-xs font-semibold">
-              <Award className="w-4 h-4 text-brand" /> 终试评分
-            </Link>}
-            {desk.can("decide_final_exam") && <Link href="/admissions?queue=trainer" className="btn-secondary text-xs font-semibold">终试初判与定岗</Link>}
-          </div>
-        </div>
+        <PageHeaderBar
+          title="培训师工作台"
+          count={inActivePreService.length}
+          actions={
+            <>
+              {mayScore && (
+                <Link href="/preservice" className="btn-primary-glow inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                  全班打分
+                </Link>
+              )}
+              {(mayScore || desk.can("approve_preservice_exception")) && (
+                <Link href="/preservice?view=my-reflections" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                  待点评心得
+                </Link>
+              )}
+              {mayJudge && (
+                <Link href="/final-exam" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                  终试评分
+                </Link>
+              )}
+              {desk.can("decide_final_exam") && (
+                <Link href="/admissions?queue=trainer" className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold">
+                  终试定岗
+                </Link>
+              )}
+            </>
+          }
+        />
         {renderAdmissionBanner()}
+
+        <CompactStatStrip ariaLabel="培训师工作台指标" items={trainerItems} />
 
         <SegmentedTabs
           ariaLabel="培训师工作台视图"
-          value={trainingTab}
-          onChange={setTrainingTab}
+          size="sm"
+          value={trainerTab}
+          onChange={setTrainerTab}
           options={[
-            { value: "todo", label: "今日营期与待办" },
-            { value: "overview", label: "期次概况与重点关注" },
+            { value: "todo", label: "营期与待办" },
+            { value: "overview", label: "重点关注" },
           ]}
         />
 
-        {trainingTab === "todo" ? (
-        <>
-        <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StaggerItem>
-            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "all" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
-              <button
-                type="button"
-                aria-pressed={preServiceScope === "active" && preServiceFilter === "all"}
-                onClick={() => focusPreServiceFilter("all")}
-                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-              >
-                <div className="text-xs font-semibold text-muted">在营培训学员</div>
-                <div className="text-3xl font-extrabold text-(--page-text) mt-1.5">
-                  <AnimatedNumber value={inActivePreService.length} suffix=" 人" />
-                </div>
-                {staleClosedPreService.length > 0 && (
-                  <div className="mt-1 text-[11px] leading-4 text-muted">
-                    另有已结营期次未流转 {staleClosedPreService.length} 人
-                  </div>
-                )}
-              </button>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "missing_subject" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
-              <button
-                type="button"
-                aria-pressed={preServiceScope === "active" && preServiceFilter === "missing_subject"}
-                onClick={() => focusPreServiceFilter(preServiceFilter === "missing_subject" ? "all" : "missing_subject")}
-                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-              >
-                <div className="text-xs font-semibold text-muted">本轮功底测待核对</div>
-                <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
-                  <AnimatedNumber value={missingTestTrainees.length} suffix=" 人" />
-                </div>
-              </button>
-            </BentoCard>
-          </StaggerItem>
-          <StaggerItem>
-            <BentoCard interactive tone={preServiceScope === "active" && preServiceFilter === "below" ? "brand" : "default"} padding="none" className="h-full tabular-nums">
-              <button
-                type="button"
-                aria-pressed={preServiceScope === "active" && preServiceFilter === "below"}
-                onClick={() => focusPreServiceFilter(preServiceFilter === "below" ? "all" : "below")}
-                className="h-full w-full cursor-pointer rounded-2xl p-5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color)"
-              >
-                <div className="text-xs font-semibold text-muted">
-                  本轮记分低于本期分数线
-                </div>
-                <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-                  <AnimatedNumber value={lowPointsTrainees.length} suffix=" 人" />
-                </div>
-              </button>
-            </BentoCard>
-          </StaggerItem>
-          {mayJudge && <StaggerItem>
-            <BentoCard className="h-full tabular-nums">
-              <div className="text-xs font-semibold text-muted">符合条件、我尚未评分</div>
-              <div className="text-3xl font-extrabold text-brand mt-1.5">
-                <AnimatedNumber value={pendingMyExamScore.length} suffix=" 人" />
-              </div>
-            </BentoCard>
-          </StaggerItem>}
-        </StaggerGrid>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {trainerTab === "todo" ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="min-w-0 lg:col-span-2">
             {renderPreServiceExplorer({
-              title: "在营学员积分与功底测速览",
+              title: "在营学员",
               icon: <ClipboardCheck className="w-4 h-4 text-brand" />,
               action: mayScore ? (
                 <Link href="/preservice" className="text-xs font-semibold text-brand hover:underline">
-                  进入全班打分表 →
+                  全班打分 →
                 </Link>
               ) : undefined,
               variant: "trainer",
@@ -2112,12 +2261,12 @@ export default function DashboardPage() {
             <h2 className="font-bold text-(--page-text) text-sm flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Award className="w-4 h-4 text-brand" />
-                符合条件、我尚未评分的学员
+                我未评分
               </span>
               <StatusBadge tone="brand" label={`${pendingMyExamScore.length}`} />
             </h2>
             {pendingMyExamScore.length === 0 ? (
-              <EmptyState compact illustration="caught-up" title="当前没有待核对的终试评分" />
+              <EmptyState compact illustration="caught-up" title="暂无待评分" />
             ) : (
               <div className="space-y-2">
                 {pendingMyExamScore.map((t) => (
@@ -2135,7 +2284,7 @@ export default function DashboardPage() {
                       href="/final-exam"
                       className="btn-primary-glow shrink-0 px-3 py-1.5 rounded-lg font-semibold"
                     >
-                      核对评分
+                      去评分
                     </Link>
                   </div>
                 ))}
@@ -2143,9 +2292,8 @@ export default function DashboardPage() {
             )}
           </BentoCard>}
         </div>
-        </>
         ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {renderRiskCard()}
           {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
         </div>
@@ -2199,110 +2347,189 @@ export default function DashboardPage() {
     return matchesQuery && matchesStatus;
   });
   const hrOnboardPaged = paginate(filteredOnboard, hrOnboardPage, 8);
+  const hrFiscalYear = Number(todayStr.slice(0, 4));
+  const hrHiringSummary = !targetsError
+    ? summarizeHiringTargets(
+        teachersInScope,
+        projectTargets,
+        hrFiscalYear,
+        todayStr,
+        activeGlobalProject || undefined
+      )
+    : null;
+  const hrFunnel = [
+    { label: "签培建档", value: teachersInScope.length },
+    {
+      label: "入培",
+      value: teachersInScope.filter(
+        (t) => Boolean(t.cohortId || t.cohort?.id) || t.stage !== "待入营"
+      ).length,
+    },
+    {
+      label: "出池",
+      value: teachersInScope.filter((t) =>
+        ["待总监审批", "待人力核验", "待校长终审", "待入职", "岗前培训中", "项目试用期", "独立阶段"].includes(t.stage)
+      ).length,
+    },
+    { label: "实际入职", value: teachersInScope.filter((t) => hasStarted(t, todayStr)).length },
+  ];
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="space-y-4">
       {renderRoleViewSwitcher()}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            {user.name} · {ROLES[effectiveRole]?.label || "人力工作台"}
-          </h1>
-          <p className="mt-1.5 text-sm leading-6 text-secondary">{desk.hrGuide}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {(desk.manage || desk.submit) && <Link
-            href="/admissions?queue=hr"
-            className="btn-secondary text-xs font-semibold"
-          >
-            <CheckCircle2 className="w-4 h-4 text-brand" /> 录用资料核验
-          </Link>}
-          {desk.manage && (
-            <Link
-              href="/teachers?action=new"
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> 新建候选人档案
-            </Link>
-          )}
-          {desk.can("view_analytics") && (
-            <Link
-              href="/analytics"
-              className="btn-secondary text-xs font-semibold"
-            >
-              <BarChart3 className="w-4 h-4 text-brand" /> 进入人才分析
-            </Link>
-          )}
-        </div>
-      </div>
+      <PageHeaderBar
+        title="招聘与入职"
+        actions={
+          <>
+            {(desk.manage || desk.submit) && (
+              <Link
+                href="/admissions?queue=hr"
+                className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-brand" /> 录用核验
+              </Link>
+            )}
+            {desk.manage && (
+              <Link
+                href="/teachers?action=new"
+                className="btn-primary-glow inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建候选人
+              </Link>
+            )}
+            {desk.can("view_analytics") && (
+              <Link
+                href="/analytics"
+                className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-brand" /> 人才分析
+              </Link>
+            )}
+          </>
+        }
+      />
+      {targetsErrorBanner}
       {renderAdmissionBanner()}
 
-      <StaggerGrid className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StaggerItem>
-          <BentoCard tone="brand" className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">待办理入职或核实</div>
-            <div className="text-3xl font-extrabold text-brand mt-1.5">
-              <AnimatedNumber value={pendingOnboard.length} suffix=" 人" />
-            </div>
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">试用期在职人数</div>
-            <div className="text-3xl font-extrabold text-brand mt-1.5">
-              <AnimatedNumber value={inProbation.length} suffix=" 人" />
-            </div>
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">档案待补全人数</div>
-            <div className="text-3xl font-extrabold text-(--warm-text) mt-1.5">
-              <AnimatedNumber value={incompleteInScope.length} suffix=" 人" />
-            </div>
-          </BentoCard>
-        </StaggerItem>
-        <StaggerItem>
-          <BentoCard className="h-full tabular-nums">
-            <div className="text-xs font-semibold text-muted">{shortChurnDays}天离职率{activeGlobalProject ? `（${activeGlobalProject}）` : ""}</div>
-            <div className="text-3xl font-extrabold text-(--danger-text) mt-1.5">
-              {hrAnalyticsLoading ? "…" : hrAnalyticsSummary?.overallTrueShortRate == null ? "—" : (
-                <AnimatedNumber value={hrAnalyticsSummary.overallTrueShortRate} decimals={1} suffix="%" />
-              )}
-              <div className="text-xs font-normal text-muted">
-                {hrAnalyticsLoading
-                  ? "正在更新项目统计…"
-                  : hrAnalyticsSummary
-                    ? `已满观察期且结果可核实 ${hrAnalyticsSummary.shortChurnSample} 人`
-                    : "暂无统计"}
-              </div>
-            </div>
-          </BentoCard>
-        </StaggerItem>
-      </StaggerGrid>
+      <CompactStatStrip
+        ariaLabel="招聘与入职指标"
+        items={[
+          {
+            key: "gap",
+            label: "招聘缺口",
+            value: targetsError ? "—" : hrHiringSummary ? hrHiringSummary.totalGap : "—",
+            unit: "人",
+            tone: hrHiringSummary && hrHiringSummary.totalGap > 0 ? "warm" : "brand",
+            infoTip: targetsError
+              ? "年度目标暂不可用"
+              : hrHiringSummary
+                ? `年度目标 ${hrHiringSummary.totalTarget} 人 · 已入职 ${hrHiringSummary.totalActualOnboarded} 人`
+                : "暂未设置年度目标",
+          },
+          {
+            key: "onboard",
+            label: "待办入职",
+            value: pendingOnboard.length,
+            unit: "人",
+            tone: pendingOnboard.length ? "brand" : "default",
+          },
+          {
+            key: "probation",
+            label: "试用期人数",
+            value: inProbation.length,
+            unit: "人",
+            tone: "brand",
+          },
+          {
+            key: "churn",
+            label: `${shortChurnDays}天离职率`,
+            value: hrAnalyticsLoading
+              ? "…"
+              : hrAnalyticsSummary?.overallTrueShortRate == null
+                ? "—"
+                : `${hrAnalyticsSummary.overallTrueShortRate}%`,
+            tone: "danger",
+            infoTip: `${activeGlobalProject ? `${activeGlobalProject} · ` : ""}${
+              hrAnalyticsSummary
+                ? `已满观察期且结果可核实 ${hrAnalyticsSummary.shortChurnSample} 人`
+                : "暂无统计"
+            }`,
+          },
+        ]}
+      />
 
       <SegmentedTabs
         ariaLabel="人力工作台视图"
+        size="sm"
         value={hrTab}
         onChange={setHrTab}
         options={[
-          { value: "todo", label: "今日待办与入职" },
-          { value: "funnel", label: "招聘渠道漏斗与档案关注" },
+          { value: "todo", label: "待办与入职" },
+          { value: "funnel", label: "渠道与关注" },
         ]}
       />
 
       {hrTab === "todo" ? (
       <div className={desk.support ? "grid grid-cols-1 lg:grid-cols-3 gap-6" : "space-y-6"}>
         <div className={desk.support ? "lg:col-span-2 space-y-6" : "space-y-6"}>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <section
+              aria-label="招聘转化漏斗"
+              className="grid grid-cols-4 divide-x divide-(--border-subtle) overflow-hidden rounded-xl border border-(--border-subtle) bg-(--surface-card)"
+            >
+              {hrFunnel.map((step) => (
+                <div key={step.label} className="min-w-0 px-2.5 py-2">
+                  <div className="truncate text-[11px] font-semibold text-secondary">{step.label}</div>
+                  <div className="mt-0.5 text-lg font-extrabold text-brand tabular-nums">{step.value}</div>
+                </div>
+              ))}
+            </section>
+            {targetsError ? (
+              <div
+                role="alert"
+                className="surface-danger-soft flex items-center rounded-xl border px-3 py-2 text-xs font-semibold"
+              >
+                {targetsError}（不代表目标为 0）
+              </div>
+            ) : (
+              <CompactStatStrip
+                className="h-full"
+                ariaLabel="招聘缺口摘要"
+                items={[
+                  {
+                    key: "target",
+                    label: "年度目标",
+                    value: hrHiringSummary ? hrHiringSummary.totalTarget : "—",
+                    unit: "人",
+                    tone: "default",
+                  },
+                  {
+                    key: "actual",
+                    label: "已入职",
+                    value: hrHiringSummary ? hrHiringSummary.totalActualOnboarded : "—",
+                    unit: "人",
+                    tone: "brand",
+                  },
+                  {
+                    key: "gap",
+                    label: "待补缺口",
+                    value: hrHiringSummary ? hrHiringSummary.totalGap : "—",
+                    unit: "人",
+                    tone: hrHiringSummary && hrHiringSummary.totalGap > 0 ? "warm" : "success",
+                  },
+                ]}
+              />
+            )}
+          </div>
           <BentoCard className="min-w-0 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-(--page-text) flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-brand" />
-                待办理入职清单
+                待办入职
               </h2>
               <StatusBadge tone="neutral" label={`${pendingOnboard.filter(t => t.offerReviewReason === "").length} 人可办 · ${pendingOnboard.filter(t => t.offerReviewReason).length} 人待核对`} />
             </div>
             {pendingOnboard.length === 0 ? (
-              <EmptyState compact illustration="caught-up" title="暂无待入职人员" />
+              <EmptyState compact illustration="caught-up" title="暂无待入职" />
             ) : (
               <>
                 <div className="flex flex-col gap-2">
@@ -2332,7 +2559,7 @@ export default function DashboardPage() {
                         setHrOnboardPage(1);
                       }}
                     >
-                      可立即办理
+                      可办理
                     </FilterButton>
                     <FilterButton
                       active={hrOnboardFilter === "review"}
@@ -2346,7 +2573,7 @@ export default function DashboardPage() {
                   </div>
                 </div>
                 {hrOnboardPaged.rows.length === 0 ? (
-                  <EmptyState compact illustration="caught-up" title="没有符合条件的人员" />
+                  <EmptyState compact illustration="caught-up" title="无匹配结果" />
                 ) : (
                   <>
                     <div className="space-y-2">
@@ -2375,11 +2602,12 @@ export default function DashboardPage() {
                         </div>
                       ))}
                     </div>
-                    <ListPager
+                    <TablePaginationFooter
+                      total={filteredOnboard.length}
                       page={hrOnboardPaged.safePage}
-                      totalPages={hrOnboardPaged.totalPages}
-                      onChange={setHrOnboardPage}
-                      label="待办理入职人员分页"
+                      pageSize={8}
+                      onPageChange={setHrOnboardPage}
+                      unitLabel="人"
                     />
                   </>
                 )}
@@ -2403,12 +2631,13 @@ export default function DashboardPage() {
                 <TrendingUp className="w-4 h-4 text-brand" />
                 招聘渠道入职转化
               </h2>
-              <span className="text-[11px] text-muted">
-                按当前可见档案汇总，未填渠道记为「渠道待补」
-              </span>
+              <InfoTip
+                label="渠道统计说明"
+                content="按当前可见档案汇总，未填渠道记为「渠道待补」。"
+              />
             </div>
             {channelFunnel.length === 0 ? (
-              <EmptyState compact illustration="garden" title="暂无可统计的档案数据" />
+              <EmptyState compact illustration="garden" title="暂无渠道数据" />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[640px] text-left text-xs">
@@ -2443,7 +2672,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="space-y-4">
-          {renderRiskCard("重点关注新师（含追踪预警）")}
+          {renderRiskCard("重点关注新师")}
           {renderIncompleteCard(incompleteInScope, "profile")}
           <BentoCard className="min-w-0 space-y-2.5">
             <h2 className="font-bold text-(--page-text) text-sm flex items-center gap-1.5">
@@ -2462,7 +2691,7 @@ export default function DashboardPage() {
                   href="/analytics"
                   className="flex items-center justify-between p-2.5 rounded-lg bg-(--surface-subtle) hover:bg-(--brand-soft) text-secondary"
                 >
-                  <span>人才分析与 GPI 报告对比</span>
+                  <span>人才分析</span>
                   <ArrowRight className="w-3.5 h-3.5 text-muted" />
                 </Link>
               )}

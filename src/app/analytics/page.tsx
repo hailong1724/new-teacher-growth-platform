@@ -3,6 +3,7 @@ import { RecordQuality } from "@/components/RecordQuality";
 import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { CohortPicker } from "@/components/ui/CohortPicker";
+import { FilterToolbar, PageHeaderBar } from "@/components/ui/StandardListPage";
 import { useProjectScope } from "@/components/ProjectScopeContext";
 import { LOSS_STAGES } from "@/lib/domain";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
@@ -915,135 +916,109 @@ export default function AnalyticsPage() {
   const visibleIncomplete = showAllIncomplete ? filteredIncomplete : filteredIncomplete.slice(0, 10);
 
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 flex-1 basis-96">
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 shrink-0 text-brand" />
-            人才分析与经营总览
-          </h1>
-          <p className="mt-1 text-sm leading-relaxed text-secondary">经营总览看整体留存、项目与离职进展；人才共性与招人画像结合个人背景与 GPI 自动发现招人规律。</p>
-        </div>
-        {can("export_reports") && (view === "overview" || view === "explore") ? (
-          <div className="max-w-sm space-y-1.5">
+    <PageWrapper className="space-y-4">
+      <PageHeaderBar
+        title="人才分析"
+        count={data.summary.totalTeachers}
+        meta={<RecordQuality project={projectFilter} compact />}
+        infoTip={`当前范围共 ${data.summary.totalTeachers} 份档案，已离职 ${data.summary.totalChurnRecords} 人，随项目与筛选动态更新。导出工作簿含多个分析页，各表保留各自的统计范围。`}
+        actions={
+          can("export_reports") && (view === "overview" || view === "explore") ? (
             <button
               type="button"
               disabled={refreshing || exporting}
-              aria-describedby="analytics-export-scope"
               onClick={() => void handleExportReport()}
-              className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
-              <Download className="w-4 h-4" /> {exporting ? "正在准备报表…" : "导出综合分析工作簿 (.xlsx)"}
+              <Download className="w-3.5 h-3.5" aria-hidden /> {exporting ? "准备中…" : "导出工作簿"}
             </button>
-            <p id="analytics-export-scope" className="text-xs text-secondary">含多个分析页，不限于当前页签；各表保留各自的统计范围。</p>
-            {exportError && <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">{exportError}</p>}
-          </div>
-        ) : view === "research" ? (
-          <StatusBadge tone="neutral" label="本页使用下方独立筛选，导出报表请切回「经营总览」" />
-        ) : view === "hiring" ? (
-          <StatusBadge tone="neutral" label="本页为人才共性与招人画像，导出综合工作簿请切回「经营总览」" />
-        ) : null}
-      </div>
+          ) : null
+        }
+      />
 
-      <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-xs">
-        <p id="analytics-scope-hint" className="font-semibold text-(--page-text)">
-          当前范围共 <strong className="text-brand tabular-nums">{data.summary.totalTeachers}</strong>{" "}
-          份档案，其中已离职{" "}
-          <strong className="text-brand tabular-nums">{data.summary.totalChurnRecords}</strong> 人
-        </p>
-        <span className="text-muted">随项目与时间筛选动态更新</span>
-      </div>
-
-      <RecordQuality project={projectFilter} />
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <SegmentedTabs ariaLabel="人才分析视图" value={view} onChange={selectView} options={viewTabs} />
-        {(view === "explore" || view === "research") && (
-          <button
-            type="button"
-            onClick={() => selectView("overview")}
-            className="btn-secondary text-xs font-semibold cursor-pointer"
-          >
-            ← 返回经营总览
-          </button>
-        )}
-      </div>
-
-      {view !== "research" && (
-        <BentoCard className="min-w-0 flex flex-wrap items-end justify-between gap-3 text-xs">
-          {view !== "hiring" ? (
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
-                <span className="text-secondary mb-1.5 block text-xs font-medium">
-                  职前培训批次
-                </span>
+      <FilterToolbar
+        right={
+          <>
+            {view !== "research" && view !== "hiring" && (
+              <>
                 <CohortPicker
                   cohorts={data.filters?.cohorts || []}
                   value={cohortFilter}
                   onChange={setCohortFilter}
                   allValue="全部"
-                  allLabel="全部职前批次"
+                  allLabel="全部批次"
                   ariaLabel="按职前培训批次筛选"
+                  className="min-w-0"
                 />
-              </div>
-              <div>
-                <label htmlFor="analytics-start" className="text-secondary mb-1.5 block text-xs font-medium">起始日期</label>
-                <input id="analytics-start"
+                <input
+                  id="analytics-start"
                   type="date"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="input-refined px-3 py-1.5 text-xs"
+                  aria-label="起始日期"
+                  className="input-refined h-8 px-2 py-1 text-xs"
                 />
-              </div>
-              <div>
-                <label htmlFor="analytics-end" className="text-secondary mb-1.5 block text-xs font-medium">截止日期</label>
-                <input id="analytics-end"
+                <input
+                  id="analytics-end"
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="input-refined px-3 py-1.5 text-xs"
+                  aria-label="截止日期"
+                  className="input-refined h-8 px-2 py-1 text-xs"
                 />
-              </div>
-              {(cohortFilter !== "全部" || startDate || endDate) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCohortFilter("全部");
-                    setStartDate("");
-                    setEndDate("");
-                  }}
-                  className="btn-secondary font-semibold py-1.5 text-xs"
-                >
-                  清除日期与批次筛选
-                </button>
-              )}
-              <InfoTip label="日期与职前批次筛选说明" className="mb-1.5"
-                content="当前已跟随左侧栏顶部的业务项目空间；职前培训批次按当前关联的培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。" />
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
-              <span>
-                选择项目后，可在人才共性与招人画像里按档案编号批次核对终试与留任共性。
-              </span>
-            </div>
-          )}
+              </>
+            )}
+            {(view === "explore" || view === "research") && (
+              <button
+                type="button"
+                onClick={() => selectView("overview")}
+                className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
+              >
+                ← 总览
+              </button>
+            )}
+            {effectiveProject !== "全部" && (
+              <>
+                <ProjectBadge project={effectiveProject} size="xs" />
+                {canSwitchGlobalProject && selectedProject !== "全部" && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProject("全部")}
+                    className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+                  >
+                    切回全部
+                  </button>
+                )}
+              </>
+            )}
+            <InfoTip
+              label="日期与职前批次筛选说明"
+              content="已跟随左侧业务项目空间；批次按关联培训记录筛选，留存表按实际入职月份分组。日期按入职日筛选，未入职按建档日。"
+            />
+          </>
+        }
+        onReset={
+          view !== "research" && view !== "hiring" && (cohortFilter !== "全部" || startDate || endDate)
+            ? () => {
+                setCohortFilter("全部");
+                setStartDate("");
+                setEndDate("");
+              }
+            : undefined
+        }
+        resetActive={cohortFilter !== "全部" || Boolean(startDate) || Boolean(endDate)}
+      >
+        <SegmentedTabs ariaLabel="人才分析视图" size="sm" value={view} onChange={selectView} options={viewTabs} />
+        {view === "hiring" && (
+          <InfoTip
+            label="招人画像说明"
+            content="选择项目后，可按档案编号批次核对终试与留任共性。"
+          />
+        )}
+      </FilterToolbar>
 
-          {effectiveProject !== "全部" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-secondary">当前视角：</span>
-              <ProjectBadge project={effectiveProject} size="xs" />
-              {canSwitchGlobalProject && selectedProject !== "全部" && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedProject("全部")}
-                  className="text-brand font-bold hover:underline cursor-pointer"
-                >
-                  切回全部项目对比
-                </button>
-              )}
-            </div>
-          )}
-        </BentoCard>
+      {exportError && (
+        <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">{exportError}</p>
       )}
 
       <AiGrowthAssistantPanel
@@ -1250,7 +1225,7 @@ export default function AnalyticsPage() {
               )}
             </div>
             <ul className="text-xs text-secondary space-y-1 list-disc list-inside leading-relaxed">
-              {!data.dynamicInsights.length && <li className="list-none"><EmptyState compact illustration="compass" title="暂无可解读的经营数据" /></li>}
+              {!data.dynamicInsights.length && <li className="list-none"><EmptyState compact illustration="compass" title="暂无洞察" /></li>}
               {data.dynamicInsights.map((line, idx) => (
                 <li key={idx}>{displayText(line)}</li>
               ))}
@@ -1334,7 +1309,7 @@ export default function AnalyticsPage() {
           {!data.hasFollowupDetails && refreshing ? (
             <div className="py-6 text-center text-xs text-muted">正在加载客诉追踪明细…</div>
           ) : (data.complaintHighlights || []).length === 0 ? (
-            <EmptyState compact illustration="compass" title="近 3 个自然月暂无已上报的客诉记录" />
+            <EmptyState compact illustration="compass" title="暂无客诉" />
           ) : (
             <div className="space-y-2 max-h-40 overflow-y-auto text-xs">
               {(data.complaintHighlights || []).map((c) => (
@@ -1376,7 +1351,7 @@ export default function AnalyticsPage() {
                   </span>
                 </div>
                 {activeCampuses.length === 0 && !unassignedCampus ? (
-                  <EmptyState compact illustration="compass" title="暂无分校区统计数据" />
+                  <EmptyState compact illustration="compass" title="暂无校区数据" />
                 ) : (
                   <div className="space-y-1.5 text-xs">
                     <div className={`space-y-1.5 ${showAllCampuses ? "max-h-72 overflow-y-auto pr-1" : "max-h-56 overflow-y-auto pr-1"}`}>
@@ -1467,11 +1442,13 @@ export default function AnalyticsPage() {
       </>}
 
       {view === "research" && <>
-        <BentoCard tone="brand" className="space-y-2 text-sm leading-relaxed">
-          <StatusBadge label="专题探索使用下方独立筛选条件" />
-          <p>选择想了解的结果和入职时间，再按专业、岗位或入职月份分组对比；已跟随左侧全局业务项目空间。</p>
-          <p className="text-xs text-secondary">建议等有完整经历的新师达到 50 人后，再比较不同批次。人数较少时，结果仅供参考，不能据此判断个人表现或离职原因。</p>
-        </BentoCard>
+        <div className="flex items-center gap-2">
+          <StatusBadge label="下方独立筛选" />
+          <InfoTip
+            label="专题探索说明"
+            content="选择想了解的结果和入职时间，再按专业、岗位或入职月份分组对比；已跟随左侧全局业务项目空间。建议等有完整经历的新师达到 50 人后再比较不同批次。"
+          />
+        </div>
         <ResearchCenter key={user?.id} defaultOpen={true} />
       </>}
 
@@ -1541,7 +1518,12 @@ export default function AnalyticsPage() {
           </div>
 
           {[dim1,dim2].some(k=>k.startsWith("preservice_")) &&
-            <p className="text-xs text-secondary lg:col-span-12">积分可能包含方案预填值，不能当作实际观察。分数线与终试资格分开显示，免门槛和特批不等同于积分达线。报名或计分依据不全的显示待核验。</p>}
+            <div className="lg:col-span-12">
+              <InfoTip
+                label="积分说明"
+                content="积分可能包含方案预填值，不能当作实际观察。分数线与终试资格分开显示，免门槛和特批不等同于积分达线。报名或计分依据不全的显示待核验。"
+              />
+            </div>}
           <div className="lg:col-span-6">
             <label className="block text-[11px] font-bold text-muted mb-1">
               统计范围
@@ -1591,12 +1573,16 @@ export default function AnalyticsPage() {
               {data.pivotResult.baseline.total != null && <>（{data.pivotResult.baseline.negativeCount} 人）</>}
             </span>
           </div>
-          <InfoTip label="当前统计范围说明" content={displayText(data.pivotResult.scopeDescription)} />
+          <InfoTip
+            label="当前统计范围说明"
+            content={
+              <>
+                {displayText(data.pivotResult.scopeDescription)} 分组与其余人各满 5 人才展示。倍数按本组与整体（含本组）的实际人数计算，整体无对应事件时不比较。
+                {data.pivotResult.suppressed ? "已隐藏人数不足的分组。" : ""}
+              </>
+            }
+          />
         </div>
-        <p className="text-xs text-secondary">
-          分组与其余人各满 5 人才展示。倍数按本组与整体（含本组）的实际人数计算，整体无对应事件时不比较。
-          {data.pivotResult.suppressed && "已隐藏人数不足的分组。"}
-        </p>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
@@ -1629,7 +1615,7 @@ export default function AnalyticsPage() {
                     colSpan={scope !== "closed_only" ? 10 : 9}
                     className="py-8 text-center text-muted"
                   >
-                    <EmptyState compact illustration="compass" title="暂无两侧人数均满足要求的分组" />
+                    <EmptyState compact illustration="compass" title="暂无分组" />
                   </td>
                 </tr>
               ) : (
@@ -1727,23 +1713,21 @@ export default function AnalyticsPage() {
       <div className={`space-y-4 ${roleOrder.tracking}`}>
         <BentoCard className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-base">
-                <Bookmark className="w-4 h-4 text-brand" />
-                我关注的重点追踪指标
-              </h2>
-              <p className="text-xs text-muted mt-0.5">
-                追踪与整体（含本组）比较；下方阶段探索与其他资料齐全的人比较。个案请在授权档案中核对。
-              </p>
-            </div>
+            <h2 className="font-bold text-(--page-text) flex items-center gap-2 text-base">
+              <Bookmark className="w-4 h-4 text-brand" />
+              我关注的重点追踪指标
+              <InfoTip
+                label="追踪指标说明"
+                content="追踪与整体（含本组）比较；下方阶段探索与其他资料齐全的人比较。个案请在授权档案中核对。"
+              />
+            </h2>
             <span className="text-xs text-muted font-semibold">
               共 {data.savedMetrics.length} 项追踪指标
             </span>
           </div>
 
           {data.savedMetrics.length === 0 ? (
-            <EmptyState compact illustration="compass" title="还没有收藏追踪指标"
-              description="在「自由组合对比」卡片点击「+ 追踪」即可固定到这里" />
+            <EmptyState compact illustration="compass" title="暂无追踪指标" />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {data.savedMetrics.map((m) => {
@@ -1859,7 +1843,7 @@ export default function AnalyticsPage() {
               </span>
             </div>
             {data.discoveries.riskSignals.length === 0 ? (
-              <EmptyState compact illustration="compass" title="暂无符合人数要求且占比高于对照组的分组" />
+              <EmptyState compact illustration="compass" title="暂无分组" />
             ) : (
               <div className="space-y-2.5">
                 {data.discoveries.riskSignals.map((sig) => (
@@ -1928,7 +1912,7 @@ export default function AnalyticsPage() {
               </span>
             </div>
             {data.discoveries.strengthSignals.length === 0 ? (
-              <EmptyState compact illustration="compass" title="暂无符合人数要求且占比高于对照组的分组" />
+              <EmptyState compact illustration="compass" title="暂无分组" />
             ) : (
               <div className="space-y-2.5">
                 {data.discoveries.strengthSignals.map((sig) => (
@@ -2011,13 +1995,8 @@ export default function AnalyticsPage() {
           </div>
         </div>
 
-        {data.showSensitiveGpi && (
-          <p className="text-xs text-secondary">有 GPI 数据的 {data.gpiDeepAnalysis.assessedCount} 人中，各项有分数的人数：
-            {data.gpiDeepAnalysis.scoreCoverage.map(c => c.dimension + " " + c.count).join(" · ")}。旧记录可能含默认值，需核对原报告。
-          </p>
-        )}
         {!data.showSensitiveGpi ? <p className="text-sm text-muted">当前账号无测评对比权限。</p> :
-          !activeGpiRows.length ? <EmptyState compact illustration="compass" title="符合条件的人数较少，暂时无法对比评分。" /> : null}
+          !activeGpiRows.length ? <EmptyState compact illustration="compass" title="暂无对比" /> : null}
         {data.showSensitiveGpi && data.gpiDeepAnalysis.topPredictors.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs p-3 rounded-xl bg-(--surface-subtle) border border-(--border-subtle)">
             <span className="font-bold text-secondary">目前差距最明显的 GPI 指标：</span>
@@ -2312,11 +2291,11 @@ export default function AnalyticsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <BentoCard>
           <h2 className="font-bold text-(--page-text) mb-2">录用记录与当前阶段
-            <InfoTip label="录用统计说明" content="累计终审通过按本期本轮能核对的通过记录，每人只算一次，含后来放弃的人。已入职含入职后离职。各项可重叠，不要加总。日期按入职日，未入职按建档日，不是终审日。" />
+            <InfoTip
+              label="录用统计说明"
+              content={`累计终审通过按本期本轮能核对的通过记录，每人只算一次，含后来放弃的人；已入职含入职后离职；各项可重叠，不要加总。日期按入职日，未入职按建档日，不是终审日。累计终审通过 ${data.admissions.confirmed} 人 · 已放弃入职 ${data.admissions.withdrawn} 人 · 终审待核验 ${data.admissions.unverified} 人${data.admissions.missingEvent > 0 ? `；通过记录中有 ${data.admissions.missingEvent} 人缺对应录用事件。` : ""}`}
+            />
           </h2>
-          <p className="text-xs text-secondary">累计终审通过 {data.admissions.confirmed} 人 · 已放弃入职 {data.admissions.withdrawn} 人 · 终审待核验 {data.admissions.unverified} 人
-            {data.admissions.missingEvent > 0 && <>。通过记录中有 {data.admissions.missingEvent} 人缺对应录用事件。</>}
-          </p>
           {data.funnel.length ? <div className="h-72">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart layout="vertical" data={data.funnel.map(item => ({ ...item, stage: displayStageLabel(item.stage, "staff") }))} margin={{ left: 0, right: 12 }}>
@@ -2327,7 +2306,7 @@ export default function AnalyticsPage() {
                 <Bar dataKey="count" name="人数" fill="var(--chart-primary)" radius={[0, 6, 6, 0]} barSize={18} />
               </BarChart>
             </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无阶段人数数据" />}
+          </div> : <EmptyState illustration="compass" title="暂无阶段数据" />}
         </BentoCard>
 
         <BentoCard>
@@ -2371,7 +2350,7 @@ export default function AnalyticsPage() {
                 />
               </LineChart>
             </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无财季趋势数据" />}
+          </div> : <EmptyState illustration="compass" title="暂无趋势数据" />}
         </BentoCard>
       </div>
 
@@ -2392,7 +2371,7 @@ export default function AnalyticsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-(--border-subtle)">
-              {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目对比数据" /></td></tr>}
+              {!data.projectComparison.length && <tr><td colSpan={7}><EmptyState compact illustration="compass" title="暂无项目数据" /></td></tr>}
               {data.projectComparison.map((p) => (
                 <tr key={p.project}>
                   <td className="py-2.5 px-3"><ProjectBadge project={p.project} size="sm" /></td>
@@ -2422,7 +2401,7 @@ export default function AnalyticsPage() {
         <BentoCard className="min-w-0 space-y-3">
           <h2 className="font-bold text-(--page-text)">导师团队带教概况</h2>
           <div className="space-y-2.5 text-xs">
-            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师带教数据" />}
+            {!data.mentorSummary.length && <EmptyState compact illustration="compass" title="暂无导师数据" />}
             {data.mentorSummary.map((m) => (
               <div key={m.name} className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-1">
@@ -2454,10 +2433,11 @@ export default function AnalyticsPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold text-(--page-text)">
             各招聘渠道入职与当前阶段
+            <InfoTip
+              label="渠道统计说明"
+              content={`按建档人数计算当前独立阶段占比，项目表按已入职人数计算，不能直接对比。当前独立阶段人员从入职到获批转正平均用时 ${data.avgDaysToRegularize == null ? "暂无数据" : `${data.avgDaysToRegularize} 天`}${data.orgBenchmarks?.orgAvgDaysToRegularize != null ? `（全线平均 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）` : ""}。`}
+            />
           </h2>
-          <span className="text-[11px] text-muted">
-            按建档人数计算当前独立阶段占比，项目表按已入职人数计算，不能直接对比。
-          </span>
         </div>
         <table className="w-full min-w-[720px] text-left text-xs border-collapse">
           <thead>
@@ -2473,7 +2453,7 @@ export default function AnalyticsPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-(--border-subtle)">
-            {!(data.channelPerformance || []).length && <tr><td colSpan={8}><EmptyState compact illustration="compass" title="暂无招聘渠道数据" /></td></tr>}
+            {!(data.channelPerformance || []).length && <tr><td colSpan={8}><EmptyState compact illustration="compass" title="暂无渠道数据" /></td></tr>}
             {(data.channelPerformance || []).map((c) => (
               <tr key={c.channel}>
                 <td className="py-2.5 px-3 font-bold text-(--page-text)">{c.channel}</td>
@@ -2492,10 +2472,6 @@ export default function AnalyticsPage() {
             ))}
           </tbody>
         </table>
-        <p className="text-sm text-secondary">
-          当前独立阶段人员从入职到获批转正平均用时 <strong className="text-brand">{data.avgDaysToRegularize == null ? "暂无数据" : `${data.avgDaysToRegularize} 天`}</strong>
-          {data.orgBenchmarks?.orgAvgDaysToRegularize != null && `（全线平均 ${data.orgBenchmarks.orgAvgDaysToRegularize} 天）`}
-        </p>
       </BentoCard>
       </div>
 
@@ -2513,7 +2489,7 @@ export default function AnalyticsPage() {
                 <Bar dataKey="count" name="离职人数" fill="var(--chart-primary)" radius={[8, 8, 0, 0]} barSize={40} />
               </BarChart>
             </ResponsiveContainer>
-          </div> : <EmptyState illustration="compass" title="暂无在职时长数据" />}
+          </div> : <EmptyState illustration="compass" title="暂无时长数据" />}
         </BentoCard>
 
         <BentoCard className="min-w-0 overflow-x-auto space-y-3">
@@ -2536,7 +2512,7 @@ export default function AnalyticsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-(--border-subtle)">
-              {!data.crossBySchool.length && <tr><td colSpan={4}><EmptyState compact illustration="compass" title="暂无学校标签数据" /></td></tr>}
+              {!data.crossBySchool.length && <tr><td colSpan={4}><EmptyState compact illustration="compass" title="暂无学校数据" /></td></tr>}
               {data.crossBySchool.map((row) => (
                 <tr key={row.schoolTag}>
                   <td className="py-2 px-2 font-bold text-(--page-text)">{row.schoolTag}</td>
@@ -2552,7 +2528,7 @@ export default function AnalyticsPage() {
         <BentoCard>
           <h2 className="font-bold text-(--page-text) mb-4">离职原因排行</h2>
           <div className="space-y-3">
-            {!data.topReasons.length && <EmptyState compact illustration="compass" title="暂无离职原因数据" />}
+            {!data.topReasons.length && <EmptyState compact illustration="compass" title="暂无原因数据" />}
             {data.topReasons.map((r, idx) => (
               <div key={r.reason} className="space-y-1 text-xs">
                 <div className="flex justify-between">
@@ -2581,7 +2557,6 @@ export default function AnalyticsPage() {
             <h2 id="remove-metric-title" className="text-lg font-bold wrap-anywhere">
               确认移除追踪指标「{displayText(removeMetricTarget.name)}」吗？
             </h2>
-            <p className="text-sm text-secondary">移除后需要重新固定才能继续追踪。</p>
             {metricActionError && <p role="alert" className="surface-danger-soft rounded-xl p-3 text-sm">{metricActionError}</p>}
             <div className="flex justify-end gap-2 text-sm">
               <button type="button" autoFocus className="btn-secondary" disabled={removingMetric} onClick={closeRemoveMetric}>取消</button>

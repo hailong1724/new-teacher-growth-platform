@@ -2,6 +2,7 @@
 
 
 import React from "react";
+import { Pencil } from "lucide-react";
 import {
   ChartEmptyCard,
   FunnelConversionChart,
@@ -78,6 +79,13 @@ export type CoreDataTabProps = {
   targetsError?: string | null;
   targetsLoading?: boolean;
   onRetryTargets?: () => void;
+  /** 校长决策首屏模式：仅保留漏斗与招聘目标两张核心图。 */
+  compact?: boolean;
+  /** 单项目负责场景下隐藏跨项目对比图。 */
+  hideProjectComparison?: boolean;
+  canEditTargets?: boolean;
+  onOpenTargetModal?: () => void;
+  hiringSummary?: { totalGap: number; totalTarget: number; totalActualOnboarded: number } | null;
   className?: string;
 };
 
@@ -92,6 +100,35 @@ function LoadingCard({ label }: { label: string }) {
   );
 }
 
+function TargetErrorBanner({
+  targetsError,
+  targetsLoading,
+  onRetryTargets,
+}: {
+  targetsError: string;
+  targetsLoading: boolean;
+  onRetryTargets?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+    >
+      <span className="min-w-0 leading-5">{targetsError}（不代表目标为 0）</span>
+      {onRetryTargets && (
+        <button
+          type="button"
+          onClick={onRetryTargets}
+          disabled={targetsLoading}
+          className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
+        >
+          {targetsLoading ? "加载中…" : "重新加载"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function CoreDataTab({
   overview,
   loading = false,
@@ -102,6 +139,11 @@ export function CoreDataTab({
   targetsError = null,
   targetsLoading = false,
   onRetryTargets,
+  compact = false,
+  hideProjectComparison = false,
+  canEditTargets = false,
+  onOpenTargetModal,
+  hiringSummary = null,
   className = "",
 }: CoreDataTabProps) {
   const year = overview?.fiscalYear ?? fiscalYear;
@@ -109,31 +151,57 @@ export function CoreDataTab({
     targets && targets.length > 0
       ? targets
       : overview?.hiringTargets?.projects ?? overview?.targets ?? [];
+  const showTargetAction = canEditTargets && !targetsError && Boolean(onOpenTargetModal);
+
+  const targetAction = showTargetAction ? (
+    <button
+      type="button"
+      onClick={onOpenTargetModal}
+      aria-label={
+        hiringSummary
+          ? `维护目标，当前总缺口 ${hiringSummary.totalGap} 人`
+          : "维护目标"
+      }
+      className="btn-secondary inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold"
+    >
+      <Pencil size={12} aria-hidden /> 维护目标
+    </button>
+  ) : null;
+
+  const targetChart = targetsError ? (
+    <TargetErrorBanner
+      targetsError={targetsError}
+      targetsLoading={targetsLoading}
+      onRetryTargets={onRetryTargets}
+    />
+  ) : targetsLoading && targetRows.length === 0 ? (
+    <LoadingCard label="加载中…" />
+  ) : (
+    <div className="relative min-w-0">
+      <HiringTargetGroupChart
+        rows={targetRows}
+        fiscalYear={year}
+        className={targetAction ? "[&>div:first-child]:pr-24" : ""}
+      />
+      {targetAction && (
+        <div className="absolute right-4 top-4 z-10 sm:right-5 sm:top-5">
+          {targetAction}
+        </div>
+      )}
+    </div>
+  );
 
   if (loading && !overview) {
     return (
       <div className={`min-w-0 space-y-4 ${className}`}>
         {targetsError ? (
-          <div
-            role="alert"
-            className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
-          >
-            <span className="min-w-0 leading-5">
-              {targetsError} 当前不显示年度目标与缺口，这不代表目标为 0。
-            </span>
-            {onRetryTargets && (
-              <button
-                type="button"
-                onClick={onRetryTargets}
-                disabled={targetsLoading}
-                className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
-              >
-                {targetsLoading ? "正在重新加载…" : "重新加载"}
-              </button>
-            )}
-          </div>
+          <TargetErrorBanner
+            targetsError={targetsError}
+            targetsLoading={targetsLoading}
+            onRetryTargets={onRetryTargets}
+          />
         ) : null}
-        <LoadingCard label="正在加载核心经营数据…" />
+        <LoadingCard label="加载中…" />
       </div>
     );
   }
@@ -158,31 +226,14 @@ export function CoreDataTab({
             )}
           </div>
         ) : (
-          <ChartEmptyCard
-            title="暂无核心经营数据"
-            description="当前项目范围内还没有可汇总的数据。切换项目或稍后重新打开即可查看。"
-            className="card-surface"
-          />
+          <ChartEmptyCard title="暂无核心数据" className="card-surface" />
         )}
         {targetsError && (
-          <div
-            role="alert"
-            className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
-          >
-            <span className="min-w-0 leading-5">
-              {targetsError} 当前不显示年度目标与缺口，这不代表目标为 0。
-            </span>
-            {onRetryTargets && (
-              <button
-                type="button"
-                onClick={onRetryTargets}
-                disabled={targetsLoading}
-                className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
-              >
-                {targetsLoading ? "正在重新加载…" : "重新加载"}
-              </button>
-            )}
-          </div>
+          <TargetErrorBanner
+            targetsError={targetsError}
+            targetsLoading={targetsLoading}
+            onRetryTargets={onRetryTargets}
+          />
         )}
       </div>
     );
@@ -193,6 +244,32 @@ export function CoreDataTab({
       quality: overview.quality ?? null,
       renewal: overview.renewal ?? null,
     };
+
+  if (compact) {
+    return (
+      <div className={`min-w-0 space-y-4 ${className}`}>
+        {error && (
+          <div
+            role="alert"
+            className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+          >
+            <span className="min-w-0 leading-5">{error}</span>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold"
+              >
+                重新加载
+              </button>
+            )}
+          </div>
+        )}
+        <FunnelConversionChart funnel={overview.funnel ?? null} />
+        {targetChart}
+      </div>
+    );
+  }
 
   return (
     <div className={`min-w-0 space-y-4 ${className}`}>
@@ -217,45 +294,15 @@ export function CoreDataTab({
       <FunnelConversionChart funnel={overview.funnel ?? null} />
 
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
-        {targetsError ? (
-          <section className="card-surface min-w-0 space-y-3 p-4 sm:p-5" aria-label="年度招聘目标对比">
-            <div className="min-w-0">
-              <h3 className="text-sm font-bold text-(--page-text)">各项目招聘目标对比</h3>
-              <p className="mt-0.5 text-xs leading-5 text-secondary">
-                年度目标、实际入职与待补缺口会在加载成功后并排显示。
-              </p>
-            </div>
-            <div
-              role="alert"
-              className="surface-danger-soft space-y-3 rounded-xl border p-3 text-xs font-semibold"
-            >
-              <p className="leading-5">
-                {targetsError} 当前不显示目标与缺口，页面上的 0 不能当作真实目标数据；请重新加载确认。
-              </p>
-              {onRetryTargets && (
-                <button
-                  type="button"
-                  onClick={onRetryTargets}
-                  disabled={targetsLoading}
-                  className="btn-secondary min-h-9 px-3 text-xs font-semibold disabled:opacity-50"
-                >
-                  {targetsLoading ? "正在重新加载…" : "重新加载"}
-                </button>
-              )}
-            </div>
-          </section>
-        ) : targetsLoading && targetRows.length === 0 ? (
-          <LoadingCard label="正在加载年度项目目标…" />
-        ) : (
-          <HiringTargetGroupChart rows={targetRows} fiscalYear={year} />
-        )}
-
+        {targetChart}
         <MonthlyFlowComboChart rows={overview.monthlyFlow ?? []} />
       </div>
 
       <QualityAndRenewalChart data={qualityRenewalData} />
 
-      <RateComparisonGroupChart rows={overview.projectComparison ?? []} />
+      {!hideProjectComparison && (overview.projectComparison?.length ?? 0) > 1 && (
+        <RateComparisonGroupChart rows={overview.projectComparison ?? []} />
+      )}
     </div>
   );
 }
