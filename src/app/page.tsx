@@ -8,7 +8,6 @@ import { displayStageLabel, displayRiskBadgeLabel } from "@/lib/ui-copy";
 import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
 import { useBoardFilter } from "@/components/dashboard/useBoardFilter";
 import { deskAccess } from "@/lib/desk-guidance";
-import { ProjectBoard } from "@/components/dashboard/ProjectBoard";
 import { ExecutiveBoard, type ProjectTargetRecord } from "@/components/dashboard/ExecutiveBoard";
 import type { DashboardTeacher } from "@/lib/workbench";
 import { businessDate, hasStarted } from "@/lib/retention";
@@ -295,6 +294,9 @@ export default function DashboardPage() {
   const [probationReviewEnabled, setProbationReviewEnabled] = useState(false);
   const [projectTargets, setProjectTargets] = useState<ProjectTargetRecord[]>([]);
   const [canEditTargets, setCanEditTargets] = useState(false);
+  const [targetsError, setTargetsError] = useState<string | null>(null);
+  const [targetsLoading, setTargetsLoading] = useState(true);
+  const [targetsAttempt, retryTargets] = useState(0);
   const [lateDays, setLateDays] = useState(14);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, retry] = useState(0);
@@ -395,16 +397,6 @@ export default function DashboardPage() {
             setMentorOverdueDays(d.config.mentorOverdueDays ?? 7);
           }
         }),
-      // 年度目标接口对无分析权限的账号返回 403，这里静默忽略，不影响工作台其他内容。
-      read("/api/dashboard/targets")
-        .then((d) => {
-          if (controller.signal.aborted) return;
-          setProjectTargets(Array.isArray(d?.targets) ? d.targets : []);
-          setCanEditTargets(d?.canEditTargets === true);
-        })
-        .catch(() => {
-          /* 无权限或接口暂不可用时保持空目标，不打断页面加载。 */
-        }),
     ];
 
     if (fetchMentors) {
@@ -486,6 +478,55 @@ export default function DashboardPage() {
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [user, can, hasRole, router, attempt, visit]);
+
+  // 年度项目目标单独加载：失败时必须明确报错并提供重新加载，绝不静默回退为 0 目标。
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    setTargetsLoading(true);
+    setTargetsError(null);
+    fetch("/api/dashboard/targets", {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (cancelled) return;
+        if (!response.ok) {
+          const message =
+            data && typeof data.error === "string" && data.error
+              ? data.error
+              : "年度项目目标加载失败，请稍后重试。";
+          setTargetsError(message);
+          setProjectTargets([]);
+          setCanEditTargets(false);
+          return;
+        }
+        if (!data || !Array.isArray(data.targets)) {
+          setTargetsError("年度项目目标返回格式异常，请重新加载。");
+          setProjectTargets([]);
+          setCanEditTargets(false);
+          return;
+        }
+        setProjectTargets(data.targets);
+        setCanEditTargets(data.canEditTargets === true);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setTargetsError("年度项目目标加载失败，请检查网络后重新加载。");
+        setProjectTargets([]);
+        setCanEditTargets(false);
+      })
+      .finally(() => {
+        if (!cancelled) setTargetsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [user, targetsAttempt]);
 
   // 切换左侧全局项目空间时，同步拉取该项目的短期离职率摘要（HR 工作台第 4 张 KPI 卡）
   useEffect(() => {
@@ -599,6 +640,46 @@ export default function DashboardPage() {
     activeGlobalProject !== null &&
     desk.can("view_analytics") &&
     scopedAnalytics?.project !== activeGlobalProject;
+
+  const targetsErrorBanner = targetsError ? (
+    <div
+      role="alert"
+      className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+    >
+      <span className="flex min-w-0 items-start gap-1.5 leading-5">
+        <AlertTriangle size={15} aria-hidden className="mt-0.5 shrink-0" />
+        <span className="min-w-0 wrap-anywhere">
+          {targetsError} 当前未显示年度项目目标（加载失败不等于目标为 0），请重新加载确认。
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={() => retryTargets((value) => value + 1)}
+        disabled={targetsLoading}
+        className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
+      >
+        {targetsLoading ? "正在重新加载…" : "重新加载"}
+      </button>
+    </div>
+  ) : null;
+
+  const handleTargetSaved = (target: ProjectTargetRecord) => {
+    setProjectTargets((prev) => {
+      const exists = prev.some(
+        (item) =>
+          item.project === target.project &&
+          Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
+      );
+      return exists
+        ? prev.map((item) =>
+            item.project === target.project &&
+            Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
+              ? target
+              : item
+          )
+        : [...prev, target];
+    });
+  };
 
   const onDesk = (t: {project:string}) => effectiveRole !== "trainer" || !user.roleProjects ||
     user.roleProjects.trainer.includes(t.project);
@@ -1075,11 +1156,11 @@ export default function DashboardPage() {
     }
     const canReview = probationReviewEnabled && desk.can("approve_probation") && effectiveRole !== "principal";
     if (canReview) {
-      if (pendingApproval.length) tasks.push({ label: "转正审批与复核", count: pendingApproval.length, href: "#review-queue" });
+      if (pendingApproval.length) tasks.push({ label: "转正审批与复核", count: pendingApproval.length, href: "/teachers" });
       if (admissionStats.transferCount) tasks.push({ label: "跨项目接收", count: admissionStats.transferCount, href: "/admissions?queue=transfer" });
     }
     if (pendingAlertsInScope.length && canAssist) {
-      tasks.push({ label: "带教协助", count: pendingAlertsInScope.length, href: "#alert-queue" });
+      tasks.push({ label: "带教协助", count: pendingAlertsInScope.length, href: "/mentors?tab=alerts" });
     }
     if (supportPendingCount > 0 && desk.support) {
       tasks.push({ label: "保密求助", count: supportPendingCount, href: "/support" });
@@ -1175,6 +1256,7 @@ export default function DashboardPage() {
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
+        {targetsErrorBanner}
         {desk.can("view_analytics") ? (
           <ExecutiveBoard teachers={teachers} today={businessDate()} tasks={tasks}
             projects={Array.from(new Set([...projects, ...teachers.map(t => t.project)]))}
@@ -1186,25 +1268,20 @@ export default function DashboardPage() {
             projectTargets={projectTargets}
             canEditTargets={canEditTargets}
             probationReviewEnabled={probationReviewEnabled}
-            onTargetSaved={(target) => setProjectTargets((prev) => {
-              const exists = prev.some(
-                (item) =>
-                  item.project === target.project &&
-                  Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
-              );
-              return exists
-                ? prev.map((item) =>
-                    item.project === target.project &&
-                    Number(item.fiscalYear ?? 0) === Number(target.fiscalYear ?? 0)
-                      ? target
-                      : item
-                  )
-                : [...prev, target];
-            })}
+            onTargetSaved={handleTargetSaved}
             recordQualityNode={<RecordQuality project={selectedProject} />}
             actionQueuesNode={actionQueuesNode}
             trackingNode={trackingNode}
-            trackingBadge={trackingBadge} />
+            trackingBadge={trackingBadge}
+            role={effectiveRole}
+            approve={desk.can("approve_probation")}
+            manageMentors={desk.can("manage_mentors")}
+            managePractice={desk.can("manage_practice")}
+            early={mentorOverdueDays}
+            late={lateDays}
+            targetsError={targetsError}
+            targetsLoading={targetsLoading}
+            onRetryTargets={() => retryTargets((value) => value + 1)} />
         ) : renderAdmissionBanner()}
       </PageWrapper>
     );
@@ -1223,37 +1300,77 @@ export default function DashboardPage() {
         ? t.pendingTransferProject === activeProject
         : Boolean(t.pendingTransferProject && scope.includes(t.pendingTransferProject))
     ).length;
+    const scopedPendingApproval = pendingApproval.filter(t => scope.includes(t.project));
+    const scopedExamCount = desk.can("judge_final_exam")
+      ? pendingFinalDecision.filter(t => scope.includes(t.project)).length
+      : 0;
+    const scopedTasks: Array<{ label: string; count: number; href: string }> = [];
+    if (desk.can("approve_probation") && scopedPendingApproval.length > 0) {
+      scopedTasks.push({ label: "转正审批与复核", count: scopedPendingApproval.length, href: "/teachers" });
+    }
+    if (desk.can("approve_probation") && scopedTransferCount > 0) {
+      scopedTasks.push({ label: "跨项目接收", count: scopedTransferCount, href: "/admissions?queue=transfer" });
+    }
+    if (scopedExamCount > 0) {
+      scopedTasks.push({ label: "终试考核待定", count: scopedExamCount, href: "/final-exam" });
+    }
+    if (supportPendingCount > 0 && desk.support) {
+      scopedTasks.push({ label: "保密求助", count: supportPendingCount, href: "/support" });
+    }
+    const projectTrackingNode = scopedIncomplete.length > 0 ? (
+      <SmoothDisclosure className="card-surface p-4" summary={
+        <span className="inline-flex items-center gap-1.5">
+          <FileWarning className="w-4 h-4 text-(--warm-text)" />
+          档案待补全提醒
+          <StatusBadge tone="warm" label={`${scopedIncomplete.length}`} />
+        </span>}>
+        <div className="mt-3 space-y-2 max-h-52 overflow-y-auto">
+          {scopedIncomplete.map((item) => (
+            <Link
+              key={item.id}
+              href={`/teachers/${item.id}?tab=mentor`}
+              className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
+            >
+              <div className="font-bold text-(--page-text)">
+                {item.name} <ProjectBadge project={item.project} size="xs" />
+              </div>
+              <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
+            </Link>
+          ))}
+        </div>
+      </SmoothDisclosure>
+    ) : undefined;
     return (
       <PageWrapper className="space-y-5">
         {renderRoleViewSwitcher()}
-        <ProjectBoard analytics={desk.can("view_analytics")} managePractice={desk.can("manage_practice")} teachers={teachers} projects={scope} role={effectiveRole}
-          approve={desk.can("approve_probation")} manageMentors={desk.can("manage_mentors")}
-          today={businessDate()} early={mentorOverdueDays} late={lateDays}
-          transferCount={scopedTransferCount}
-          examCount={desk.can("judge_final_exam") ? pendingFinalDecision.filter(t => scope.includes(t.project)).length : null} />
-        {scopedIncomplete.length > 0 && (
-          <SmoothDisclosure className="card-surface p-4" summary={
-            <span className="inline-flex items-center gap-1.5">
-              <FileWarning className="w-4 h-4 text-(--warm-text)" />
-              档案待补全提醒
-              <StatusBadge tone="warm" label={`${scopedIncomplete.length}`} />
-            </span>}>
-            <div className="mt-3 space-y-2 max-h-52 overflow-y-auto">
-              {scopedIncomplete.map((item) => (
-                <Link
-                  key={item.id}
-                  href={`/teachers/${item.id}?tab=mentor`}
-                  className="block p-2.5 rounded-xl bg-(--warm-soft) border border-(--warm-border) text-xs hover:bg-(--warm-soft) transition-colors"
-                >
-                  <div className="font-bold text-(--page-text)">
-                    {item.name} <ProjectBadge project={item.project} size="xs" />
-                  </div>
-                  <div className="text-(--warm-text) mt-0.5">缺：{item.missing.join("、")}</div>
-                </Link>
-              ))}
-            </div>
-          </SmoothDisclosure>
-        )}
+        {targetsErrorBanner}
+        <ExecutiveBoard
+          teachers={teachers}
+          today={businessDate()}
+          tasks={scopedTasks}
+          projects={scope}
+          compact={false}
+          analyticsFunnel={selectedProject !== "全部"
+            ? analyticsOverviewByProject[selectedProject]
+            : analyticsOverviewByProject["全部"]}
+          viewerId={user.id}
+          projectTargets={projectTargets}
+          canEditTargets={canEditTargets}
+          probationReviewEnabled={probationReviewEnabled}
+          onTargetSaved={handleTargetSaved}
+          recordQualityNode={<RecordQuality project={selectedProject} />}
+          trackingNode={projectTrackingNode}
+          trackingBadge={scopedIncomplete.length}
+          role={effectiveRole}
+          approve={desk.can("approve_probation")}
+          manageMentors={desk.can("manage_mentors")}
+          managePractice={desk.can("manage_practice")}
+          early={mentorOverdueDays}
+          late={lateDays}
+          targetsError={targetsError}
+          targetsLoading={targetsLoading}
+          onRetryTargets={() => retryTargets((value) => value + 1)}
+        />
       </PageWrapper>
     );
   }
