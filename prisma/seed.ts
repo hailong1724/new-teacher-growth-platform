@@ -2,6 +2,7 @@ import { Prisma, PrismaClient } from "@prisma/client";
 import { fixtureSeedUrl, requireEmptyFixture } from "../src/lib/fixture-seed";
 import { hashPassword } from "../src/lib/security";
 import { splitScoreIntoRubric } from "../src/lib/mentorship-rubric";
+import { ensureDefaultRubricTemplates } from "../src/lib/rubric-bootstrap";
 import {
   CAMPUSES,
   DEFAULT_LITE_TEMPLATE_ITEMS,
@@ -61,6 +62,8 @@ function makeGpiJson(stress: number, willpower: number, empathy: number, learnin
 
 async function populate(prisma: Prisma.TransactionClient) {
   await requireEmptyFixture(prisma);
+
+  await ensureDefaultRubricTemplates(prisma as unknown as Parameters<typeof ensureDefaultRubricTemplates>[0], "seed");
 
   await prisma.systemConfig.create({
     data: {

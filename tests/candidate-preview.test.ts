@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as XLSX from "xlsx";
+import { buildSafeWorkbookFromAoa } from "../src/lib/excel-safe";
 import { CANDIDATE_PREVIEW_LIMIT, assessCandidatePreview, candidatePreviewInput, validateCandidatePreview } from "../src/lib/candidate-preview";
 import { parseWorkbookForImport } from "../src/lib/import-parser";
 import { planCandidateRow, summarizeCandidateBatches } from "../src/lib/candidate-import-batch";
@@ -40,10 +40,12 @@ test("candidate preview flags exact repeats but does not equate same names to sa
 });
 
 test("candidate preview retains actual sheet row numbers after spreadsheet blank rows", () => {
-  const wb=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([
-    ["候选人编号","姓名"], ["EX-01","合成甲"], [], ["EX-02","合成乙"],
-  ]),"候选人名单");
+  const wb = buildSafeWorkbookFromAoa([
+    {
+      name: "候选人名单",
+      rows: [["候选人编号", "姓名"], ["EX-01", "合成甲"], [], ["EX-02", "合成乙"]],
+    },
+  ]);
   const result=parseWorkbookForImport(wb,"candidates","合成清单.xlsx");
   assert.deepEqual(result.rowOrigins,[{sheet:"候选人名单",row:2},{sheet:"候选人名单",row:4}]);
   assert.equal(result.rows[1].候选人编号,"EX-02");
@@ -63,11 +65,16 @@ test("candidate preview validates count, primitive fields and number of aliases"
 });
 
 test("source batch cells stay independent from filename guesses and the latest selection", () => {
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
-    ["候选人编号", "姓名", "职前批次"],
-    ["SYN-BASE", "合成甲", ""], ["SYN-EXPLICIT", "合成乙", "表格一期"],
-  ]), "合成清单");
+  const workbook = buildSafeWorkbookFromAoa([
+    {
+      name: "合成清单",
+      rows: [
+        ["候选人编号", "姓名", "职前批次"],
+        ["SYN-BASE", "合成甲", ""],
+        ["SYN-EXPLICIT", "合成乙", "表格一期"],
+      ],
+    },
+  ]);
   const parsed = parseWorkbookForImport(workbook, "candidates", "科学七期.xlsx");
   assert.equal(parsed.detectedCohort, "FY27Q1-七期-科学素养");
   assert.equal(parsed.rows[0]["职前批次"], "");

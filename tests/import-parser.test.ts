@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as XLSX from "xlsx";
+import { buildSafeWorkbookFromAoa } from "../src/lib/excel-safe";
 import {
   cleanCandidateName,
   extractClassRoleHint,
@@ -96,12 +96,16 @@ test("normalizeExamResult and splitEvaluationComment map historical outcomes cle
 });
 
 test("parseWorkbookForImport parses draw assistant format", () => {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet([
-    { 序号: 1, 昵称: "🍀", 抽签时间: "2026-06-25 14:16:19", 抽中选项: "3", 姓名: "郭慧芳Amy" },
-    { 序号: 2, 昵称: "多", 抽签时间: "2026-06-25 14:15:55", 抽中选项: "1", 姓名: "人文配班 李多" },
+  const wb = buildSafeWorkbookFromAoa([
+    {
+      name: "抽签记录",
+      rows: [
+        ["序号", "昵称", "抽签时间", "抽中选项", "姓名"],
+        [1, "🍀", "2026-06-25 14:16:19", "3", "郭慧芳Amy"],
+        [2, "多", "2026-06-25 14:15:55", "1", "人文配班 李多"],
+      ],
+    },
   ]);
-  XLSX.utils.book_append_sheet(wb, ws, "抽签记录");
 
   const parsed = parseWorkbookForImport(
     wb,
@@ -119,33 +123,32 @@ test("parseWorkbookForImport parses draw assistant format", () => {
 });
 
 test("parseWorkbookForImport parses both judge-centric and candidate-centric rubric sheets", () => {
-  const makeRubricSheet = (marks: { c: string; f: string; s: string; grade: string; res: string; comment: string } | null) =>
-    XLSX.utils.aoa_to_sheet([
-      ["教师岗位招聘【职前培训&终试】评价表", "", "", ""],
-      ["项目", "等级", "评价等级标准", "标记"],
-      ["教学内容", "优秀", "...", marks?.c === "优秀" ? "✅" : ""],
-      ["", "合格", "...", marks?.c === "合格" ? "✓" : ""],
-      ["", "不合格", "...", marks?.c === "不合格" ? "1" : ""],
-      ["教学形式", "优秀", "...", marks?.f === "优秀" ? "✅" : ""],
-      ["", "合格", "...", marks?.f === "合格" ? "✓" : ""],
-      ["", "不合格", "...", marks?.f === "不合格" ? "1" : ""],
-      ["教学状态", "优秀", "...", marks?.s === "优秀" ? "✅" : ""],
-      ["", "合格", "...", marks?.s === "合格" ? "✓" : ""],
-      ["", "不合格", "...", marks?.s === "不合格" ? "1" : ""],
-      ["通过标准：...", "", "", ""],
-      ["面试结果", "等级", marks?.grade || "", ""],
-      ["", "结果", marks?.res || "", ""],
-      ["综合评价", marks?.comment || "", "", ""],
-    ]);
+  const makeRubricRows = (marks: { c: string; f: string; s: string; grade: string; res: string; comment: string } | null) => [
+    ["教师岗位招聘【职前培训&终试】评价表", "", "", ""],
+    ["项目", "等级", "评价等级标准", "标记"],
+    ["教学内容", "优秀", "...", marks?.c === "优秀" ? "✅" : ""],
+    ["", "合格", "...", marks?.c === "合格" ? "✓" : ""],
+    ["", "不合格", "...", marks?.c === "不合格" ? "1" : ""],
+    ["教学形式", "优秀", "...", marks?.f === "优秀" ? "✅" : ""],
+    ["", "合格", "...", marks?.f === "合格" ? "✓" : ""],
+    ["", "不合格", "...", marks?.f === "不合格" ? "1" : ""],
+    ["教学状态", "优秀", "...", marks?.s === "优秀" ? "✅" : ""],
+    ["", "合格", "...", marks?.s === "合格" ? "✓" : ""],
+    ["", "不合格", "...", marks?.s === "不合格" ? "1" : ""],
+    ["通过标准：...", "", "", ""],
+    ["面试结果", "等级", marks?.grade || "", ""],
+    ["", "结果", marks?.res || "", ""],
+    ["综合评价", marks?.comment || "", "", ""],
+  ];
 
   // 1) Judge-centric file with blank sheet skipped
-  const wbJudge = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(
-    wbJudge,
-    makeRubricSheet({ c: "合格", f: "合格", s: "不合格", grade: "C", res: "淘汰", comment: "优点：仪态大方 待改进：语速过快" }),
-    "人文素养 韩欣凝"
-  );
-  XLSX.utils.book_append_sheet(wbJudge, makeRubricSheet(null), "人文素养 空白人");
+  const wbJudge = buildSafeWorkbookFromAoa([
+    {
+      name: "人文素养 韩欣凝",
+      rows: makeRubricRows({ c: "合格", f: "合格", s: "不合格", grade: "C", res: "淘汰", comment: "优点：仪态大方 待改进：语速过快" }),
+    },
+    { name: "人文素养 空白人", rows: makeRubricRows(null) },
+  ]);
 
   const parsedJudge = parseWorkbookForImport(
     wbJudge,
@@ -163,12 +166,12 @@ test("parseWorkbookForImport parses both judge-centric and candidate-centric rub
   assert.equal(parsedJudge.rows[0]["改进建议"], "语速过快");
 
   // 2) Candidate-centric file with judge sheets
-  const wbCand = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(
-    wbCand,
-    makeRubricSheet({ c: "优秀", f: "合格", s: "合格", grade: "A", res: "通过", comment: "课堂节奏好" }),
-    "鲁艺老师打分"
-  );
+  const wbCand = buildSafeWorkbookFromAoa([
+    {
+      name: "鲁艺老师打分",
+      rows: makeRubricRows({ c: "优秀", f: "合格", s: "合格", grade: "A", res: "通过", comment: "课堂节奏好" }),
+    },
+  ]);
   const parsedCand = parseWorkbookForImport(wbCand, "judge", "人文素养 赵飞老师评委打分表.xlsx");
   assert.equal(parsedCand.rows.length, 1);
   assert.equal(parsedCand.rows[0]["评委"], "鲁艺");
@@ -194,12 +197,14 @@ test("gpi-parser skips binary streams and extracts narrative summary cleanly", (
 });
 
 test("标准评委打分表的三项横向表头不能误识别为未填写的竖版评价表", () => {
-  const wb = XLSX.utils.book_new();
   const row = {
     职前批次: "合成期", 候选人编号: "audit-01", 姓名: "合成学员", 评委: "合成评委",
     教学内容: "优秀", 教学形式: "合格", 教学状态: "合格", 等级: "A", 结果: "通过",
   };
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([row]), "评委打分");
+  const keys = Object.keys(row);
+  const wb = buildSafeWorkbookFromAoa([
+    { name: "评委打分", rows: [keys, keys.map((k) => row[k as keyof typeof row])] },
+  ]);
   const parsed = parseWorkbookForImport(wb, "judge", "评委打分表.xlsx");
   assert.equal(parsed.formatLabel, "标准平铺模板");
   assert.equal(parsed.skippedBlankSheets, 0);
@@ -207,13 +212,16 @@ test("标准评委打分表的三项横向表头不能误识别为未填写的�
 });
 
 test("竖版终试评分缺项、重复勾选不可自动补为合格", () => {
-  const wb = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([
-    ["教学内容", "优秀", "", "✓"], ["", "不合格", "", "✓"],
-    ["教学形式", "合格", "", "✓"], ["教学状态", "合格", "", ""],
-    ["综合评价", "填写了评语也不能当作已打分"],
+  const wb = buildSafeWorkbookFromAoa([
+    {
+      name: "合成学员",
+      rows: [
+        ["教学内容", "优秀", "", "✓"], ["", "不合格", "", "✓"],
+        ["教学形式", "合格", "", "✓"], ["教学状态", "合格", "", ""],
+        ["综合评价", "填写了评语也不能当作已打分"],
+      ],
+    },
   ]);
-  XLSX.utils.book_append_sheet(wb, sheet, "合成学员");
   const parsed = parseWorkbookForImport(wb, "judge", "合成甲老师评委打分表.xlsx");
   assert.equal(parsed.rows.length, 1);
   const row = parsed.rows[0];
@@ -234,10 +242,11 @@ test("导入结论只接受明确的原始文字，不能按部分词语猜测",
 });
 
 test("竖版三项评分完整也不能替代结果，重复结果行不能取最后一行", () => {
-  const book = XLSX.utils.book_new();
   const base = [["教学内容","优秀","","✓"],["教学形式","优秀","","✓"],["教学状态","合格","","✓"],["面试结果","等级","A"]];
   const variants = [[["","结果",""]],[["","结果","等待通过"]],[["","结果","不通过"],["","结果","通过"]],[["","结果","通过"]]];
-  variants.forEach((extra,i)=>XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet([...base,...extra]),"学员"+i));
+  const book = buildSafeWorkbookFromAoa(
+    variants.map((extra, i) => ({ name: "学员" + i, rows: [...base, ...extra] }))
+  );
   const parsed=parseWorkbookForImport(book,"judge","合成甲老师评委打分表.xlsx");
   assert.deepEqual(parsed.rows.map(importedExamResult),["","","","通过"]);
 });

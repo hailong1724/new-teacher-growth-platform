@@ -19,7 +19,7 @@ import type {
 } from "@/lib/analytics-engine";
 import Link from "next/link";
 import { RetentionMatrix, type RetentionRows } from "./RetentionMatrix";
-import * as XLSX from "xlsx";
+import { downloadSheetsAsXlsx, type DownloadSheetSpec } from "@/lib/excel-download";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -618,29 +618,42 @@ export default function AnalyticsPage() {
     showPivot();
   };
 
-  const buildExportReport = () => {
-    const wb = XLSX.utils.book_new();
-    const sheet = (rows: object[]) => XLSX.utils.json_to_sheet(
-      (rows.length ? rows : [{ 说明: "当前条件无可展示数据" }]).map(row => ({
-        ...row, 统计日: data.summary.asOf, 筛选项目: projectFilter,
-        培训期次: data.filters?.cohorts.find(c => c.id === cohortFilter)?.name ?? "全部",
-        起始日: startDate || "不限", 截止日: endDate || "不限",
+  const buildExportSheets = (): DownloadSheetSpec[] => {
+    const sheets: DownloadSheetSpec[] = [];
+    const withMeta = (rows: Array<Record<string, unknown>>) =>
+      (rows.length ? rows : [{ 说明: "当前条件无可展示数据" }]).map((row) => ({
+        ...row,
+        统计日: data.summary.asOf,
+        筛选项目: projectFilter,
+        培训期次: data.filters?.cohorts.find((c) => c.id === cohortFilter)?.name ?? "全部",
+        起始日: startDate || "不限",
+        截止日: endDate || "不限",
         日期依据: "入职日，未入职用建档日；未关联档案的离职记录缺入职日时用离职日",
         提示: "按当前归属项目筛选。分组对比双方各满5人展示，仅供核对，不代表个人结论。",
-      }))
-    );
+      }));
     if (data.retentionByMonth.length) {
-      XLSX.utils.book_append_sheet(wb, sheet(
-        data.retentionByMonth.flatMap(row => row.windows.map(w => ({
-          入职月份: row.month, 入职人数: row.total,
-          观察天数: w.days, 可统计人数: w.sample, 留存人数: w.retained, 期内离开: w.left,
-          观察中: w.pending, 日期待核对: w.unknown, "留存率(%)": w.retention ?? "—",
-        })))
-      ), "入职月份留存");
+      sheets.push({
+        name: "入职月份留存",
+        rows: withMeta(
+          data.retentionByMonth.flatMap((row) =>
+            row.windows.map((w) => ({
+              入职月份: row.month,
+              入职人数: row.total,
+              观察天数: w.days,
+              可统计人数: w.sample,
+              留存人数: w.retained,
+              期内离开: w.left,
+              观察中: w.pending,
+              日期待核对: w.unknown,
+              "留存率(%)": w.retention ?? "—",
+            }))
+          )
+        ),
+      });
     }
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet(
+    sheets.push({
+      name: "自由组合对比结果",
+      rows: withMeta(
         data.pivotResult.rows.map((r) => ({
           主条件: data.pivotResult.dim1.label,
           叠加条件: data.pivotResult.dim2?.label || "无",
@@ -649,7 +662,7 @@ export default function AnalyticsPage() {
           总人数: r.total,
           试用期中: r.inProbation,
           当前独立阶段: r.regularized,
-          "离职或未通过人数": r.negativeCount,
+          离职或未通过人数: r.negativeCount,
           "独立阶段占比(%)": r.regRate,
           "离职或未通过率(%)": r.negativeRate,
           "整体人数(含本组)": data.pivotResult.baseline.total,
@@ -659,22 +672,23 @@ export default function AnalyticsPage() {
           分组说明: data.pivotResult.suppressed ? "有分组因人数不足未列出" : "已列出所有分组",
         }))
       ),
-      "自由组合对比结果"
-    );
+    });
 
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet(
+    sheets.push({
+      name: "重点追踪指标",
+      rows: withMeta(
         data.savedMetrics.map((m) => ({
           指标名称: displayText(m.name),
-          条件: m.obsoletePoints ? "旧积分分组已停用，请重新选择" : m.dim2Label
-            ? `${m.dim1Label}=${m.targetValue1} 且 ${m.dim2Label}=${m.targetValue2}`
-            : `${m.dim1Label}=${m.targetValue1}`,
+          条件: m.obsoletePoints
+            ? "旧积分分组已停用，请重新选择"
+            : m.dim2Label
+              ? `${m.dim1Label}=${m.targetValue1} 且 ${m.dim2Label}=${m.targetValue2}`
+              : `${m.dim1Label}=${m.targetValue1}`,
           统计范围: displayText(m.cohortScopeLabel),
           关注方向: m.focusTarget === "retention" ? "独立阶段占比" : "离职或未通过占比",
           符合条件人数: m.total,
           当前独立阶段: m.regularized,
-          "离职或未通过": m.negativeCount,
+          离职或未通过: m.negativeCount,
           "独立阶段占比(%)": m.regRate,
           "离职或未通过占比(%)": m.negativeRate,
           "整体人数(含本组)": m.baselineTotal,
@@ -684,12 +698,11 @@ export default function AnalyticsPage() {
           创建人: m.createdBy,
         }))
       ),
-      "重点追踪指标"
-    );
+    });
 
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet([
+    sheets.push({
+      name: "当前阶段探索",
+      rows: withMeta([
         ...data.discoveries.riskSignals.map((s) => ({
           发现类型: "离职或未通过占比较高",
           所属分类: s.categoryLabel,
@@ -717,40 +730,40 @@ export default function AnalyticsPage() {
           差值百分点: s.gap,
         })),
       ]),
-      "当前阶段探索"
-    );
+    });
 
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet([
-        ...data.gpiDeepAnalysis.core,
-        ...data.gpiDeepAnalysis.riskItems,
-        ...data.gpiDeepAnalysis.competencies,
-        ...data.gpiDeepAnalysis.values,
-      ].map((g) => ({
-        所属模块:
-          g.category === "core"
-            ? "核心评分"
-            : g.category === "risk"
-              ? "风险项"
-              : g.category === "competency"
-                ? "胜任力"
-                : "价值观",
-        测评项: g.dimension,
-        "独立阶段均分": g.retainedAvg,
-        独立阶段人数: g.independentN,
-        离职或未通过人数: g.lostN,
-        "试用期均分": g.probationAvg ?? "—",
-        "离职或未通过均分": g.lostAvg,
-        差值方向: g.category==="risk" ? "离职或未通过减独立阶段" : "独立阶段减离职或未通过",
-        两者分差: g.diff,
-      }))),
-      "GPI报告对比明细"
-    );
+    sheets.push({
+      name: "GPI报告对比明细",
+      rows: withMeta(
+        [
+          ...data.gpiDeepAnalysis.core,
+          ...data.gpiDeepAnalysis.riskItems,
+          ...data.gpiDeepAnalysis.competencies,
+          ...data.gpiDeepAnalysis.values,
+        ].map((g) => ({
+          所属模块:
+            g.category === "core"
+              ? "核心评分"
+              : g.category === "risk"
+                ? "风险项"
+                : g.category === "competency"
+                  ? "胜任力"
+                  : "价值观",
+          测评项: g.dimension,
+          独立阶段均分: g.retainedAvg,
+          独立阶段人数: g.independentN,
+          离职或未通过人数: g.lostN,
+          试用期均分: g.probationAvg ?? "—",
+          离职或未通过均分: g.lostAvg,
+          差值方向: g.category === "risk" ? "离职或未通过减独立阶段" : "独立阶段减离职或未通过",
+          两者分差: g.diff,
+        }))
+      ),
+    });
 
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet(
+    sheets.push({
+      name: "各项目横向对比",
+      rows: withMeta(
         data.projectComparison.map((p) => ({
           项目: p.project,
           建档人数: p.total,
@@ -768,13 +781,12 @@ export default function AnalyticsPage() {
           "平均体验课转化(%)": p.avgConversion,
         }))
       ),
-      "各项目横向对比"
-    );
+    });
 
     if (data.channelPerformance && data.channelPerformance.length > 0) {
-      XLSX.utils.book_append_sheet(
-        wb,
-        sheet(
+      sheets.push({
+        name: "招聘渠道当前独立阶段占比",
+        rows: withMeta(
           data.channelPerformance.map((c) => ({
             招聘渠道: c.channel,
             建档人数: c.total,
@@ -786,13 +798,12 @@ export default function AnalyticsPage() {
             "平均体验课转化(%)": c.avgConversion,
           }))
         ),
-        "招聘渠道当前独立阶段占比"
-      );
+      });
     }
 
-    XLSX.utils.book_append_sheet(
-      wb,
-      sheet(
+    sheets.push({
+      name: "历史离职人员分布",
+      rows: withMeta(
         data.crossBySchool.map((s) => ({
           学校标签: s.schoolTag,
           离职总数: s.totalChurn,
@@ -802,9 +813,8 @@ export default function AnalyticsPage() {
           [`${exitLabel}占比(%)`]: s.shortShareWithinChurn,
         }))
       ),
-      "历史离职人员分布"
-    );
-    return wb;
+    });
+    return sheets;
   };
 
   const handleExportReport = async () => {
@@ -814,14 +824,14 @@ export default function AnalyticsPage() {
     setExporting(true);
     setExportError("");
     try {
-      const wb = buildExportReport();
+      const sheets = buildExportSheets();
       const response = await fetch("/api/audit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "export_analytics",
           targetName: "新师人才洞察与经营分析工作簿",
-          detail: `申请导出经营分析报表 ${wb.SheetNames.length} 个工作表（自由分析范围：${data.pivotResult.scopeLabel}）`,
+          detail: `申请导出经营分析报表 ${sheets.length} 个工作表（自由分析范围：${data.pivotResult.scopeLabel}）`,
         }),
       });
       const result = await response.json().catch(() => null);
@@ -835,7 +845,7 @@ export default function AnalyticsPage() {
         setExportError("筛选范围已变更，没有下载旧报表。请按当前范围重新导出。");
         return;
       }
-      XLSX.writeFile(wb, `新师人才洞察与经营分析_${data.summary.asOf}.xlsx`);
+      await downloadSheetsAsXlsx(`新师人才洞察与经营分析_${data.summary.asOf}.xlsx`, sheets);
     } catch {
       setExportError("未能完成报表导出，请重试。");
     } finally {

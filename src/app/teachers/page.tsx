@@ -19,7 +19,7 @@ import {
   Download,
   X,
 } from "lucide-react";
-import * as XLSX from "xlsx";
+import { downloadSheetsAsXlsx } from "@/lib/excel-download";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import {
@@ -522,9 +522,9 @@ export default function TeachersRosterPage() {
         职前积分: t.training?.points ?? "",
         学科功底测: t.training?.subject ?? "",
       }));
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "新师档案");
-      XLSX.writeFile(wb, `新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      await downloadSheetsAsXlsx(`新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`, [
+        { name: "新师档案", rows },
+      ]);
     } catch {
       setExportErr("网络请求失败，导出已取消");
     } finally {

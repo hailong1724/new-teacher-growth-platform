@@ -25,18 +25,33 @@ IDENTITY = "20261216000300_staff_identity"
 ROLE_PROJECTS = "20261216000400_role_projects"
 GATE = "20261216000500_trainer_gate"
 ENDSTATE = "20261223000100_leader_v3_endstate"
+V4_OVERHAUL = "20261223000200_v4_overhaul"
 NEW_TABLES = {
     TRAINERS: ("PreServiceTrainerChange",),
     IDENTITY: ("StaffIdentityBinding",),
     ROLE_PROJECTS: ("RoleProjectPolicy",),
     GATE: ("TrainerGatePolicy", "TrainerGateChange"),
     ENDSTATE: ("ProjectAnnualTarget",),
+    V4_OVERHAUL: (
+        "RubricTemplateFamily",
+        "RubricTemplateVersion",
+        "RubricDefaultBinding",
+        "RehearsalEvaluationSession",
+        "QualityInspectionSession",
+        "QualityInspectionRecord",
+        "OnboardingDailyRecord",
+    ),
 }
 ENDSTATE_COLUMNS = {
     "MentorshipLog": ("unitTopic", "rubricScoresJson", "studyReflection"),
     "TeachingMetrics": (
         "classCount", "campusCount", "commuteCampuses", "longRenewalRate", "shortToLongRate",
     ),
+}
+V4_COLUMNS = {
+    "PreServiceEnrollment": ("actualArrivalDate", "arrivalSource"),
+    "MentorshipLog": ("sectionScoresJson", "templateVersionId", "sessionId", "scorePct", "isHistoricalImport"),
+    "TeachingMetrics": ("qualitySource",),
 }
 
 
@@ -145,6 +160,11 @@ def pending_versions(db, columns):
         require(target_cols == expected_target_cols, "partial " + ENDSTATE + " table columns")
         require(expected_target_indexes.issubset(target_indexes), "partial " + ENDSTATE + " table indexes")
     require(endstate_table == all(endstate_columns), "partial " + ENDSTATE + " migration")
+    v4_columns = [field in columns.get(table, [])
+                  for table, fields in V4_COLUMNS.items() for field in fields]
+    require(all(v4_columns) or not any(v4_columns), "partial " + V4_OVERHAUL + " migration")
+    v4_tables = present(V4_OVERHAUL)
+    require(v4_tables == all(v4_columns), "partial " + V4_OVERHAUL + " migration")
     markers = [
         (INTAKE, all(nullable)), (JUDGES, all(bound)),
         (TRAINERS, present(TRAINERS)),
@@ -152,6 +172,7 @@ def pending_versions(db, columns):
         (ROLE_PROJECTS, present(ROLE_PROJECTS)),
         (GATE, present(GATE)),
         (ENDSTATE, endstate_table and all(endstate_columns)),
+        (V4_OVERHAUL, v4_tables and all(v4_columns)),
     ]
     pending = []
     for version, applied in markers:

@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
+import { downloadSheetsAsXlsx } from "@/lib/excel-download";
 import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { BentoCard, SelectField, SmoothDisclosure, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
-import { importedExamResult, parseWorkbookForImport } from "@/lib/import-parser";
+import { importedExamResult, type ParsedWorkbookResult } from "@/lib/import-parser-types";
 import {
   candidatePreviewInput,
   candidatePreviewMessages,
@@ -335,12 +335,15 @@ export function ImportWorkbookPanel({
     }
   };
 
-  const handleDownloadTemplate = () => {
+  const handleDownloadTemplate = async () => {
     const meta = TEMPLATE_EXAMPLES[importType];
-    const ws = XLSX.utils.json_to_sheet(meta.rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, meta.sheet);
-    XLSX.writeFile(wb, meta.filename);
+    try {
+      await downloadSheetsAsXlsx(meta.filename, [{ name: meta.sheet, rows: meta.rows }], {
+        isTemplate: true,
+      });
+    } catch (err) {
+      setImportErr(err instanceof Error ? err.message : "模板下载失败，请稍后重试。");
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -368,13 +371,25 @@ export function ImportWorkbookPanel({
       let totalSkippedBlank = 0;
 
       for (const file of files) {
-        const buf = await file.arrayBuffer();
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("importType", importType);
+        if (importType !== "candidates" && resolvedTargetCohort) {
+          formData.append("defaultCohortName", resolvedTargetCohort);
+        }
+        if (defaultProject) {
+          formData.append("defaultProject", defaultProject);
+        }
+        const parseRes = await fetch("/api/import/parse", { method: "POST", body: formData });
         if (fileReadId.current !== readId || !input.isConnected) return;
-        const wb = XLSX.read(buf, { type: "array" });
-        const parsed = parseWorkbookForImport(wb, importType, file.name, {
-          defaultCohortName: importType === "candidates" ? undefined : resolvedTargetCohort || undefined,
-          defaultProject: defaultProject || undefined,
-        });
+        const parsedPayload = (await parseRes.json().catch(() => null)) as
+          | (ParsedWorkbookResult & { error?: string })
+          | null;
+        if (!parseRes.ok || !parsedPayload) {
+          setImportErr(parsedPayload?.error || "无法读取这份表格，请检查文件格式或重新下载模板。");
+          return;
+        }
+        const parsed = parsedPayload;
         mergedRows.push(...parsed.rows);
         if (importType === "candidates") {
           for (const origin of parsed.rowOrigins ?? []) {

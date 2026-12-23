@@ -29,7 +29,11 @@ export type PermissionKey =
   | "manage_metrics"
   | "submit_probation"
   | "approve_probation"
-  | "unlock_locked_records";
+  | "unlock_locked_records"
+  | "import_rehearsal_delegate"
+  | "import_quality_inspection"
+  | "view_quality_inspection_detail"
+  | "manage_rubric_templates";
 
 export interface PermissionMeta {
   key: PermissionKey;
@@ -213,6 +217,30 @@ export const PERMISSIONS: PermissionMeta[] = [
     description: "对误锁定的转正评估重新开放并退回重审",
     category: "入职与带教转正",
   },
+  {
+    key: "import_rehearsal_delegate",
+    label: "导入批磨课互评表",
+    description: "上传并预览集体批磨课互评表（仅限本人带教或管辖项目范围内）",
+    category: "入职与带教转正",
+  },
+  {
+    key: "import_quality_inspection",
+    label: "导入课检与家长会评分表",
+    description: "上传多评委课检或家长会课检工作簿并推送导师反馈摘要",
+    category: "入职与带教转正",
+  },
+  {
+    key: "view_quality_inspection_detail",
+    label: "查看课检原始明细",
+    description: "查看多评委课检原始分项与评语（对新师隐藏，仅内部可见）",
+    category: "入职与带教转正",
+  },
+  {
+    key: "manage_rubric_templates",
+    label: "维护评分模板与分档线",
+    description: "新建或发布磨课、课检评分模板版本及项目默认绑定",
+    category: "系统治理",
+  },
 ];
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
@@ -225,12 +253,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "export_reports",
     "unlock_locked_records",
     "manage_onboarding_camp",
+    "manage_rubric_templates",
   ],
   principal: [
     "view_analytics",
     "view_sensitive_gpi",
     "export_reports",
     "approve_admission_principal",
+    "view_quality_inspection_detail",
   ],
   director: [
     "view_audit_logs",
@@ -254,6 +284,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "approve_probation",
     "unlock_locked_records",
     "manage_onboarding_camp",
+    "import_rehearsal_delegate",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
+    "manage_rubric_templates",
   ],
   teaching_center_mgr: [
     "view_audit_logs",
@@ -271,6 +305,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "approve_probation",
     "unlock_locked_records",
     "manage_onboarding_camp",
+    "import_rehearsal_delegate",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
+    "manage_rubric_templates",
   ],
   project_manager: [
     "manage_practice",
@@ -280,6 +318,9 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "judge_final_exam",
     "manage_metrics",
     "approve_probation",
+    "import_rehearsal_delegate",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
   ],
   project_supervisor: [
     "manage_practice",
@@ -289,6 +330,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "judge_final_exam",
     "manage_metrics",
     "approve_probation",
+    "import_rehearsal_delegate",
+    "view_quality_inspection_detail",
   ],
   hr_lead: [
     "view_analytics",
@@ -316,6 +359,10 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "draw_final_exam",
     "judge_final_exam",
     "manage_onboarding_camp",
+    "import_rehearsal_delegate",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
+    "manage_rubric_templates",
   ],
   training_specialist: [
     "view_analytics",
@@ -324,11 +371,14 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "score_preservice",
     "draw_final_exam",
     "manage_onboarding_camp",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
   ],
   trainer: [
     "score_preservice",
     "judge_final_exam",
     "decide_final_exam",
+    "view_quality_inspection_detail",
   ],
   mentor_supervisor: [
     "view_analytics",
@@ -338,11 +388,15 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     "judge_final_exam",
     "manage_mentors",
     "manage_onboarding_camp",
+    "import_rehearsal_delegate",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
   ],
   // 注：带教导师解开了 judge_final_exam 硬锁，支持按人授权参评；默认收回 manage_metrics 以减轻报表负担
   mentor: [
     "record_mentorship",
     "submit_probation",
+    "import_rehearsal_delegate",
   ],
   new_teacher: [],
 };
@@ -424,6 +478,9 @@ export const LOCKED_OFF: Partial<Record<RoleKey, PermissionKey[]>> = {
     "unlock_locked_records",
     "manage_onboarding_camp",
     "manage_metrics",
+    "import_quality_inspection",
+    "view_quality_inspection_detail",
+    "manage_rubric_templates",
   ],
   new_teacher: [...ALL_PERMISSION_KEYS],
 };

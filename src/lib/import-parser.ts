@@ -1,6 +1,13 @@
-import * as XLSX from "xlsx";
+import { type SafeWorkbookData, sheetToObjectsWithOrigins } from "./excel-safe";
 import { isRubricLevel } from "./domain";
 import type { ImportKind } from "@/lib/rbac";
+import {
+  importedExamResult,
+  normalizeExamResult,
+  type ParsedWorkbookResult,
+} from "./import-parser-types";
+
+export { importedExamResult, normalizeExamResult, type ParsedWorkbookResult };
 
 export interface NormalizedProjectResult {
   project: string;
@@ -19,16 +26,6 @@ export interface InferredCohortMeta {
   projectHint: string;
   drawGroupHint: string;
   modeHint: "single" | "multi" | "";
-}
-
-export interface ParsedWorkbookResult {
-  rows: Array<Record<string, unknown>>;
-  rowOrigins?: Array<{ sheet: string; row: number }>;
-  formatLabel: string;
-  detectedCohort: string;
-  detectedProject: string;
-  skippedBlankSheets: number;
-  warnings: string[];
 }
 
 const KNOWN_PREFIXES = [
@@ -240,34 +237,7 @@ export function inferCohortMetaFromFilename(fileName: string): InferredCohortMet
   return { cohortName, projectHint, drawGroupHint, modeHint };
 }
 
-/**
- * 将终试结论文字统一为系统标准结果枚举。
- */
-export function normalizeExamResult(raw: unknown): "通过" | "跨项目转岗推荐" | "不通过" | "" {
-  // 只认完整结论，避免把“是否通过待定”或“不建议转岗”当成评委决定。
-  if (typeof raw !== "string") return "";
-  switch (raw.trim()) {
-    case "通过":
-      return "通过";
-    case "未通过":
-    case "不通过":
-    case "淘汰":
-      return "不通过";
-    case "建议跨项目转岗":
-    case "跨项目转岗推荐":
-    case "建议转岗":
-    case "转岗推荐":
-      return "跨项目转岗推荐";
-    default:
-      return "";
-  }
-}
-
-export function importedExamResult(row: Record<string, unknown>) {
-  // SheetJS 给重名表头添加 _1、_2 后缀。多列结果必须由填表人核对。
-  const fields = Object.keys(row).filter(key => /^结果(?:_\d+)?$/.test(key.trim()));
-  return fields.length === 1 && fields[0].trim() === "结果" ? normalizeExamResult(row[fields[0]]) : "";
-}
+// normalizeExamResult & importedExamResult are imported and re-exported from ./import-parser-types.
 
 /**
  * 拆分综合评价文本中的优点/亮点与待改进建议。
@@ -371,7 +341,7 @@ function parsePositiveInt(val: unknown): number | null {
  * 智能识别平铺模板与实务复杂表格（抽签助手、多页签竖版评委打分表），输出统一结构行。
  */
 export function parseWorkbookForImport(
-  wb: XLSX.WorkBook,
+  wb: SafeWorkbookData,
   importType: ImportKind,
   fileName: string,
   options?: { defaultCohortName?: string; defaultProject?: string }
@@ -381,6 +351,7 @@ export function parseWorkbookForImport(
   const resolvedDefaultProject =
     normalizeProjectName(options?.defaultProject || meta.projectHint).project;
   const warnings: string[] = [];
+  const sheetMap = new Map(wb.sheets.map((s) => [s.name, s]));
 
   if (importType === "judge") {
     const rubricRows: Array<Record<string, unknown>> = [];
@@ -391,10 +362,10 @@ export function parseWorkbookForImport(
     const cleanedFromFile = cleanCandidateName(baseFile);
     const judgeFromFile = normalizeJudgeName(baseFile);
 
-    for (const sheetName of wb.SheetNames) {
-      const ws = wb.Sheets[sheetName];
+    for (const sheetName of wb.sheetNames) {
+      const ws = sheetMap.get(sheetName);
       if (!ws) continue;
-      const aoa = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: "" });
+      const aoa = ws.rows;
       if (!isVerticalRubricSheet(aoa)) continue;
       hasRubricSheet = true;
 
@@ -453,7 +424,7 @@ export function parseWorkbookForImport(
       }
       return {
         rows: rubricRows,
-        formatLabel: `多页签竖版评委打分表（${wb.SheetNames.length} 个页签）`,
+        formatLabel: `多页签竖版评委打分表（${wb.sheetNames.length} 个页签）`,
         detectedCohort: resolvedCohort,
         detectedProject: resolvedDefaultProject,
         skippedBlankSheets,
@@ -463,8 +434,8 @@ export function parseWorkbookForImport(
   }
 
   // 非竖版评价表：读取第一个有效工作表
-  const firstSheetName = wb.SheetNames[0];
-  const firstSheet = firstSheetName ? wb.Sheets[firstSheetName] : undefined;
+  const firstSheetName = wb.sheetNames[0];
+  const firstSheet = firstSheetName ? sheetMap.get(firstSheetName) : undefined;
   if (!firstSheet) {
     return {
       rows: [],
@@ -477,9 +448,9 @@ export function parseWorkbookForImport(
   }
 
   if (importType === "draw") {
-    const aoa = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, defval: "" });
+    const aoa = firstSheet.rows;
     if (hasDrawAssistantHeader(aoa)) {
-      const rawObjs = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "" });
+      const { rows: rawObjs } = sheetToObjectsWithOrigins(firstSheet);
       const rows = rawObjs
         .map((r) => {
           const rawName = String(r["姓名"] || r["昵称"] || "").trim();
@@ -515,7 +486,7 @@ export function parseWorkbookForImport(
     }
   }
 
-  const flatRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: "" });
+  const { rows: flatRows, origins } = sheetToObjectsWithOrigins(firstSheet);
   const enrichedRows = flatRows.map((row) => {
     const next = { ...row };
     // Candidate batch guesses are kept separate from explicit cells; the chosen batch can change after parsing.
@@ -534,10 +505,7 @@ export function parseWorkbookForImport(
 
   return {
     rows: enrichedRows,
-    rowOrigins: importType === "candidates" ? flatRows.map((row, index) => ({
-      sheet: firstSheetName || "",
-      row: typeof row.__rowNum__ === "number" ? row.__rowNum__ + 1 : index + 2,
-    })) : undefined,
+    rowOrigins: importType === "candidates" ? origins : undefined,
     formatLabel: "标准平铺模板",
     detectedCohort: resolvedCohort,
     detectedProject: resolvedDefaultProject,

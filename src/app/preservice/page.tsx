@@ -51,7 +51,7 @@ import { useAuth, IssueActivationButton } from "@/components/AuthContext";
 import { useProjectScope } from "@/components/ProjectScopeContext";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
-import * as XLSX from "xlsx";
+import { downloadSheetsAsXlsx } from "@/lib/excel-download";
 import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
@@ -1274,11 +1274,10 @@ function PreServiceDesk() {
         setErr(auditData?.error || "记录导出审计失败，已取消导出");
         return;
       }
-      const sheet = XLSX.utils.json_to_sheet(exportRows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, sheet, "职前成绩");
       const stamp = new Date().toISOString().slice(0, 10);
-      XLSX.writeFile(wb, `${activeCohort?.name || "职前训练营"}_成绩表_${stamp}.xlsx`);
+      await downloadSheetsAsXlsx(`${activeCohort?.name || "职前训练营"}_成绩表_${stamp}.xlsx`, [
+        { name: "职前成绩", rows: exportRows },
+      ]);
       setMsg(`已导出 ${exportRows.length} 名学员的成绩表`);
     } catch {
       setErr("网络请求失败，导出已取消");

@@ -6,7 +6,7 @@ import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilter
 import { groupByProject } from "@/lib/project-cohort";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { examExportMatches, examExportSnapshot } from "@/lib/exam-export";
-import * as XLSX from "xlsx";
+import { downloadSheetsAsXlsx } from "@/lib/excel-download";
 import {
   Award,
   CheckCircle2,
@@ -739,9 +739,9 @@ export default function FinalExamPage() {
         优点汇总: t.blindReviewLocked ? "" : t.finalExams.map(ex => ex.strengths).filter(Boolean).join("；"),
         待改进汇总: t.blindReviewLocked ? "" : t.finalExams.map(ex => ex.improvements).filter(Boolean).join("；"),
       }));
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(exportRows), "终试评委汇总表");
-      XLSX.writeFile(wb, `${currentCohort.name}_评委打分汇总表.xlsx`);
+      await downloadSheetsAsXlsx(`${currentCohort.name}_评委打分汇总表.xlsx`, [
+        { name: "终试评委汇总表", rows: exportRows },
+      ]);
     } catch {
       if (exportRequest.current === controller) {
         setExportError(confirmed ? "导出申请已记录，但未能生成表格。请重试。" : "未能确认导出记录，未下载。请重试。");

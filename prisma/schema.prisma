@@ -180,8 +180,10 @@ model TeacherProfile {
   onboardingEnrollments OnboardingEnrollment[]
   onboardingPointLogs   OnboardingPointLog[]
   onboardingRedemptions OnboardingRedemption[]
+  onboardingDailyRecords OnboardingDailyRecord[]
   observationTasks      ObservationTask[]
   contestScores         ContestScore[]
+  qualityInspectionRecords QualityInspectionRecord[]
 
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -265,6 +267,8 @@ model PreServiceEnrollment {
   cohort              Cohort                 @relation(fields: [cohortId], references: [id], onDelete: Cascade)
   round               Int                    @default(1)
   status              String                 @default("已入营") // 已入营 | 爽约 | 请假调期 | 退营 | 完成
+  actualArrivalDate   String?
+  arrivalSource       String                 @default("")
   scoresJson          String                 @default("{}")
   totalPoints         Float                  @default(0)
   subjectTestScore    Float?
@@ -368,6 +372,13 @@ model MentorshipLog {
   courseLevel         String         @default("体验课")
   unitTopic           String         @default("")
   rubricScoresJson    String         @default("")
+  sectionScoresJson   String         @default("")
+  templateVersionId   String?
+  templateVersion     RubricTemplateVersion? @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  sessionId           String?
+  session             RehearsalEvaluationSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  scorePct            Float?
+  isHistoricalImport  Boolean        @default(false)
   studyReflection     String         @default("")
   score               Float?
   strengths           String         @default("")
@@ -406,6 +417,7 @@ model TeachingMetrics {
   attendanceRate      Float?
   longRenewalRate     Float?
   shortToLongRate     Float?
+  qualitySource       String         @default("") // imported | manual | rule | ""
   trialConversionRate Float?
   renewalRate         Float?
   refundRate          Float?
@@ -602,6 +614,7 @@ model OnboardingCamp {
   enrollments           OnboardingEnrollment[]
   pointLogs             OnboardingPointLog[]
   redemptions           OnboardingRedemption[]
+  dailyRecords          OnboardingDailyRecord[]
   observations          ObservationTask[]
   contestScores         ContestScore[]
   createdAt             DateTime               @default(now())
@@ -917,4 +930,141 @@ model TrainerGateChange {
 
   @@id([enrollmentId, revision])
   @@index([ownerId, enrollmentId])
+}
+
+// ============================================================
+// V4 系统大改：评分模板版本化、批磨课场次、课检多评委中心与岗前日常记录
+// ============================================================
+
+model RubricTemplateFamily {
+  id          String                  @id @default(cuid())
+  code        String                  @unique
+  name        String
+  scene       String // rehearsal | inspection | parent_meeting
+  project     String                  @default("") // "" 表示全项目通用
+  description String                  @default("")
+  isActive    Boolean                 @default(true)
+  versions    RubricTemplateVersion[]
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+}
+
+model RubricTemplateVersion {
+  id                String                 @id @default(cuid())
+  familyId          String
+  family            RubricTemplateFamily   @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  version           Int
+  itemsJson         String
+  sectionsJson      String
+  gradeMode         String                 @default("pct") // pct | absolute_total
+  gradeBandsJson    String
+  alertThresholdPct Float                  @default(60)
+  publicMode        String                 @default("band_and_focus") // disabled | band_only | band_and_focus
+  isPublished       Boolean                @default(true)
+  createdBy         String                 @default("")
+  defaultBindings   RubricDefaultBinding[]
+  mentorshipLogs    MentorshipLog[]
+  rehearsalSessions RehearsalEvaluationSession[]
+  inspectionSessions QualityInspectionSession[]
+  createdAt         DateTime               @default(now())
+
+  @@unique([familyId, version])
+}
+
+model RubricDefaultBinding {
+  id                String                @id @default(cuid())
+  scene             String // rehearsal | inspection | parent_meeting
+  project           String                @default("")
+  courseLevel       String                @default("")
+  templateVersionId String
+  templateVersion   RubricTemplateVersion @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  updatedAt         DateTime              @updatedAt
+
+  @@unique([scene, project, courseLevel])
+}
+
+// 批磨课互评场次（表级元数据与共同学习心得独立存放，绝不复制到每位新师的个人 studyReflection）
+model RehearsalEvaluationSession {
+  id                String          @id @default(cuid())
+  title             String
+  sessionDate       String
+  project           String          @default("")
+  reviewerName      String          @default("")
+  importedBy        String          @default("")
+  templateVersionId String?
+  templateVersion   RubricTemplateVersion? @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  sessionReflection String          @default("")
+  sourceFileHash    String          @default("")
+  logs              MentorshipLog[]
+  createdAt         DateTime        @default(now())
+}
+
+// 课检 / 家长会课检多评委场次（独立于 MentorshipLog）
+model QualityInspectionSession {
+  id                String                    @id @default(cuid())
+  title             String
+  inspectionDate    String
+  campus            String                    @default("")
+  venue             String                    @default("")
+  scene             String                    @default("inspection") // inspection | parent_meeting
+  templateVersionId String?
+  templateVersion   RubricTemplateVersion?    @relation(fields: [templateVersionId], references: [id], onDelete: Restrict)
+  organizerName     String                    @default("")
+  importedBy        String                    @default("")
+  status            String                    @default("已导入") // 草稿 | 已导入 | 已汇总推送
+  sourceFileHash    String                    @default("")
+  records           QualityInspectionRecord[]
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+}
+
+model QualityInspectionRecord {
+  id                    String                   @id @default(cuid())
+  sessionId             String
+  session               QualityInspectionSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  teacherId             String
+  teacher               TeacherProfile           @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  judgeName             String                   @default("")
+  judgeId               String?
+  project               String                   @default("")
+  stageLabel            String                   @default("")
+  rowStatus             String                   @default("scored") // scored | partial_scored | comment_only | absent
+  hasServiceSection     Boolean                  @default(false)
+  classroomScore        Float?
+  classroomMax          Float?
+  serviceScore          Float?
+  serviceMax            Float?
+  totalScore            Float?
+  effectiveMaxScore     Float?
+  scorePct              Float?
+  itemScoresJson        String                   @default("{}")
+  classroomStrengths    String                   @default("")
+  classroomImprovements String                   @default("")
+  serviceStrengths      String                   @default("")
+  serviceImprovements   String                   @default("")
+  conclusion            String                   @default("") // "" | 通过 | 待复检 | 暂未通过 | 请假
+  isPotentialModel      Boolean                  @default(false)
+  mentorSummaryFeedback String                   @default("")
+  feedbackPushedAt      String?
+  createdAt             DateTime                 @default(now())
+
+  @@index([sessionId, teacherId])
+  @@index([teacherId])
+}
+
+// 岗前轻量活动每日考勤与评语记录
+model OnboardingDailyRecord {
+  id               String         @id @default(cuid())
+  campId           String
+  camp             OnboardingCamp @relation(fields: [campId], references: [id], onDelete: Cascade)
+  teacherId        String
+  teacher          TeacherProfile @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  trainingDate     String
+  attendanceStatus String         @default("出勤") // 出勤 | 请假 | 迟到 | 缺勤
+  dailyComment     String         @default("")
+  recordedBy       String         @default("")
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([campId, teacherId, trainingDate])
 }
