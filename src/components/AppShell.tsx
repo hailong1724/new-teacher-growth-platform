@@ -34,6 +34,7 @@ import {
   ShieldCheck,
   LifeBuoy,
   FolderKanban,
+  ClipboardList,
 } from "lucide-react";
 import { useAuth, AuthUser } from "./AuthContext";
 import { ProjectScopeProvider, useProjectScope } from "./ProjectScopeContext";
@@ -91,6 +92,13 @@ const SETTINGS_SUB_ITEMS: SettingsSubItem[] = [
     permission: "manage_config",
   },
   {
+    href: "/settings/rubrics",
+    label: "评分模板",
+    hint: "维护日常磨课、家长会课检与综合课检的评分项目与版本。",
+    icon: ClipboardList,
+    permission: "manage_rubric_templates",
+  },
+  {
     href: "/settings/audit",
     label: "隐私查看记录",
     icon: FileSearch,
@@ -115,6 +123,7 @@ export const NAV_ORDER = [
   "/mentors",
   "/mentor",
   "/teachers",
+  "/inspections",
   "/analytics",
   "/support",
   "/my-growth",
@@ -123,18 +132,18 @@ export const NAV_ORDER = [
 /** 各角色默认聚焦的核心工作权重（按角色日常高频顺序排列），其余可见项展开在「关联协查」。 */
 export const ROLE_PRIMARY_NAV: Record<RoleKey, readonly string[]> = {
   principal: ["/", "/admissions", "/analytics"],
-  director: ["/", "/preservice", "/onboarding-camp", "/mentors", "/teachers", "/analytics"],
-  teaching_center_mgr: ["/", "/preservice", "/onboarding-camp", "/mentors", "/teachers", "/analytics"],
-  training_lead: ["/", "/preservice", "/onboarding-camp", "/final-exam"],
-  training_specialist: ["/", "/preservice", "/onboarding-camp", "/final-exam"],
+  director: ["/", "/preservice", "/mentors", "/teachers", "/analytics"],
+  teaching_center_mgr: ["/", "/preservice", "/mentors", "/teachers", "/analytics"],
+  training_lead: ["/", "/preservice", "/final-exam"],
+  training_specialist: ["/", "/preservice", "/final-exam"],
   trainer: ["/", "/preservice", "/final-exam"],
   mentor_supervisor: ["/", "/mentors", "/teachers", "/support"],
   project_manager: ["/", "/mentors", "/teachers", "/final-exam"],
   project_supervisor: ["/", "/mentors", "/teachers", "/final-exam"],
   hr_lead: ["/", "/admissions", "/teachers", "/analytics"],
   hr_specialist: ["/", "/admissions", "/teachers"],
-  mentor: ["/mentor", "/onboarding-camp"],
-  new_teacher: ["/my-growth", "/onboarding-camp"],
+  mentor: ["/mentor"],
+  new_teacher: ["/my-growth"],
   sys_admin: ["/", "/teachers"],
 };
 
@@ -203,7 +212,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     href: "/onboarding-camp",
-    label: "岗前培训",
+    label: "岗前训练营",
     icon: Flame,
     isVisible: (user, can, hasRole, moduleFlags) => {
       if (!moduleFlags.onboardingCamp) return false;
@@ -232,6 +241,15 @@ const NAV_ITEMS: NavItem[] = [
     icon: Users,
     isVisible: (_u, can, hasRole) =>
       hasRole(...WORKBENCH_ROLES) || can("manage_teachers"),
+  },
+  {
+    href: "/inspections",
+    label: "课检中心",
+    icon: ClipboardList,
+    isVisible: (_u, can) =>
+      can("view_quality_inspection_detail") ||
+      can("import_quality_inspection") ||
+      can("record_mentorship"),
   },
   {
     href: "/analytics",

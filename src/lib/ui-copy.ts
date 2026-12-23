@@ -100,3 +100,93 @@ export function displayAuditActionLabel(action: string): string {
   const key = (action || "").trim();
   return AUDIT_ACTION_LABELS[key] || "系统操作记录";
 }
+
+const GROWTH_TIER_LABELS: Record<string, string> = {
+  "1": "起步探索",
+  "2": "稳步进阶",
+  "3": "流畅驾驭",
+  "4": "示范标杆",
+};
+
+/**
+ * 将成长层级数值映射为温和的成长阶段名称，仅用于展示层，不改变底层数值。
+ */
+export function displayGrowthTierLabel(tier: string | number | null | undefined): string {
+  const raw = String(tier ?? "").trim();
+  if (!raw) return "待评估";
+  return GROWTH_TIER_LABELS[raw] || raw;
+}
+
+const INSPECTION_CONCLUSION_LABELS: Record<string, string> = {
+  "通过": "通过",
+  "待复检": "待复检",
+  "暂未通过": "暂未通过",
+  "不通过": "暂未通过",
+  "未通过": "暂未通过",
+  "请假": "请假",
+  "缺席": "请假",
+  pass: "通过",
+  passed: "通过",
+  recheck: "待复检",
+  pending_recheck: "待复检",
+  fail: "暂未通过",
+  failed: "暂未通过",
+  not_passed: "暂未通过",
+  leave: "请假",
+  absent: "请假",
+};
+
+/**
+ * 将课检结论统一为温和中性的四档展示文案。
+ */
+export function displayInspectionConclusionLabel(val: string | null | undefined): string {
+  const raw = String(val ?? "").trim();
+  if (!raw) return "待确认";
+  return INSPECTION_CONCLUSION_LABELS[raw] || raw;
+}
+
+const INSPECTION_ROW_STATUS_LABELS: Record<string, string> = {
+  scored: "完整评分",
+  partial_scored: "分项未填齐",
+  comment_only: "仅文字反馈",
+  absent: "请假/缺席",
+};
+
+/**
+ * 将课检记录行状态映射为易懂的中文说明。
+ */
+export function displayInspectionRowStatusLabel(status: string | null | undefined): string {
+  const raw = String(status ?? "").trim();
+  if (!raw) return "待确认";
+  return INSPECTION_ROW_STATUS_LABELS[raw] || raw;
+}
+
+const RUBRIC_SCENE_LABELS: Record<string, string> = {
+  rehearsal: "日常磨课",
+  inspection: "综合课检",
+  parent_meeting: "家长会课检",
+};
+
+/**
+ * 将评分模板场景英文键名映射为自然中文场景名称。
+ */
+export function displayRubricSceneLabel(scene: string | null | undefined): string {
+  const raw = String(scene ?? "").trim();
+  if (!raw) return "未设置场景";
+  return RUBRIC_SCENE_LABELS[raw] || raw;
+}
+
+const QUALITY_SOURCE_LABELS: Record<string, string> = {
+  imported: "表格导入",
+  manual: "人工登记",
+  rule: "规则生成",
+};
+
+/**
+ * 将教学优质来源英文键名映射为易懂的中文来源说明。
+ */
+export function displayQualitySourceLabel(src: string | null | undefined): string {
+  const raw = String(src ?? "").trim();
+  if (!raw) return "未标注";
+  return QUALITY_SOURCE_LABELS[raw] || raw;
+}

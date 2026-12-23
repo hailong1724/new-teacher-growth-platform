@@ -38,14 +38,14 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
   const order = [...orderBlock.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(order, [
     "/", "/preservice", "/final-exam", "/admissions", "/onboarding-camp",
-    "/mentors", "/mentor", "/teachers", "/analytics", "/support", "/my-growth",
+    "/mentors", "/mentor", "/teachers", "/inspections", "/analytics", "/support", "/my-growth",
   ]);
 
   const itemsBlock = appShellSource.match(/const NAV_ITEMS: NavItem\[\] = \[([\s\S]*?)\n\];/)?.[1] ?? "";
   const itemHrefs = [...itemsBlock.matchAll(/href:\s*"([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(itemHrefs, order);
 
-  for (const label of ["新师数据看板", "职前培训", "岗前培训", "导师带教管理", "导师工作台"]) {
+  for (const label of ["新师数据看板", "职前培训", "岗前训练营", "课检中心", "导师带教管理", "导师工作台"]) {
     assert.ok(itemsBlock.includes(`label: "${label}"`), `缺少导航标签 ${label}`);
   }
 
@@ -63,10 +63,10 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
     roleMap
   );
   assert.deepEqual(directorSplit.primary.map((i) => i.href), [
-    "/", "/preservice", "/onboarding-camp", "/mentors", "/teachers", "/analytics",
+    "/", "/preservice", "/mentors", "/teachers", "/analytics",
   ]);
   assert.deepEqual(directorSplit.secondary.map((i) => i.href), [
-    "/final-exam", "/admissions", "/support",
+    "/final-exam", "/admissions", "/onboarding-camp", "/inspections", "/support",
   ]);
 
   const trainingLeadSplit = splitNavByRolePriority(
@@ -75,10 +75,10 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
     roleMap
   );
   assert.deepEqual(trainingLeadSplit.primary.map((i) => i.href), [
-    "/", "/preservice", "/onboarding-camp", "/final-exam",
+    "/", "/preservice", "/final-exam",
   ]);
   assert.deepEqual(trainingLeadSplit.secondary.map((i) => i.href), [
-    "/admissions", "/mentors", "/teachers", "/analytics",
+    "/admissions", "/onboarding-camp", "/mentors", "/teachers", "/inspections", "/analytics",
   ]);
 
   const mentorSupSplit = splitNavByRolePriority(
@@ -90,7 +90,7 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
     "/", "/mentors", "/teachers", "/support",
   ]);
   assert.deepEqual(mentorSupSplit.secondary.map((i) => i.href), [
-    "/final-exam", "/onboarding-camp", "/analytics",
+    "/final-exam", "/onboarding-camp", "/inspections", "/analytics",
   ]);
 
   const projSupSplit = splitNavByRolePriority(
@@ -101,6 +101,20 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
   assert.deepEqual(projSupSplit.primary.map((i) => i.href), [
     "/", "/mentors", "/teachers", "/final-exam",
   ]);
+  assert.ok(projSupSplit.secondary.some((i) => i.href === "/onboarding-camp"));
+
+  // 岗前训练营降权到次级导航：任何角色都不再把它列为默认首屏主入口
+  for (const [role, hrefs] of Object.entries(roleMap)) {
+    assert.ok(!hrefs.includes("/onboarding-camp"), `${role} 不应把岗前训练营列为主入口`);
+  }
+
+  // 新增侧栏入口及权限条件
+  const settingsBlock = appShellSource.match(/const SETTINGS_SUB_ITEMS[\s\S]*?= \[([\s\S]*?)\n\];/)?.[1] ?? "";
+  assert.match(settingsBlock, /href: "\/settings\/rubrics"[\s\S]*?permission: "manage_rubric_templates"/);
+  assert.match(
+    itemsBlock,
+    /href: "\/inspections"[\s\S]*?can\("view_quality_inspection_detail"\) \|\|[\s\S]*?can\("import_quality_inspection"\) \|\|[\s\S]*?can\("record_mentorship"\)/
+  );
 
   // 侧栏显示「核心工作」「关联协查」且不再使用「更多视角」折叠按钮
   assert.ok(appShellSource.includes("核心工作"));
@@ -113,10 +127,10 @@ test("主导航按角色工作权重分组排序，全部展开不折叠进更�
 });
 
 test("首页导航标签按高层看板与一线工作台准确区分", () => {
-  for (const role of ["principal", "director", "teaching_center_mgr"]) {
+  for (const role of ["principal", "director", "teaching_center_mgr", "project_manager", "project_supervisor"]) {
     assert.equal(homeNavLabel([role]), "新师数据看板");
   }
-  for (const role of ["training_lead", "mentor_supervisor", "project_supervisor", "hr_lead", "sys_admin"]) {
+  for (const role of ["training_lead", "mentor_supervisor", "hr_lead", "sys_admin", "mentor", "new_teacher"]) {
     assert.equal(homeNavLabel([role]), "今日工作台");
   }
   assert.equal(homeNavLabel(["training_lead", "director"]), "新师数据看板");
