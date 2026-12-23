@@ -23,6 +23,15 @@ import { buildCandidateEvalBrief } from "@/lib/candidate-eval-brief";
 import { EMPTY_TEACHER_EVAL_EXTRAS, type TeacherEvalExtras } from "@/lib/teacher-eval-extras";
 import { DossierInteractionCard } from "@/components/DossierInteractionCard";
 import type { DossierInteraction } from "@/lib/dossier-interaction";
+import {
+  CapabilityInspectionPanel,
+  type QualityInspectionRecordView,
+} from "@/components/teachers/CapabilityInspectionPanel";
+import type { CapabilityProfileItem } from "@/components/charts";
+import {
+  isNewTeacherOnlyViewer,
+  isOwnTeacherProfileViewer,
+} from "@/lib/teacher-growth-board";
 
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
@@ -102,6 +111,8 @@ function approvalStepLabel(step: string) {
 
 interface FullTeacher {
   updatedAt: string;
+  createdAt?: string | null;
+  poolExitDate?: string | null;
   dossierInteraction?: DossierInteraction;
   id: string;
   candidateCode: string;
@@ -226,8 +237,11 @@ interface FullTeacher {
     round: number;
     status: string;
     totalPoints: number;
+    actualArrivalDate?: string | null;
     cohort?: { name: string } | null;
   }>;
+  capabilityProfile?: CapabilityProfileItem[] | null;
+  qualityInspectionRecords?: QualityInspectionRecordView[] | null;
   mentorshipLogs: Array<{
     id: string;
     logType: string;
@@ -301,6 +315,16 @@ interface FullTeacher {
     contestAvgScore: number | null;
     contestAwards: string[];
   } | null;
+}
+
+function dateOnlyValue(value?: string | Date | null): string {
+  if (!value) return "";
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? "" : value.toISOString().slice(0, 10);
+  }
+  const raw = String(value).trim();
+  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  return matched ? matched[1] : "";
 }
 
 const GPI_RISK_KEYS = [
@@ -914,6 +938,19 @@ export default function TeacherDossierPage() {
   }
 
   const ownProfile = hasRole("new_teacher") && user.teacherProfileId === teacher.id;
+  const isOwnProfile = isOwnTeacherProfileViewer(user, teacher.id);
+  const canViewInternalDossier = !isOwnProfile && !isNewTeacherOnlyViewer(user);
+  const actualArrivalDate =
+    [...(teacher.enrollments || [])]
+      .reverse()
+      .map((item) => dateOnlyValue(item.actualArrivalDate))
+      .find(Boolean) || "";
+  const keyDateNodes = [
+    { label: "签培建档日", value: dateOnlyValue(teacher.createdAt) },
+    { label: "实际入培日", value: actualArrivalDate },
+    { label: "出池日", value: dateOnlyValue(teacher.poolExitDate) },
+    { label: "入职日", value: dateOnlyValue(teacher.onboardDate) },
+  ];
   const canSeeRubricDetail =
     !ownProfile &&
     (can("record_mentorship") ||
@@ -2099,6 +2136,49 @@ export default function TeacherDossierPage() {
                     </div>
                   </section>
                 </>
+              )}
+
+              <section
+                aria-label="关键时间节点"
+                className="card-surface min-w-0 space-y-3 p-4 sm:p-5"
+              >
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-(--page-text)">
+                    关键时间节点
+                  </h2>
+                  <p className="mt-1 text-xs leading-5 text-secondary">
+                    分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。
+                  </p>
+                </div>
+                <dl className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {keyDateNodes.map((node) => (
+                    <div
+                      key={node.label}
+                      className="surface-subtle min-w-0 rounded-xl border p-3"
+                    >
+                      <dt className="text-xs font-semibold text-secondary">
+                        {node.label}
+                      </dt>
+                      <dd
+                        className={`mt-1 break-words text-sm font-bold tabular-nums ${
+                          node.value
+                            ? "text-(--page-text)"
+                            : "text-muted"
+                        }`}
+                      >
+                        {node.value || "待补充"}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+
+              {canViewInternalDossier && (
+                <CapabilityInspectionPanel
+                  capabilityProfile={teacher.capabilityProfile}
+                  qualityInspectionRecords={teacher.qualityInspectionRecords}
+                  mentorshipLogs={teacher.mentorshipLogs}
+                />
               )}
 
               {/* 离职归档编辑卡（人力主管 / 解锁权限角色可见） */}

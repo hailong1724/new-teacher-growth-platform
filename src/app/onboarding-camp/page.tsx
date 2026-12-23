@@ -13,6 +13,7 @@ import {
   Flame,
   Gift,
   Hourglass,
+  Info,
   Leaf,
   MessagesSquare,
   Pencil,
@@ -53,6 +54,7 @@ import {
 
 import { attendanceDate } from "@/lib/camp-attendance";
 import { businessDate } from "@/lib/retention";
+import { DailyAttendancePanel } from "@/components/onboarding-camp/DailyAttendancePanel";
 
 interface Camp {
   id: string;
@@ -931,6 +933,16 @@ export default function OnboardingCampPage() {
 
   return (
     <PageWrapper className="space-y-5">
+      <div
+        role="note"
+        className="surface-brand-soft flex min-w-0 items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs leading-5"
+      >
+        <Info className="mt-0.5 size-3.5 shrink-0 text-brand" aria-hidden="true" />
+        <p className="min-w-0 break-words">
+          岗前训练营为可选专题活动，不作为入职与项目带教的前置条件；进行中与历史营期数据完整保留。
+        </p>
+      </div>
+
       {/* Hero + Camp Selector + 4-Day Journey */}
       <div className="hero-aurora p-6 lg:p-7 text-white">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1500,6 +1512,29 @@ export default function OnboardingCampPage() {
                   </>
                 )}
               </BentoCard>
+
+              <DailyAttendancePanel
+                campId={camp.id}
+                campName={camp.name}
+                enrollments={enrollments.map((e) => ({
+                  teacherId: e.teacherId,
+                  teacherName: e.teacherName,
+                  teamName: e.teamName,
+                  teacherProject: e.teacherProject,
+                }))}
+                canEdit={
+                  openCamp &&
+                  !ownOnly &&
+                  (canManage ||
+                    can("manage_teachers") ||
+                    (isMentorRole && can("record_mentorship")))
+                }
+                readOnlyHint={
+                  openCamp
+                    ? "当前为只读查看：仅营期统筹、带教导师或人力可录入每日记录。"
+                    : "本期已结营，每日记录保留为只读查看。"
+                }
+              />
             </div>
           )}
 
