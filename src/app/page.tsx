@@ -2348,7 +2348,7 @@ export default function DashboardPage() {
   });
   const hrOnboardPaged = paginate(filteredOnboard, hrOnboardPage, 8);
   const hrFiscalYear = Number(todayStr.slice(0, 4));
-  const hrHiringSummary = !targetsError
+  const hrHiringSummary = !targetsLoading && !targetsError
     ? summarizeHiringTargets(
         teachersInScope,
         projectTargets,
@@ -2416,14 +2416,16 @@ export default function DashboardPage() {
           {
             key: "gap",
             label: "招聘缺口",
-            value: targetsError ? "—" : hrHiringSummary ? hrHiringSummary.totalGap : "—",
+            value: targetsLoading ? "…" : targetsError ? "—" : hrHiringSummary ? hrHiringSummary.totalGap : "—",
             unit: "人",
             tone: hrHiringSummary && hrHiringSummary.totalGap > 0 ? "warm" : "brand",
-            infoTip: targetsError
-              ? "年度目标暂不可用"
-              : hrHiringSummary
-                ? `年度目标 ${hrHiringSummary.totalTarget} 人 · 已入职 ${hrHiringSummary.totalActualOnboarded} 人`
-                : "暂未设置年度目标",
+            infoTip: targetsLoading
+              ? "正在加载年度目标"
+              : targetsError
+                ? "年度目标暂不可用"
+                : hrHiringSummary
+                  ? `年度目标 ${hrHiringSummary.totalTarget} 人 · 已入职 ${hrHiringSummary.totalActualOnboarded} 人`
+                  : "暂未设置年度目标",
           },
           {
             key: "onboard",
@@ -2483,14 +2485,7 @@ export default function DashboardPage() {
                 </div>
               ))}
             </section>
-            {targetsError ? (
-              <div
-                role="alert"
-                className="surface-danger-soft flex items-center rounded-xl border px-3 py-2 text-xs font-semibold"
-              >
-                {targetsError}（不代表目标为 0）
-              </div>
-            ) : (
+            {!targetsError && (
               <CompactStatStrip
                 className="h-full"
                 ariaLabel="招聘缺口摘要"
@@ -2498,21 +2493,21 @@ export default function DashboardPage() {
                   {
                     key: "target",
                     label: "年度目标",
-                    value: hrHiringSummary ? hrHiringSummary.totalTarget : "—",
+                    value: targetsLoading ? "…" : hrHiringSummary ? hrHiringSummary.totalTarget : "—",
                     unit: "人",
                     tone: "default",
                   },
                   {
                     key: "actual",
                     label: "已入职",
-                    value: hrHiringSummary ? hrHiringSummary.totalActualOnboarded : "—",
+                    value: targetsLoading ? "…" : hrHiringSummary ? hrHiringSummary.totalActualOnboarded : "—",
                     unit: "人",
                     tone: "brand",
                   },
                   {
                     key: "gap",
                     label: "待补缺口",
-                    value: hrHiringSummary ? hrHiringSummary.totalGap : "—",
+                    value: targetsLoading ? "…" : hrHiringSummary ? hrHiringSummary.totalGap : "—",
                     unit: "人",
                     tone: hrHiringSummary && hrHiringSummary.totalGap > 0 ? "warm" : "success",
                   },

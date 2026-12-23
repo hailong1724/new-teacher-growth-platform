@@ -267,6 +267,7 @@ export function CompactScopeInline({
           cohorts={cohorts}
           value={cohortValue ?? allCohortValue}
           onChange={onCohortChange}
+          projectFilter={projectValue && projectValue !== allProjectValue ? projectValue : undefined}
           allValue={allCohortValue}
           allLabel={allCohortLabel}
           includeUnassigned={includeUnassignedCohort}

@@ -593,14 +593,14 @@ export function useScopedFilters({
   );
 
   const resetScope = useCallback(() => {
-    if (!useGlobal) {
+    if (!useGlobal || globalScope.canSwitch) {
       setProject(allProjectValue);
     }
     if (syncCohort) {
       setCohortId(defaultCohortValue ?? allCohortValue);
     }
     setGroupBy("none");
-  }, [useGlobal, setProject, setCohortId, allProjectValue, syncCohort, defaultCohortValue, allCohortValue]);
+  }, [useGlobal, globalScope.canSwitch, setProject, setCohortId, allProjectValue, syncCohort, defaultCohortValue, allCohortValue]);
 
   return {
     project,

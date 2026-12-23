@@ -13,9 +13,13 @@ function teacher(id: string, onboardDate: string, leaveDate?: string): Dashboard
   };
 }
 
-function render(teachers: DashboardTeacher[], count = 0) {
+function render(
+  teachers: DashboardTeacher[],
+  count = 0,
+  initialTab: "core" | "followup" | "stability" = "core"
+) {
   return renderToStaticMarkup(createElement(ExecutiveBoard, {
-    teachers, today: "2026-04-01", projects: ["甲"],
+    teachers, today: "2026-04-01", projects: ["甲"], initialTab,
     tasks: [{ label: "校长终审", count, href: "/admissions?queue=principal" }],
   }));
 }
@@ -33,7 +37,7 @@ test("经营首页：留存卡的 80% 指向 15 名可统计人员，另有 4 �
     ...Array.from({ length: 3 }, (_, i) => teacher("p" + i, "2026-01-02")),
     teacher("early", "2026-01-02", "2026-01-08"), teacher("unknown", "2026-01-01", ""),
     { ...teacher("declined", "2026-01-01"), stage: "已放弃入职" },
-  ]);
+  ], 0, "stability");
   const card = metric(page, 'data-outcome-metric="retention"');
   assert.match(card, /90 天留存率.*查看 15 人.*80%.*留存 12 \/ 可统计 15 人/);
   assert.match(page, /实际入职 20 人 · 暂不纳入 5 人/);
@@ -43,7 +47,7 @@ test("经营首页：留存卡的 80% 指向 15 名可统计人员，另有 4 �
 });
 
 test("经营首页：未入职、未满期、离职日期待核对不写成 0%；全员期内离开才显示 0%", () => {
-  const card = (...people: DashboardTeacher[]) => metric(render(people), 'data-outcome-metric="retention"');
+  const card = (...people: DashboardTeacher[]) => metric(render(people, 0, "stability"), 'data-outcome-metric="retention"');
   assert.match(card(), /—.*暂无已入职记录/);
   assert.match(card(teacher("observing", "2026-01-02")), /—.*入职均未满 90 天/);
   assert.match(card(teacher("check", "2026-01-01", "")), /—.*暂时无人可统计/);

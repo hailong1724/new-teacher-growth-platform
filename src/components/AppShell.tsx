@@ -742,7 +742,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ROLE_PRIMARY_NAV
   );
   const isSecondaryActive = secondaryNav.some((item) => item.href === activeHref);
-  const secondaryExpanded = secondaryOpen || isSecondaryActive;
+  const secondaryExpanded = secondaryOpen;
+  useEffect(() => {
+    if (isSecondaryActive) setSecondaryOpen(true);
+  }, [isSecondaryActive, pathname]);
 
   if (pathname === "/login") {
     return <>{children}</>;
