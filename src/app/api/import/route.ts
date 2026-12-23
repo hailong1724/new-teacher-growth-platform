@@ -31,6 +31,10 @@ import { candidateBackground, candidateIdentities, CandidateInputError, imported
 import { PREVIEW_FIELD_LIMIT } from "@/lib/candidate-preview";
 import { ensureNewTeacherAccount } from "@/lib/teacher-account";
 import { notifyBusinessEvent } from "@/lib/notifications";
+import {
+  normalizeMonthlyReportSheetRow,
+  parseQualitySourceValue,
+} from "@/lib/importers/monthly-report-parser";
 
 interface ImportOptions {
   cohortName?: string;
@@ -750,21 +754,33 @@ export async function POST(req: NextRequest) {
           });
           continue;
         }
-        const parsed=parseReport(r,true);
+        const parsed=parseReport(normalizeMonthlyReportSheetRow(r),true);
         if(!parsed.data){
           skippedInvalid++;
           reviewRows.push(index+1);
           reviewDetails.push({row:index+1,reason:parsed.error});
           continue;
         }
-        const {period,data}=parsed;
+        const qualityRaw = r["教学优质来源"] ?? r["优质来源"] ?? r.qualitySource;
+        const quality = parseQualitySourceValue(qualityRaw);
+        if (!quality.ok) {
+          skippedInvalid++;
+          reviewRows.push(index+1);
+          reviewDetails.push({row:index+1,reason:quality.error || "教学优质来源填写不正确。"});
+          continue;
+        }
+        const {period}=parsed;
+        const data = {
+          ...parsed.data,
+          ...(quality.specified && quality.value ? { qualitySource: quality.value } : {}),
+        };
         const uniqueKey=teacher.id+"_"+period;
         const saved=await prisma.$transaction(async tx=>{
           const review=await tx.probationReview.findUnique({where:{teacherId:teacher.id}});
           if(protectedMonth(review,period) && !userHasPermission(user,"unlock_locked_records")) return null;
           const prior=await tx.teachingMetrics.findUnique({where:{uniqueKey}});
           // 仅有百分比的新表不能悄悄覆盖已核实的原始人数。
-          if(prior && measures.some(m=>prior[m.base]!=null && data[m.base]===null)) return null;
+          if(prior && measures.some(m=>prior[m.base]!=null && (data as Record<string, unknown>)[m.base]===null)) return null;
           return tx.teachingMetrics.upsert({where:{uniqueKey},update:data,create:{teacherId:teacher.id,period,uniqueKey,...data}});
         });
         if(!saved){
