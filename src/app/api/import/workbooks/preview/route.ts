@@ -21,6 +21,7 @@ import { parseT3InspectionWorkbook } from "@/lib/importers/t3-inspection-parser"
 import { parseMonthlyReportWorkbook } from "@/lib/importers/monthly-report-parser";
 import { normalizeTeacherName, teacherNameKey } from "@/lib/importers/t1-rehearsal-parser";
 import { normalizeTeacherNameForMatch } from "@/lib/importers/monthly-report-parser";
+import { normalizeProjectName } from "@/lib/import-parser";
 
 export type WorkbookImportKind =
   | "t1_rehearsal"
@@ -52,14 +53,37 @@ function hasAnyWorkbookPermission(user: SessionUser): boolean {
   );
 }
 
-function isMentorOnlyScope(user: SessionUser): boolean {
-  const roles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
-  return (
-    roles.includes("mentor") &&
-    roles.every((role) => role === "mentor") &&
-    !hasGlobalTeacherScope(user, "import_data") &&
-    !userHasPermission(user, "import_data")
-  );
+/**
+ * 依赖导师角色获得批磨课导入权限、但既无全局范围也无项目级管理角色时，
+ * 视为导师受限范围（例如仅靠 mentor + trainer 兼岗）。此类账号每行都必须
+ * 满足本人当前带教且同项目，不能借助 trainer 的项目范围越权导入。
+ */
+function isMentorRestrictedScope(user: SessionUser): boolean {
+  if (hasGlobalTeacherScope(user, "import_data")) return false;
+  if (userHasPermission(user, "import_data")) return false;
+  if (!userHasRole(user, "mentor")) return false;
+  if (userHasRole(user, "project_manager", "project_supervisor")) return false;
+  return true;
+}
+
+function mentorCanAccessTeacher(user: SessionUser, teacher: ScopedTeacher): boolean {
+  const mentorProjects =
+    user.roleProjects?.mentor && user.roleProjects.mentor.length > 0
+      ? user.roleProjects.mentor
+      : user.projects && user.projects.length > 0
+        ? user.projects
+        : user.project
+          ? [user.project]
+          : [];
+  if (mentorProjects.length === 0 || !mentorProjects.includes(teacher.project)) {
+    return false;
+  }
+  if (user.mentorProfileId) {
+    if (teacher.mentorId === user.mentorProfileId) return true;
+    if (!teacher.mentorId && teacher.mentorName && teacher.mentorName === user.name) return true;
+    return false;
+  }
+  return Boolean(teacher.mentorName && teacher.mentorName === user.name);
 }
 
 interface ScopedTeacher {
@@ -110,6 +134,13 @@ interface MatchableRow {
   teacherName?: string;
   name?: string;
   candidateCode?: string;
+  project?: string;
+}
+
+function projectKey(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  return normalizeProjectName(raw).project || raw;
 }
 
 function enrichRowsWithMatches<T extends MatchableRow>(
@@ -121,33 +152,61 @@ function enrichRowsWithMatches<T extends MatchableRow>(
     matchedTeacherName?: string;
     matchedProject?: string;
     matchedMentorName?: string;
-    matchStatus: "matched" | "ambiguous" | "unmatched";
+    matchStatus: "matched" | "ambiguous" | "unmatched" | "conflict";
     unmatched: boolean;
+    matchError?: string;
   }>;
   matchedCount: number;
   unmatchedNames: string[];
   ambiguousNames: string[];
+  conflictNames: string[];
   matchedTeacherIds: string[];
 } {
   const { byName, byCode } = buildTeacherIndexes(teachers);
   const unmatchedNames: string[] = [];
   const ambiguousNames: string[] = [];
+  const conflictNames: string[] = [];
   const matchedTeacherIds = new Set<string>();
   let matchedCount = 0;
 
   const enriched = rows.map((row) => {
     const displayName =
       normalizeTeacherName(row.teacherName ?? row.name ?? "") ||
-      normalizeTeacherNameForMatch(row.teacherName ?? row.name ?? "");
+      normalizeTeacherNameForMatch(row.teacherName ?? row.name ?? "") ||
+      String(row.candidateCode ?? "").trim();
     const rawName = String(row.teacherName ?? row.name ?? "").trim();
+    const rowProject = projectKey(row.project);
     let matches: ScopedTeacher[] = [];
     const code = String(row.candidateCode ?? "").trim();
     if (code) {
       const byCodeHit = byCode.get(code);
-      if (byCodeHit) matches = [byCodeHit];
-    }
-    if (matches.length === 0 && rawName) {
+      if (!byCodeHit) {
+        // 提供了编号但未命中时严禁回退按姓名匹配
+        if (displayName && !unmatchedNames.includes(displayName)) unmatchedNames.push(displayName);
+        return {
+          ...row,
+          matchStatus: "unmatched" as const,
+          unmatched: true,
+          matchError: `编号「${code}」未匹配到可操作范围内的新师档案。`,
+        };
+      }
+      if (rawName && teacherNameKey(rawName) !== teacherNameKey(byCodeHit.name)) {
+        const label = rawName || displayName;
+        if (label && !conflictNames.includes(label)) conflictNames.push(label);
+        return {
+          ...row,
+          matchStatus: "conflict" as const,
+          unmatched: true,
+          matchError: `编号「${code}」对应「${byCodeHit.name}」，与表中姓名「${rawName}」不一致。`,
+        };
+      }
+      matches = [byCodeHit];
+    } else if (rawName) {
       matches = byName.get(teacherNameKey(rawName)) ?? [];
+      // 按姓名匹配时，若表格带项目列，必须同时约束项目一致
+      if (rowProject) {
+        matches = matches.filter((t) => projectKey(t.project) === rowProject);
+      }
     }
 
     if (matches.length === 1) {
@@ -178,6 +237,9 @@ function enrichRowsWithMatches<T extends MatchableRow>(
       ...row,
       matchStatus: "unmatched" as const,
       unmatched: true,
+      ...(rowProject && !code
+        ? { matchError: "可操作范围内未找到同名且同项目的新师档案。" }
+        : {}),
     };
   });
 
@@ -186,6 +248,7 @@ function enrichRowsWithMatches<T extends MatchableRow>(
     matchedCount,
     unmatchedNames,
     ambiguousNames,
+    conflictNames,
     matchedTeacherIds: [...matchedTeacherIds],
   };
 }
@@ -227,7 +290,7 @@ export async function POST(req: NextRequest) {
   if (!canImportKind(user, kind)) {
     return NextResponse.json({ error: "当前账号没有该类型工作簿的导入权限。" }, { status: 403 });
   }
-  if (isMentorOnlyScope(user) && kind !== "t1_rehearsal") {
+  if (isMentorRestrictedScope(user) && kind !== "t1_rehearsal") {
     return NextResponse.json(
       { error: "导师账号仅可导入本人带教新师的批磨课互评表。" },
       { status: 403 }
@@ -258,17 +321,36 @@ export async function POST(req: NextRequest) {
         defaultProject,
         confirmedYear,
       });
-      const teachers = await loadScopedTeachers(user);
+      const allTeachers = await loadScopedTeachers(user);
+      const teachers = isMentorRestrictedScope(user)
+        ? allTeachers.filter((t) => mentorCanAccessTeacher(user, t))
+        : allTeachers;
       const matched = enrichRowsWithMatches(parsed.rows, teachers);
+      if (
+        user.teacherProfileId &&
+        matched.matchedTeacherIds.includes(user.teacherProfileId)
+      ) {
+        return NextResponse.json(
+          { error: "表格包含本人档案，不能通过导入维护本人记录，整单已拒绝。" },
+          { status: 403 }
+        );
+      }
       let duplicateSession: {
         id: string;
         title: string;
         sessionDate: string;
         createdAt: Date;
       } | null = null;
-      if (wb.fileHash) {
+      const scopedIds = teachers.map((t) => t.id);
+      const globalScope = hasGlobalTeacherScope(user, "import_data");
+      if (wb.fileHash && (globalScope || scopedIds.length > 0)) {
         duplicateSession = await prisma.rehearsalEvaluationSession.findFirst({
-          where: { sourceFileHash: wb.fileHash },
+          where: {
+            sourceFileHash: wb.fileHash,
+            ...(globalScope
+              ? {}
+              : { logs: { some: { teacherId: { in: scopedIds } } } }),
+          },
           select: { id: true, title: true, sessionDate: true, createdAt: true },
         });
       }
@@ -288,6 +370,7 @@ export async function POST(req: NextRequest) {
         matchedCount: matched.matchedCount,
         unmatchedNames: matched.unmatchedNames,
         ambiguousNames: matched.ambiguousNames,
+        conflictNames: matched.conflictNames,
         errors: parsed.errors,
         warnings: parsed.warnings,
         skippedBlankSheets: parsed.skippedBlankSheets,
@@ -308,6 +391,15 @@ export async function POST(req: NextRequest) {
       });
       const teachers = await loadScopedTeachers(user);
       const matched = enrichRowsWithMatches(parsed.rows, teachers);
+      if (
+        user.teacherProfileId &&
+        matched.matchedTeacherIds.includes(user.teacherProfileId)
+      ) {
+        return NextResponse.json(
+          { error: "表格包含本人档案，不能通过导入维护本人记录，整单已拒绝。" },
+          { status: 403 }
+        );
+      }
 
       const orClauses: Prisma.QualityInspectionSessionWhereInput[] = [
         { sourceFileHash: wb.fileHash },
@@ -318,18 +410,28 @@ export async function POST(req: NextRequest) {
           inspectionDate: parsed.sessionDate,
         });
       }
-      const duplicateSession = await prisma.qualityInspectionSession.findFirst({
-        where: { OR: orClauses },
-        select: {
-          id: true,
-          title: true,
-          inspectionDate: true,
-          scene: true,
-          status: true,
-          sourceFileHash: true,
-          createdAt: true,
-        },
-      });
+      const scopedIds = teachers.map((t) => t.id);
+      const globalScope = hasGlobalTeacherScope(user, "import_data");
+      const duplicateSession =
+        globalScope || scopedIds.length > 0
+          ? await prisma.qualityInspectionSession.findFirst({
+              where: {
+                OR: orClauses,
+                ...(globalScope
+                  ? {}
+                  : { records: { some: { teacherId: { in: scopedIds } } } }),
+              },
+              select: {
+                id: true,
+                title: true,
+                inspectionDate: true,
+                scene: true,
+                status: true,
+                sourceFileHash: true,
+                createdAt: true,
+              },
+            })
+          : null;
       const sameFile = duplicateSession?.sourceFileHash === wb.fileHash;
       return NextResponse.json({
         kind,
@@ -352,6 +454,7 @@ export async function POST(req: NextRequest) {
         matchedCount: matched.matchedCount,
         unmatchedNames: matched.unmatchedNames,
         ambiguousNames: matched.ambiguousNames,
+        conflictNames: matched.conflictNames,
         errors: parsed.errors,
         warnings: parsed.warnings,
         skippedBlankSheets: parsed.skippedBlankSheets,
@@ -379,6 +482,15 @@ export async function POST(req: NextRequest) {
       });
       const teachers = await loadScopedTeachers(user);
       const matched = enrichRowsWithMatches(parsed.rows, teachers);
+      if (
+        user.teacherProfileId &&
+        matched.matchedTeacherIds.includes(user.teacherProfileId)
+      ) {
+        return NextResponse.json(
+          { error: "表格包含本人档案，不能通过导入维护本人记录，整单已拒绝。" },
+          { status: 403 }
+        );
+      }
 
       const orClauses: Prisma.QualityInspectionSessionWhereInput[] = [
         { sourceFileHash: wb.fileHash },
@@ -389,18 +501,28 @@ export async function POST(req: NextRequest) {
           inspectionDate: parsed.inspectionDate,
         });
       }
-      const duplicateSession = await prisma.qualityInspectionSession.findFirst({
-        where: { OR: orClauses },
-        select: {
-          id: true,
-          title: true,
-          inspectionDate: true,
-          scene: true,
-          status: true,
-          sourceFileHash: true,
-          createdAt: true,
-        },
-      });
+      const scopedIds = teachers.map((t) => t.id);
+      const globalScope = hasGlobalTeacherScope(user, "import_data");
+      const duplicateSession =
+        globalScope || scopedIds.length > 0
+          ? await prisma.qualityInspectionSession.findFirst({
+              where: {
+                OR: orClauses,
+                ...(globalScope
+                  ? {}
+                  : { records: { some: { teacherId: { in: scopedIds } } } }),
+              },
+              select: {
+                id: true,
+                title: true,
+                inspectionDate: true,
+                scene: true,
+                status: true,
+                sourceFileHash: true,
+                createdAt: true,
+              },
+            })
+          : null;
       const sameFile = duplicateSession?.sourceFileHash === wb.fileHash;
       return NextResponse.json({
         kind,
@@ -420,6 +542,7 @@ export async function POST(req: NextRequest) {
         matchedCount: matched.matchedCount,
         unmatchedNames: matched.unmatchedNames,
         ambiguousNames: matched.ambiguousNames,
+        conflictNames: matched.conflictNames,
         errors: parsed.errors,
         warnings: parsed.warnings,
         skippedBlankSheets: parsed.skippedBlankSheets,
@@ -453,6 +576,7 @@ export async function POST(req: NextRequest) {
       matchedCount: matched.matchedCount,
       unmatchedNames: matched.unmatchedNames,
       ambiguousNames: matched.ambiguousNames,
+      conflictNames: matched.conflictNames,
       errors: parsed.errors,
       warnings: parsed.warnings,
       needsYearConfirmation: false,

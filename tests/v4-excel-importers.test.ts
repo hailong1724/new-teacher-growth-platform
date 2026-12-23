@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
 import { readSafeWorkbook } from "../src/lib/excel-safe";
-import { parseT1RehearsalWorkbook } from "../src/lib/importers/t1-rehearsal-parser";
+import {
+  parseDateTextValue,
+  parseT1RehearsalWorkbook,
+} from "../src/lib/importers/t1-rehearsal-parser";
 import { parseT2ParentMeetingWorkbook } from "../src/lib/importers/t2-parent-meeting-parser";
 import { parseT3InspectionWorkbook } from "../src/lib/importers/t3-inspection-parser";
 import {
@@ -490,4 +493,144 @@ test("月报解析：5 个新列、qualitySource 白名单校验与模板 round-
   assert.equal(monthly.rows[0].valid, true);
   assert.equal(monthly.rows[0].classCount, 6);
   assert.equal(monthly.rows[0].qualitySource, "imported");
+});
+
+test("W8 日期校验：2026-02-29 非法，闰年按实际年份判定，无年份需确认", async () => {
+  assert.equal(parseDateTextValue("2026-02-29"), null);
+  assert.equal(parseDateTextValue("2026-02-29", 2026), null);
+  assert.equal(parseDateTextValue("2024-02-29")?.sessionDate, "2024-02-29");
+  assert.equal(parseDateTextValue("2月29日", 2026), null);
+  assert.equal(parseDateTextValue("2月29日", 2024)?.sessionDate, "2024-02-29");
+  const noYear = parseDateTextValue("10月22日");
+  assert.equal(noYear?.needsYearConfirmation, true);
+  assert.equal(noYear?.sessionDate, "");
+
+  const buf = await buildWorkbook([
+    {
+      name: "批磨课互评表",
+      rows: [
+        ["批磨课互评表"],
+        ["日期：2026-02-29", "", "", "项目：双语故事"],
+        ["评课人：合成评课人"],
+        [
+          "磨课教师",
+          "教学目标",
+          "教学内容设计",
+          "教具与板书设计",
+          "教师语言准确性",
+          "互动与课堂管理",
+          "总分",
+          "评价记录",
+        ],
+        ["合成甲", 18, 17, 16, 19, 18, 88, "优势：节奏清晰"],
+      ],
+    },
+  ]);
+  const wb = await readSafeWorkbook(buf, "t1-invalid-date.xlsx");
+  const parsed = parseT1RehearsalWorkbook(wb);
+  assert.equal(parsed.sessionDate, "");
+  assert.ok(parsed.errors.some((e) => e.includes("日期") && e.includes("合法")));
+});
+
+test("W9 缺席误判与错页跳过：评语含没听到/请假不判缺席，越界分页签保留报错", async () => {
+  const t2Header = [
+    "序号",
+    "教师姓名",
+    "专业与信服",
+    "表达与流畅",
+    "内容结构",
+    "互动设计",
+    "续费沟通",
+    "答辩应变",
+    "现场感染力",
+    "创新设计",
+    "总分",
+    "评语",
+  ];
+  const t2Buf = await buildWorkbook([
+    {
+      name: "家长会课检评分表",
+      rows: [
+        ["家长会课检评分表"],
+        ["日期：2026-11-20", "", "", "评课人：合成评委"],
+        ["项目：双语故事"],
+        t2Header,
+        [
+          1,
+          "合成甲",
+          "优秀(20)",
+          "优秀(15)",
+          "优秀(15)",
+          "优秀(10)",
+          "优秀(25)",
+          "优秀(15)",
+          2,
+          2,
+          104,
+          "优势：没听到家长提问也能及时回应；学生请假流程清晰，建议：继续保持",
+        ],
+      ],
+    },
+  ]);
+  const t2Parsed = parseT2ParentMeetingWorkbook(
+    await readSafeWorkbook(t2Buf, "t2-comment.xlsx")
+  );
+  const t2Row = t2Parsed.rows.find((r) => r.teacherName === "合成甲");
+  assert.ok(t2Row);
+  assert.equal(t2Row.rowStatus, "scored");
+  assert.notEqual(t2Row.rowStatus, "absent");
+
+  const t3Buf = await buildWorkbook([
+    {
+      name: "评委甲",
+      rows: [
+        ["日期：2026-11-20", "", "", "评课人：评委甲"],
+        T3_SCORE_HEADER,
+        [
+          1,
+          "双语故事",
+          "合成甲",
+          "张导师",
+          "第1次课检",
+          9,
+          9,
+          8,
+          9,
+          9,
+          8,
+          9,
+          "优势：没听到家长提问也能回应；建议：学生请假流程清晰，继续保持",
+          9,
+          8,
+          9,
+          "家校沟通自然",
+          "",
+        ],
+      ],
+    },
+    {
+      name: "评委乙",
+      rows: [
+        ["日期：2026-11-20", "", "", "评课人：评委乙"],
+        T3_SCORE_HEADER,
+        [1, "双语故事", "合成乙", "张导师", "第1次课检", 99, "", "", "", "", "", "", "", "", "", "", "", ""],
+      ],
+    },
+  ]);
+  const t3Parsed = parseT3InspectionWorkbook(
+    await readSafeWorkbook(t3Buf, "t3-errors.xlsx")
+  );
+  const t3CommentRow = t3Parsed.rows.find((r) => r.teacherName === "合成甲");
+  assert.ok(t3CommentRow);
+  assert.equal(t3CommentRow.rowStatus, "scored");
+  assert.notEqual(t3CommentRow.rowStatus, "absent");
+
+  const t3OverflowRow = t3Parsed.rows.find((r) => r.teacherName === "合成乙");
+  assert.ok(t3OverflowRow);
+  assert.equal(t3Parsed.skippedBlankSheets, 0);
+  assert.ok(t3Parsed.identifiedSheets.includes("评委乙"));
+  assert.ok(
+    t3OverflowRow.errors.some((e) => e.includes("99") && /超出|超过/.test(e))
+  );
+  assert.ok(t3Parsed.errors.some((e) => e.includes("评委乙") && /超出|超过/.test(e)));
 });

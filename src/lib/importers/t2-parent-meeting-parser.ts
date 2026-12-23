@@ -11,11 +11,14 @@ import {
 import { parseDropdownLevelScore, scoreTemplateItems } from "../rubric-scoring";
 import { normalizeProjectName } from "../import-parser";
 import {
+  ABSENCE_MARKER_RE,
   cellText,
   detectProjectFromText,
   findDateInSheet,
   findLabeledValue,
   findSheetTitle,
+  isStandaloneAbsenceMarker,
+  looksLikeInvalidDateText,
   normalizeDotName,
   normalizeTeacherName,
   parseDateTextValue,
@@ -59,7 +62,6 @@ const T2_HEADER_ANCHORS = [
 
 const SKIP_SHEET_NAME =
   /(使用说明|评分标准说明|评分标准|标准说明|填写说明|注意事项|汇总|统计|示例|模板|说明)/;
-const ABSENCE_RE = /(没听到|不打分|请假|缺席|去厕所)/;
 
 export interface T2ParentMeetingItemScores {
   professionalTrust: number | null;
@@ -109,7 +111,7 @@ export interface T2ParentMeetingRow {
   matchedTeacherName?: string;
   matchedProject?: string;
   matchedMentorName?: string;
-  matchStatus?: "matched" | "unmatched" | "ambiguous";
+  matchStatus?: "matched" | "unmatched" | "ambiguous" | "conflict";
   unmatched?: boolean;
 }
 
@@ -141,6 +143,7 @@ export interface T2ParentMeetingParseResult {
   dateText: string;
   monthDay: string;
   needsYearConfirmation: boolean;
+  dateError?: string;
   campus: string;
   venue: string;
   project: string;
@@ -314,13 +317,30 @@ function allowedOptionsText(item: RubricItemDef): string {
   return item.options.map((o) => `${o.label}(${o.score})`).join(" / ");
 }
 
-function isRowAbsent(sheet: SafeSheetData, row1: number): { absent: boolean; reason: string } {
+function isRowAbsent(
+  sheet: SafeSheetData,
+  row1: number,
+  header: T2HeaderMap
+): { absent: boolean; reason: string } {
+  // 仅检查分值单元格（含总分列）或独立短文本标记，避免长评语误判。
+  const scoreCols = new Set<number>();
+  for (const col of Object.values(header.itemCols)) {
+    if (col) scoreCols.add(col);
+  }
+  if (header.totalCol) scoreCols.add(header.totalCol);
+  for (const col of scoreCols) {
+    const text = cellText(getSheetCell(sheet, row1, col, false));
+    if (!text) continue;
+    const match = text.match(ABSENCE_MARKER_RE);
+    if (match) return { absent: true, reason: match[0] };
+  }
   const row = sheet.rows[row1 - 1] ?? [];
   for (const cell of row) {
     const text = cellText(cell);
     if (!text) continue;
-    const match = text.match(ABSENCE_RE);
-    if (match) return { absent: true, reason: match[0] };
+    if (isStandaloneAbsenceMarker(text)) {
+      return { absent: true, reason: text.trim() };
+    }
   }
   return { absent: false, reason: "" };
 }
@@ -355,7 +375,8 @@ function findT2Title(sheet: SafeSheetData, maxRow: number): string {
 function findMetadataDate(
   sheet: SafeSheetData,
   maxRow: number,
-  confirmedYear?: number | null
+  confirmedYear?: number | null,
+  onInvalid?: (raw: string) => void
 ): ReturnType<typeof parseDateTextValue> {
   // 先看显式标签
   for (let r = 1; r <= Math.min(maxRow, sheet.rows.length); r++) {
@@ -366,14 +387,17 @@ function findMetadataDate(
       if (/日期|时间/.test(text)) {
         const direct = parseDateTextValue(text, confirmedYear);
         if (direct) return direct;
+        if (looksLikeInvalidDateText(text)) onInvalid?.(text);
         for (let offset = 1; offset <= 3; offset++) {
           const near = parseDateTextValue(row[c + offset], confirmedYear);
           if (near) return near;
+          const nearText = cellText(row[c + offset]);
+          if (nearText && looksLikeInvalidDateText(nearText)) onInvalid?.(nearText);
         }
       }
     }
   }
-  return findDateInSheet(sheet, { maxRow, confirmedYear });
+  return findDateInSheet(sheet, { maxRow, confirmedYear, onInvalid });
 }
 
 function parseT2Row(
@@ -438,7 +462,7 @@ function parseT2Row(
     commentRaw ||
     [separateStrength, separateImprove].filter(Boolean).join("\n");
 
-  const absent = isRowAbsent(sheet, row1);
+  const absent = isRowAbsent(sheet, row1, header);
   if (absent.absent) {
     return {
       sheetName: sheet.name,
@@ -827,6 +851,7 @@ export function parseT2ParentMeetingWorkbook(
   let dateRaw = "";
   let monthDay = "";
   let needsYearConfirmation = false;
+  let dateError = "";
   let campus = "";
   let venue = "";
   let organizerName = "";
@@ -864,12 +889,15 @@ export function parseT2ParentMeetingWorkbook(
     if (!reviewerName && sheetJudge) reviewerName = sheetJudge;
 
     if (!dateRaw) {
-      const dateInfo = findMetadataDate(sheet, metaMaxRow, opts.confirmedYear);
+      const dateInfo = findMetadataDate(sheet, metaMaxRow, opts.confirmedYear, (raw) => {
+        if (!dateError) dateError = `日期「${raw}」不是合法日期，请核对后重新上传。`;
+      });
       if (dateInfo) {
         sessionDate = dateInfo.sessionDate;
         dateRaw = dateInfo.raw;
         monthDay = dateInfo.monthDay;
         needsYearConfirmation = dateInfo.needsYearConfirmation;
+        dateError = "";
       }
     }
 
@@ -924,6 +952,7 @@ export function parseT2ParentMeetingWorkbook(
   }
 
   for (const row of rows) errors.push(...row.errors);
+  if (dateError) errors.unshift(dateError);
 
   if (identifiedSheets.length === 0) {
     errors.push(
@@ -970,6 +999,7 @@ export function parseT2ParentMeetingWorkbook(
     dateText: dateRaw,
     monthDay,
     needsYearConfirmation,
+    ...(dateError ? { dateError } : {}),
     campus,
     venue,
     project,

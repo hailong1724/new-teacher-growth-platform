@@ -119,10 +119,12 @@ function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
 
-function validMonthDay(month: number, day: number): boolean {
+function validMonthDay(month: number, day: number, year?: number): boolean {
   if (!Number.isInteger(month) || !Number.isInteger(day)) return false;
   if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const probe = new Date(Date.UTC(2024, month - 1, day));
+  // 未确认年份时按闰年探针判断 02-29 是否存在，确认年份后必须使用实际年份校验。
+  const probeYear = typeof year === "number" && Number.isInteger(year) ? year : 2000;
+  const probe = new Date(Date.UTC(probeYear, month - 1, day));
   return probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
 }
 
@@ -141,7 +143,7 @@ export function parseDateTextValue(
     const year = Number(full[1]);
     const month = Number(full[2]);
     const day = Number(full[3]);
-    if (year >= 1900 && year <= 2200 && validMonthDay(month, day)) {
+    if (year >= 1900 && year <= 2200 && validMonthDay(month, day, year)) {
       return {
         raw: text,
         sessionDate: `${year}-${pad2(month)}-${pad2(day)}`,
@@ -149,19 +151,21 @@ export function parseDateTextValue(
         needsYearConfirmation: false,
       };
     }
+    // 已带 4 位年份但日期非法（如 2026-02-29），不得降级当成无年份日期继续解析。
+    return null;
   }
 
   const monthDay = text.match(/(?<!\d)(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?/);
   if (monthDay) {
     const month = Number(monthDay[1]);
     const day = Number(monthDay[2]);
-    if (validMonthDay(month, day)) {
+    const confirmed =
+      typeof confirmedYear === "number" &&
+      Number.isInteger(confirmedYear) &&
+      confirmedYear >= 1900 &&
+      confirmedYear <= 2200;
+    if (validMonthDay(month, day, confirmed ? confirmedYear : undefined)) {
       const md = `${pad2(month)}-${pad2(day)}`;
-      const confirmed =
-        typeof confirmedYear === "number" &&
-        Number.isInteger(confirmedYear) &&
-        confirmedYear >= 1900 &&
-        confirmedYear <= 2200;
       return {
         raw: text,
         sessionDate: confirmed ? `${confirmedYear}-${md}` : "",
@@ -220,7 +224,12 @@ export function findLabeledValue(
 
 export function findDateInSheet(
   sheet: SafeSheetData,
-  options?: { maxRow?: number; excludeHeaderRow?: number; confirmedYear?: number | null }
+  options?: {
+    maxRow?: number;
+    excludeHeaderRow?: number;
+    confirmedYear?: number | null;
+    onInvalid?: (raw: string) => void;
+  }
 ): ParsedDateInfo | null {
   const maxRow = Math.min(options?.maxRow ?? sheet.rows.length, sheet.rows.length);
   // 优先读取带日期标签的单元格
@@ -233,9 +242,14 @@ export function findDateInSheet(
       if (DATE_LABELS.some((label) => text.includes(label))) {
         const parsed = parseDateTextValue(text, options?.confirmedYear);
         if (parsed) return parsed;
+        if (looksLikeInvalidDateText(text)) options?.onInvalid?.(text);
         for (let offset = 1; offset <= 3; offset++) {
           const neighbor = parseDateTextValue(row[c + offset], options?.confirmedYear);
           if (neighbor) return neighbor;
+          const neighborText = cellText(row[c + offset]);
+          if (neighborText && looksLikeInvalidDateText(neighborText)) {
+            options?.onInvalid?.(neighborText);
+          }
         }
       }
     }
@@ -250,9 +264,37 @@ export function findDateInSheet(
       if (!/[年月日./\-]/.test(text)) continue;
       const parsed = parseDateTextValue(text, options?.confirmedYear);
       if (parsed) return parsed;
+      if (looksLikeInvalidDateText(text)) options?.onInvalid?.(text);
     }
   }
   return null;
+}
+
+const FULL_DATE_PATTERN = /(\d{4})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?/;
+const MONTH_DAY_PATTERN = /(?<!\d)(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?/;
+
+/** 判断文本是否像日期，用于在解析失败时报出非法日期，而不是静默忽略。 */
+export function looksLikeInvalidDateText(text: string): boolean {
+  if (!text) return false;
+  if (FULL_DATE_PATTERN.test(text)) return true;
+  return /(日期|时间|月|日)/.test(text) && MONTH_DAY_PATTERN.test(text);
+}
+
+export const ABSENCE_MARKER_RE = /(没听到|未听到|不打分|请假|缺席|去厕所)/;
+
+/**
+ * 独立短文本缺席标记：仅匹配「请假」「没听到」「去厕所」等短标记，
+ * 避免把长评语里的「没听到家长提问」「学生请假流程清晰」误判为缺席。
+ */
+export function isStandaloneAbsenceMarker(raw: unknown): boolean {
+  const text = cellText(raw).replace(/\s+/g, "");
+  if (!text) return false;
+  if (/[，。；;,.!?！？\n]/.test(text)) return false;
+  if (text.length > 8) return false;
+  if (/^(?:没听到|未听到|不打分|请假|缺席|去厕所|生病请假|事假|病假|未参加|未出席|未到)$/.test(text)) {
+    return true;
+  }
+  return ABSENCE_MARKER_RE.test(text) && text.length <= 6;
 }
 
 export function findSheetTitle(
@@ -324,7 +366,7 @@ export interface T1RehearsalRow {
   matchedTeacherName?: string;
   matchedProject?: string;
   matchedMentorName?: string;
-  matchStatus?: "matched" | "unmatched" | "ambiguous";
+  matchStatus?: "matched" | "unmatched" | "ambiguous" | "conflict";
   unmatched?: boolean;
 }
 
@@ -350,6 +392,7 @@ export interface T1RehearsalParseResult {
   dateRaw: string;
   monthDay: string;
   needsYearConfirmation: boolean;
+  dateError?: string;
   project: string;
   reviewerName: string;
   sessionReflection: string;
@@ -655,6 +698,7 @@ export function parseT1RehearsalWorkbook(
   let dateRaw = "";
   let monthDay = "";
   let needsYearConfirmation = false;
+  let dateError = "";
   let reviewerName = "";
   let project = options?.defaultProject
     ? normalizeProjectName(options.defaultProject).project
@@ -690,12 +734,16 @@ export function parseT1RehearsalWorkbook(
       const dateInfo = findDateInSheet(sheet, {
         maxRow: header.headerRow - 1,
         confirmedYear: options?.confirmedYear,
+        onInvalid: (raw) => {
+          if (!dateError) dateError = `日期「${raw}」不是合法日期，请核对后重新上传。`;
+        },
       });
       if (dateInfo) {
         sessionDate = dateInfo.sessionDate;
         dateRaw = dateInfo.raw;
         monthDay = dateInfo.monthDay;
         needsYearConfirmation = dateInfo.needsYearConfirmation;
+        dateError = "";
       }
     }
     if (!sessionReflection) {
@@ -718,6 +766,7 @@ export function parseT1RehearsalWorkbook(
   }
 
   const allErrors: string[] = [];
+  if (dateError) allErrors.push(dateError);
   for (const row of rows) {
     allErrors.push(...row.errors);
   }
@@ -757,6 +806,7 @@ export function parseT1RehearsalWorkbook(
     dateRaw,
     monthDay,
     needsYearConfirmation,
+    ...(dateError ? { dateError } : {}),
     project,
     reviewerName,
     sessionReflection,

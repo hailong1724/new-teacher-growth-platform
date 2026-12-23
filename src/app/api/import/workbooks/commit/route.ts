@@ -6,6 +6,7 @@ import {
   getSessionUser,
   hasGlobalTeacherScope,
   userHasPermission,
+  userHasRole,
   type SessionUser,
 } from "@/lib/auth";
 import type { PermissionKey } from "@/lib/rbac";
@@ -42,6 +43,7 @@ import {
   parseMonthlyReportWorkbook,
   type ParsedMonthlyReportRow,
 } from "@/lib/importers/monthly-report-parser";
+import { normalizeProjectName } from "@/lib/import-parser";
 
 type WorkbookImportKind =
   | "t1_rehearsal"
@@ -73,14 +75,16 @@ function hasAnyWorkbookPermission(user: SessionUser): boolean {
   );
 }
 
-function isMentorOnlyScope(user: SessionUser): boolean {
-  const roles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
-  return (
-    roles.includes("mentor") &&
-    roles.every((role) => role === "mentor") &&
-    !hasGlobalTeacherScope(user, "import_data") &&
-    !userHasPermission(user, "import_data")
-  );
+/**
+ * 依赖导师角色获得批磨课导入权限、但既无全局范围也无项目级管理角色时，
+ * 视为导师受限范围（例如仅靠 mentor + trainer 兼岗）。
+ */
+function isMentorRestrictedScope(user: SessionUser): boolean {
+  if (hasGlobalTeacherScope(user, "import_data")) return false;
+  if (userHasPermission(user, "import_data")) return false;
+  if (!userHasRole(user, "mentor")) return false;
+  if (userHasRole(user, "project_manager", "project_supervisor")) return false;
+  return true;
 }
 
 interface ScopedTeacher {
@@ -127,20 +131,63 @@ function buildTeacherIndex(teachers: ScopedTeacher[]) {
   return { byName, byCode };
 }
 
+function projectKey(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  return normalizeProjectName(raw).project || raw;
+}
+
 function resolveTeacherMatch(
-  row: { teacherName?: string; name?: string; candidateCode?: string },
+  row: { teacherName?: string; name?: string; candidateCode?: string; project?: string },
   index: ReturnType<typeof buildTeacherIndex>
-): { teacher: ScopedTeacher | null; ambiguous: boolean; displayName: string } {
-  const displayName = normalizeTeacherName(row.teacherName ?? row.name ?? "");
+): {
+  teacher: ScopedTeacher | null;
+  ambiguous: boolean;
+  conflict: boolean;
+  displayName: string;
+  matchError?: string;
+} {
+  const rawName = String(row.teacherName ?? row.name ?? "").trim();
+  const displayName = normalizeTeacherName(rawName) || String(row.candidateCode ?? "").trim();
   const code = String(row.candidateCode ?? "").trim();
   if (code) {
     const hit = index.byCode.get(code);
-    if (hit) return { teacher: hit, ambiguous: false, displayName: displayName || hit.name };
+    if (!hit) {
+      // 编号未命中时严禁回退按姓名匹配
+      return {
+        teacher: null,
+        ambiguous: false,
+        conflict: false,
+        displayName,
+        matchError: `编号「${code}」未匹配到可操作范围内的新师档案。`,
+      };
+    }
+    if (rawName && teacherNameKey(rawName) !== teacherNameKey(hit.name)) {
+      return {
+        teacher: null,
+        ambiguous: false,
+        conflict: true,
+        displayName: rawName || displayName,
+        matchError: `编号「${code}」对应「${hit.name}」，与表中姓名「${rawName}」不一致。`,
+      };
+    }
+    return { teacher: hit, ambiguous: false, conflict: false, displayName: displayName || hit.name };
   }
-  const key = teacherNameKey(row.teacherName ?? row.name ?? "");
-  const matches = key ? index.byName.get(key) ?? [] : [];
-  if (matches.length === 1) return { teacher: matches[0], ambiguous: false, displayName };
-  return { teacher: null, ambiguous: matches.length > 1, displayName };
+  const key = teacherNameKey(rawName);
+  let matches = key ? index.byName.get(key) ?? [] : [];
+  const rowProject = projectKey(row.project);
+  if (rowProject) {
+    matches = matches.filter((t) => projectKey(t.project) === rowProject);
+  }
+  if (matches.length === 1) return { teacher: matches[0], ambiguous: false, conflict: false, displayName };
+  if (matches.length > 1) return { teacher: null, ambiguous: true, conflict: false, displayName };
+  return {
+    teacher: null,
+    ambiguous: false,
+    conflict: false,
+    displayName,
+    ...(rowProject ? { matchError: "可操作范围内未找到同名且同项目的新师档案。" } : {}),
+  };
 }
 
 function mentorCanAccessTeacher(user: SessionUser, teacher: ScopedTeacher): boolean {
@@ -227,51 +274,33 @@ function parseRowOverrides(raw: FormDataEntryValue | null): {
     return { map, error: "rowOverrides 不是有效的 JSON。" };
   }
 
-  const addEntry = (keys: string[], rawObj: unknown) => {
-    if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) return;
-    const normalized = normalizeOverrideObject(rawObj as Record<string, unknown>);
-    if (!normalized.ok) return;
-    for (const key of keys) {
-      if (!key) continue;
-      const existing = map.get(key) ?? {};
-      map.set(key, { ...existing, ...normalized.override });
-    }
+  const merge = (key: string, override: RowOverride) => {
+    const existing = map.get(key) ?? {};
+    map.set(key, { ...existing, ...override });
   };
 
   if (Array.isArray(parsed)) {
-    parsed.forEach((item, idx) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) return;
+    for (const item of parsed) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const obj = item as Record<string, unknown>;
       const normalized = normalizeOverrideObject(obj);
-      if (!normalized.ok) return;
-      const keys: string[] = [`idx:${idx}`, `index:${idx}`];
+      if (!normalized.ok) continue;
+      // 仅使用唯一的 `${sheetName}:${rowNumber}` 作为覆盖键，避免跨页签串行
       const rowNumber = obj.rowNumber ?? obj.row;
       const sheetName = typeof obj.sheetName === "string" ? obj.sheetName.trim() : "";
-      const teacherName =
-        typeof obj.teacherName === "string"
-          ? obj.teacherName.trim()
-          : typeof obj.name === "string"
-            ? obj.name.trim()
-            : "";
-      const judgeName = typeof obj.judgeName === "string" ? obj.judgeName.trim() : "";
-      if (rowNumber !== undefined && rowNumber !== null && String(rowNumber).trim() !== "") {
-        keys.push(`row:${String(rowNumber).trim()}`, String(rowNumber).trim());
-        if (sheetName) {
-          keys.push(`${sheetName}:${String(rowNumber).trim()}`, `${sheetName}|${String(rowNumber).trim()}`);
-        }
-      }
-      if (teacherName) {
-        keys.push(teacherName, teacherNameKey(teacherName));
-        if (judgeName) keys.push(`${teacherName}|${judgeName}`);
-        if (sheetName) keys.push(`${sheetName}|${teacherName}`);
-      }
-      const rowKey = typeof obj.rowKey === "string" ? obj.rowKey.trim() : "";
-      if (rowKey) keys.push(rowKey);
-      for (const key of keys) map.set(key, { ...(map.get(key) ?? {}), ...normalized.override });
-    });
+      const rowNumberText =
+        rowNumber !== undefined && rowNumber !== null ? String(rowNumber).trim() : "";
+      if (!sheetName || !rowNumberText) continue;
+      merge(`${sheetName}:${rowNumberText}`, normalized.override);
+    }
   } else if (parsed && typeof parsed === "object") {
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-      addEntry([key], value);
+      const compositeKey = key.trim();
+      if (!/^[^:]+:\d+$/.test(compositeKey)) continue;
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const normalized = normalizeOverrideObject(value as Record<string, unknown>);
+      if (!normalized.ok) continue;
+      merge(compositeKey, normalized.override);
     }
   } else {
     return { map, error: "rowOverrides 须为数组或对象。" };
@@ -281,26 +310,10 @@ function parseRowOverrides(raw: FormDataEntryValue | null): {
 
 function getOverrideForRow<T extends { rowNumber?: number; sheetName?: string; teacherName?: string; judgeName?: string }>(
   map: Map<string, RowOverride>,
-  row: T,
-  index: number
+  row: T
 ): RowOverride | undefined {
-  const keys: string[] = [`idx:${index}`, `index:${index}`, String(index)];
-  if (row.rowNumber !== undefined) {
-    keys.push(String(row.rowNumber), `row:${row.rowNumber}`);
-    if (row.sheetName) {
-      keys.push(`${row.sheetName}:${row.rowNumber}`, `${row.sheetName}|${row.rowNumber}`);
-    }
-  }
-  if (row.teacherName) {
-    keys.push(row.teacherName, teacherNameKey(row.teacherName));
-    if (row.judgeName) keys.push(`${row.teacherName}|${row.judgeName}`);
-    if (row.sheetName) keys.push(`${row.sheetName}|${row.teacherName}`);
-  }
-  for (const key of keys) {
-    const hit = map.get(key);
-    if (hit) return hit;
-  }
-  return undefined;
+  if (!row.sheetName || row.rowNumber === undefined) return undefined;
+  return map.get(`${row.sheetName}:${row.rowNumber}`);
 }
 
 function extractErrorList(messages: string[]): string[] {
@@ -342,7 +355,7 @@ export async function POST(req: NextRequest) {
   if (!canImportKind(user, kind)) {
     return NextResponse.json({ error: "当前账号没有该类型工作簿的导入权限。" }, { status: 403 });
   }
-  if (isMentorOnlyScope(user) && kind !== "t1_rehearsal") {
+  if (isMentorRestrictedScope(user) && kind !== "t1_rehearsal") {
     return NextResponse.json(
       { error: "导师账号仅可导入本人带教新师的批磨课互评表。" },
       { status: 403 }
@@ -387,6 +400,17 @@ export async function POST(req: NextRequest) {
         defaultProject,
         confirmedYear,
       });
+      if (parsed.needsYearConfirmation) {
+        return NextResponse.json(
+          {
+            error: `日期「${parsed.dateRaw || parsed.monthDay}」缺少 4 位年份，请确认年份后提交。`,
+            needsYearConfirmation: true,
+            dateRaw: parsed.dateRaw,
+            monthDay: parsed.monthDay,
+          },
+          { status: 400 }
+        );
+      }
       if (parsed.errors.length > 0) {
         return NextResponse.json(
           { error: "批磨课互评表存在校验错误，未写入任何数据。", errors: extractErrorList(parsed.errors) },
@@ -399,19 +423,27 @@ export async function POST(req: NextRequest) {
 
       const teachers = await loadScopedTeachers(user);
       const index = buildTeacherIndex(teachers);
-      const mentorMode = isMentorOnlyScope(user);
+      const mentorMode = isMentorRestrictedScope(user);
       const matches: ScopedTeacher[] = [];
       const unmatched: string[] = [];
       const ambiguous: string[] = [];
+      const conflicts: string[] = [];
 
       for (const row of parsed.rows) {
         const resolved = resolveTeacherMatch(row, index);
         if (!resolved.teacher) {
-          if (resolved.ambiguous) ambiguous.push(resolved.displayName || row.teacherName);
+          if (resolved.conflict) conflicts.push(resolved.displayName || row.teacherName);
+          else if (resolved.ambiguous) ambiguous.push(resolved.displayName || row.teacherName);
           else unmatched.push(resolved.displayName || row.teacherName);
           continue;
         }
         const teacher = resolved.teacher;
+        if (user.teacherProfileId && teacher.id === user.teacherProfileId) {
+          return NextResponse.json(
+            { error: "表格包含本人档案，不能通过导入维护本人记录，整单已拒绝。" },
+            { status: 403 }
+          );
+        }
         if (mentorMode) {
           if (!mentorCanAccessTeacher(user, teacher)) {
             return NextResponse.json(
@@ -436,15 +468,23 @@ export async function POST(req: NextRequest) {
           );
         }
       }
-      if (unmatched.length > 0 || ambiguous.length > 0 || matches.length !== parsed.rows.length) {
+      if (
+        unmatched.length > 0 ||
+        ambiguous.length > 0 ||
+        conflicts.length > 0 ||
+        matches.length !== parsed.rows.length
+      ) {
         return NextResponse.json(
           {
             error:
-              ambiguous.length > 0
+              conflicts.length > 0
+                ? "存在编号与姓名不一致的新师，整单未写入，请核对编号与姓名后再提交。"
+                : ambiguous.length > 0
                 ? "存在重名或无法唯一核对的新师，整单未写入，请补充核对后再提交。"
                 : "存在未匹配到新师档案的姓名，整单未写入，请核对姓名后再提交。",
             unmatchedNames: unmatched,
             ambiguousNames: ambiguous,
+            conflictNames: conflicts,
           },
           { status: mentorMode ? 403 : 400 }
         );
@@ -475,7 +515,13 @@ export async function POST(req: NextRequest) {
         parsed.project || matches[0]?.project || "";
       const reviewerName = parsed.reviewerName || user.name;
 
-      const session = await prisma.$transaction(async (tx) => {
+      const txOutcome = await prisma.$transaction(async (tx) => {
+        // 事务内再次查重，防止并发提交同一场次造成双写
+        const concurrent = await tx.rehearsalEvaluationSession.findFirst({
+          where: { sourceFileHash: wb.fileHash },
+          select: { id: true },
+        });
+        if (concurrent) return { duplicateId: concurrent.id } as const;
         const created = await tx.rehearsalEvaluationSession.create({
           data: {
             title: parsed.title,
@@ -535,8 +581,20 @@ export async function POST(req: NextRequest) {
             },
           });
         }
-        return created;
-      });
+        return { created } as const;
+      }, { isolationLevel: "Serializable" });
+      if ("duplicateId" in txOutcome) {
+        return NextResponse.json({
+          success: true,
+          kind,
+          duplicate: true,
+          sessionId: txOutcome.duplicateId,
+          inserted: 0,
+          skipped: parsed.rows.length,
+          message: "该批磨课工作簿已导入过，重复提交未产生新记录。",
+        });
+      }
+      const session = txOutcome.created;
 
       return NextResponse.json({
         success: true,
@@ -578,6 +636,12 @@ export async function POST(req: NextRequest) {
             { status: 400 }
           );
         }
+        if (t2Parsed.dateError) {
+          return NextResponse.json(
+            { error: t2Parsed.dateError, errors: [t2Parsed.dateError] },
+            { status: 400 }
+          );
+        }
         if (!t2Parsed.sessionDate) {
           return NextResponse.json(
             { error: "缺少可识别的课检日期，无法建立课检场次。" },
@@ -595,6 +659,22 @@ export async function POST(req: NextRequest) {
         }
       } else {
         const t3Parsed = parsed as ReturnType<typeof parseT3InspectionWorkbook>;
+        if (t3Parsed.needsYearConfirmation) {
+          return NextResponse.json(
+            {
+              error: `日期「${t3Parsed.dateRaw}」缺少 4 位年份，请确认年份后提交。`,
+              needsYearConfirmation: true,
+              dateRaw: t3Parsed.dateRaw,
+            },
+            { status: 400 }
+          );
+        }
+        if (t3Parsed.dateError) {
+          return NextResponse.json(
+            { error: t3Parsed.dateError, errors: [t3Parsed.dateError] },
+            { status: 400 }
+          );
+        }
         const hardErrors = t3Parsed.rows.flatMap((r) => r.hardErrors ?? []);
         if (hardErrors.length > 0 || t3Parsed.errors.length > 0 && t3Parsed.rows.length === 0) {
           return NextResponse.json(
@@ -633,12 +713,20 @@ export async function POST(req: NextRequest) {
       const matchedTeachers: ScopedTeacher[] = [];
       const unmatched: string[] = [];
       const ambiguous: string[] = [];
+      const conflicts: string[] = [];
       for (const row of rows) {
         const resolved = resolveTeacherMatch(row, index);
         if (!resolved.teacher) {
-          if (resolved.ambiguous) ambiguous.push(resolved.displayName || row.teacherName);
+          if (resolved.conflict) conflicts.push(resolved.displayName || row.teacherName);
+          else if (resolved.ambiguous) ambiguous.push(resolved.displayName || row.teacherName);
           else unmatched.push(resolved.displayName || row.teacherName);
           continue;
+        }
+        if (user.teacherProfileId && resolved.teacher.id === user.teacherProfileId) {
+          return NextResponse.json(
+            { error: "表格包含本人档案，不能通过导入维护本人记录，整单已拒绝。" },
+            { status: 403 }
+          );
         }
         if (!canAccessTeacher(user, resolved.teacher, "import_data")) {
           return NextResponse.json(
@@ -648,22 +736,45 @@ export async function POST(req: NextRequest) {
         }
         matchedTeachers.push(resolved.teacher);
       }
-      if (unmatched.length > 0 || ambiguous.length > 0 || matchedTeachers.length !== rows.length) {
+      if (
+        unmatched.length > 0 ||
+        ambiguous.length > 0 ||
+        conflicts.length > 0 ||
+        matchedTeachers.length !== rows.length
+      ) {
         return NextResponse.json(
           {
             error:
-              ambiguous.length > 0
+              conflicts.length > 0
+                ? "存在编号与姓名不一致的新师，整单未写入，请核对编号与姓名后再提交。"
+                : ambiguous.length > 0
                 ? "存在重名或无法唯一核对的新师，整单未写入，请补充核对后再提交。"
                 : "存在未匹配到新师档案的姓名，整单未写入，请核对姓名后再提交。",
             unmatchedNames: unmatched,
             ambiguousNames: ambiguous,
+            conflictNames: conflicts,
           },
           { status: 400 }
         );
       }
 
+      const scene = isT2 ? "parent_meeting" : "inspection";
+      const sessionDate = isT2
+        ? (parsed as ReturnType<typeof parseT2ParentMeetingWorkbook>).sessionDate
+        : (parsed as ReturnType<typeof parseT3InspectionWorkbook>).inspectionDate ||
+          (parsed as ReturnType<typeof parseT3InspectionWorkbook>).dateRaw ||
+          businessDate();
+      const matchedIds = matchedTeachers.map((t) => t.id);
+      const globalScope = hasGlobalTeacherScope(user, "import_data");
+      const duplicateWhere: Prisma.QualityInspectionSessionWhereInput = {
+        OR: [{ sourceFileHash: wb.fileHash }, { scene, inspectionDate: sessionDate }],
+        ...(globalScope
+          ? {}
+          : { records: { some: { teacherId: { in: matchedIds } } } }),
+      };
+
       const existing = await prisma.qualityInspectionSession.findFirst({
-        where: { sourceFileHash: wb.fileHash },
+        where: duplicateWhere,
         select: { id: true },
       });
       if (existing) {
@@ -684,20 +795,20 @@ export async function POST(req: NextRequest) {
       const templateInfo = await ensureDefaultRubricTemplates(prisma, user.name);
       const templateVersionId = templateInfo[templateCode]?.versionId ?? null;
 
-      const sessionDate = isT2
-        ? (parsed as ReturnType<typeof parseT2ParentMeetingWorkbook>).sessionDate
-        : (parsed as ReturnType<typeof parseT3InspectionWorkbook>).inspectionDate ||
-          (parsed as ReturnType<typeof parseT3InspectionWorkbook>).dateRaw ||
-          businessDate();
-
-      const session = await prisma.$transaction(async (tx) => {
+      const txOutcome = await prisma.$transaction(async (tx) => {
+        // 事务内再次按 sourceFileHash + scene + date 查重，防止并发双写
+        const concurrent = await tx.qualityInspectionSession.findFirst({
+          where: duplicateWhere,
+          select: { id: true },
+        });
+        if (concurrent) return { duplicateId: concurrent.id } as const;
         const created = await tx.qualityInspectionSession.create({
           data: {
             title: parsed.title,
             inspectionDate: sessionDate,
             campus: parsed.campus || "",
             venue: parsed.venue || "",
-            scene: isT2 ? "parent_meeting" : "inspection",
+            scene,
             templateVersionId,
             organizerName: parsed.organizerName || "",
             importedBy: user.name,
@@ -709,7 +820,7 @@ export async function POST(req: NextRequest) {
         for (let i = 0; i < rows.length; i++) {
           const row = rows[i];
           const teacher = matchedTeachers[i];
-          const override = getOverrideForRow(overrideMap, row as T2ParentMeetingRow | T3InspectionRow, i);
+          const override = getOverrideForRow(overrideMap, row as T2ParentMeetingRow | T3InspectionRow);
 
           if (isT2) {
             const t2Row = row as T2ParentMeetingRow;
@@ -776,8 +887,20 @@ export async function POST(req: NextRequest) {
             });
           }
         }
-        return created;
-      });
+        return { created } as const;
+      }, { isolationLevel: "Serializable" });
+      if ("duplicateId" in txOutcome) {
+        return NextResponse.json({
+          success: true,
+          kind,
+          duplicate: true,
+          sessionId: txOutcome.duplicateId,
+          inserted: 0,
+          skipped: rows.length,
+          message: "该课检工作簿已导入过，重复提交未产生新记录。",
+        });
+      }
+      const session = txOutcome.created;
 
       return NextResponse.json({
         success: true,
@@ -819,12 +942,26 @@ export async function POST(req: NextRequest) {
       }
       const resolved = resolveTeacherMatch(row as ParsedMonthlyReportRow, index);
       if (!resolved.teacher) {
-        if (resolved.ambiguous) {
+        if (resolved.conflict) {
+          skippedInvalid++;
+          reviewRows.push(row.rowNumber);
+          reviewDetails.push({
+            row: row.rowNumber,
+            reason: resolved.matchError || "编号与姓名不一致，请核对后重试。",
+          });
+        } else if (resolved.ambiguous) {
           skippedInvalid++;
           reviewRows.push(row.rowNumber);
           reviewDetails.push({
             row: row.rowNumber,
             reason: "重名或无法唯一核对新师，请补充工号或核对姓名后重试。",
+          });
+        } else if (resolved.matchError) {
+          skippedInvalid++;
+          reviewRows.push(row.rowNumber);
+          reviewDetails.push({
+            row: row.rowNumber,
+            reason: resolved.matchError,
           });
         } else {
           skipped++;
