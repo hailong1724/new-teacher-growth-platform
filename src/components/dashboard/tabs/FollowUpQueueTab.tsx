@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
+import React, { useMemo, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ClipboardCheck, MessageCircleHeart, ShieldAlert } from "lucide-react";
 import { BentoCard, EmptyState, InfoTip, StatusBadge } from "@/components/ui/Primitives";
