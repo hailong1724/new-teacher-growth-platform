@@ -3,8 +3,10 @@ import {
   canAccessTeacher,
   getScopedProjects,
   getSessionUser,
+  hasGlobalTeacherScope,
   userHasPermission,
   userHasRole,
+  type SessionUser,
 } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import {
@@ -16,6 +18,33 @@ import {
 type Context = { params: Promise<{ id: string }> };
 
 const VALID_STATUSES = ["草稿", "已导入", "已汇总推送"] as const;
+
+function operatorProjectScope(user: SessionUser): string[] | null {
+  if (hasGlobalTeacherScope(user)) return null;
+  const allowed = user.projects ?? [];
+  if (userHasRole(user, "sys_admin")) return allowed;
+  const scoped = getScopedProjects(user);
+  if (scoped === null) return allowed;
+  return scoped.filter((project) => allowed.includes(project));
+}
+
+function recordsOutsideProjectScope(
+  records: Array<{
+    project?: string | null;
+    teacher?: { project?: string | null } | null;
+  }>,
+  scope: string[] | null
+): boolean {
+  if (scope === null) return false;
+  return records.some((record) => {
+    const recordProject = String(record.project ?? "").trim();
+    const teacherProject = String(record.teacher?.project ?? "").trim();
+    return (
+      (recordProject !== "" && !scope.includes(recordProject)) ||
+      (teacherProject !== "" && !scope.includes(teacherProject))
+    );
+  });
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -51,14 +80,17 @@ export async function GET(_req: NextRequest, context: Context) {
       return NextResponse.json({ error: "课检场次不存在" }, { status: 404 });
     }
 
-    const scopedProjects = getScopedProjects(user);
+    const scopedProjects = operatorProjectScope(user);
     let records = session.records;
     if (scopedProjects !== null) {
-      records = records.filter(
-        (record) =>
-          scopedProjects.includes(record.project) ||
-          scopedProjects.includes(record.teacher?.project ?? "")
-      );
+      records = session.records.filter((record) => {
+        const recordProject = String(record.project ?? "").trim();
+        const teacherProject = String(record.teacher?.project ?? "").trim();
+        return (
+          (recordProject === "" || scopedProjects.includes(recordProject)) &&
+          (teacherProject === "" || scopedProjects.includes(teacherProject))
+        );
+      });
       if (session.records.length > 0 && records.length === 0) {
         return NextResponse.json({ error: "无权查看非管辖项目的课检明细" }, { status: 403 });
       }
@@ -88,12 +120,26 @@ export async function PATCH(req: NextRequest, context: Context) {
     }
 
     const { id } = await context.params;
+    const scopedProjects = operatorProjectScope(user);
     const session = await prisma.qualityInspectionSession.findUnique({
       where: { id },
-      select: { id: true, status: true },
+      select: {
+        id: true,
+        status: true,
+        records: {
+          select: {
+            project: true,
+            teacher: { select: { project: true } },
+          },
+        },
+      },
     });
     if (!session) {
       return NextResponse.json({ error: "课检场次不存在" }, { status: 404 });
+    }
+    // 即使只改场次状态，也必须校验整场记录的新师归属，禁止跨项目操作。
+    if (recordsOutsideProjectScope(session.records, scopedProjects)) {
+      return NextResponse.json({ error: "无权修改非管辖项目的课检场次" }, { status: 403 });
     }
 
     const body = await req.json().catch(() => null);

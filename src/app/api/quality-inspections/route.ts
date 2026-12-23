@@ -3,8 +3,10 @@ import {
   canAccessTeacher,
   getScopedProjects,
   getSessionUser,
+  hasGlobalTeacherScope,
   userHasPermission,
   userHasRole,
+  type SessionUser,
 } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { isCalendarDate } from "@/lib/retention";
@@ -19,6 +21,50 @@ import {
 const VALID_ROW_STATUSES = ["scored", "partial_scored", "comment_only", "absent"] as const;
 const VALID_SCENES = ["inspection", "parent_meeting"] as const;
 const VALID_STATUSES = ["草稿", "已导入", "已汇总推送"] as const;
+const INSPECTION_TEMPLATE_SCENES = ["inspection", "parent_meeting"] as const;
+
+function operatorProjectScope(user: SessionUser): string[] | null {
+  if (hasGlobalTeacherScope(user)) return null;
+  const allowed = user.projects ?? [];
+  if (userHasRole(user, "sys_admin")) return allowed;
+  const scoped = getScopedProjects(user);
+  if (scoped === null) return allowed;
+  return scoped.filter((project) => allowed.includes(project));
+}
+
+function recordsOutsideProjectScope(
+  records: Array<{
+    project?: string | null;
+    teacher?: { project?: string | null } | null;
+  }>,
+  scope: string[] | null
+): boolean {
+  if (scope === null) return false;
+  return records.some((record) => {
+    const recordProject = String(record.project ?? "").trim();
+    const teacherProject = String(record.teacher?.project ?? "").trim();
+    return (
+      (recordProject !== "" && !scope.includes(recordProject)) ||
+      (teacherProject !== "" && !scope.includes(teacherProject))
+    );
+  });
+}
+
+function validateInspectionTemplateFamily(
+  family: { scene: string; project: string },
+  teacherProject?: string | null
+): string | null {
+  if (!(INSPECTION_TEMPLATE_SCENES as readonly string[]).includes(family.scene)) {
+    return "课检只能使用课检或家长会场景的评分模板。";
+  }
+  if (teacherProject === undefined || teacherProject === null) return null;
+  const templateProject = String(family.project ?? "").trim();
+  const targetProject = String(teacherProject ?? "").trim();
+  if (templateProject && templateProject !== targetProject) {
+    return "所选评分模板不适用于该新师所在项目。";
+  }
+  return null;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -109,15 +155,21 @@ export async function GET(_req: NextRequest) {
       return NextResponse.json({ mode: "mentor_summary", summaries });
     }
 
-    const scopedProjects = getScopedProjects(user);
+    const scopedProjects = operatorProjectScope(user);
+    const scopedRecordWhere = scopedProjects
+      ? {
+          project: { in: scopedProjects },
+          teacher: { project: { in: scopedProjects } },
+        }
+      : undefined;
     const sessions = await prisma.qualityInspectionSession.findMany({
       where: scopedProjects
-        ? { records: { some: { project: { in: scopedProjects } } } }
+        ? { records: { some: scopedRecordWhere! } }
         : undefined,
       include: {
         templateVersion: { include: { family: true } },
         records: {
-          where: scopedProjects ? { project: { in: scopedProjects } } : undefined,
+          where: scopedRecordWhere,
           include: {
             teacher: { select: { id: true, name: true, project: true, mentorId: true } },
           },
@@ -166,17 +218,38 @@ export async function POST(req: NextRequest) {
         recordInput.judgeName !== undefined
     );
 
+    const scopedProjects = operatorProjectScope(user);
+
     let existingSession: {
       id: string;
       templateVersionId: string | null;
+      records?: Array<{
+        project: string;
+        teacher: { project: string } | null;
+      }>;
     } | null = null;
     if (sessionIdInput) {
       existingSession = await prisma.qualityInspectionSession.findUnique({
         where: { id: sessionIdInput },
-        select: { id: true, templateVersionId: true },
+        select: {
+          id: true,
+          templateVersionId: true,
+          records: {
+            select: {
+              project: true,
+              teacher: { select: { project: true } },
+            },
+          },
+        },
       });
       if (!existingSession) {
         return NextResponse.json({ error: "课检场次不存在" }, { status: 404 });
+      }
+      if (recordsOutsideProjectScope(existingSession.records ?? [], scopedProjects)) {
+        return NextResponse.json(
+          { error: "无权为其他项目的课检场次追加记录" },
+          { status: 403 }
+        );
       }
       if (!hasRecordPayload) {
         return NextResponse.json({ error: "请填写要追加的评委打分记录。" }, { status: 400 });
@@ -223,6 +296,8 @@ export async function POST(req: NextRequest) {
       if (!found.isPublished) {
         return NextResponse.json({ error: "只能使用已发布的评分模板版本。" }, { status: 400 });
       }
+      const familyError = validateInspectionTemplateFamily(found.family);
+      if (familyError) return NextResponse.json({ error: familyError }, { status: 400 });
       templateRow = found;
     }
 
@@ -269,6 +344,12 @@ export async function POST(req: NextRequest) {
       if (!canAccessTeacher(user, teacher) && !userHasRole(user, "sys_admin")) {
         return NextResponse.json({ error: "无权为该新师记录课检评分。" }, { status: 403 });
       }
+      if (
+        scopedProjects !== null &&
+        !scopedProjects.includes(String(teacher.project ?? "").trim())
+      ) {
+        return NextResponse.json({ error: "无权为该新师记录课检评分。" }, { status: 403 });
+      }
 
       const rowStatusRaw = String(recordInput.rowStatus ?? "scored").trim();
       if (!(VALID_ROW_STATUSES as readonly string[]).includes(rowStatusRaw)) {
@@ -286,12 +367,13 @@ export async function POST(req: NextRequest) {
       let hasServiceSection = Boolean(recordInput.hasServiceSection);
 
       if (rowStatusRaw === "scored" || rowStatusRaw === "partial_scored") {
-        const recordTemplateId = String(
-          recordInput.templateVersionId ??
-            body.templateVersionId ??
-            sessionTemplateVersionIdInput ??
-            ""
-        ).trim();
+        const requestedRecordTemplateId =
+          String(recordInput.templateVersionId ?? "").trim() ||
+          String(body.templateVersionId ?? "").trim() ||
+          sessionTemplateVersionIdInput;
+        const recordTemplateId = existingSession?.templateVersionId
+          ? existingSession.templateVersionId
+          : requestedRecordTemplateId;
         if (!recordTemplateId) {
           return NextResponse.json({ error: "请先选择评分模板版本。" }, { status: 400 });
         }
@@ -306,6 +388,11 @@ export async function POST(req: NextRequest) {
           }
           templateRow = found;
         }
+        const familyError = validateInspectionTemplateFamily(
+          templateRow.family,
+          teacher.project
+        );
+        if (familyError) return NextResponse.json({ error: familyError }, { status: 400 });
         const hydrated = hydrateTemplateVersionFromRow(templateRow);
         if (!hydrated) {
           return NextResponse.json({ error: "评分模板内容不完整，无法评分。" }, { status: 400 });
@@ -353,7 +440,7 @@ export async function POST(req: NextRequest) {
       recordData = {
         teacherId,
         teacherProject: teacher.project,
-        project: String(recordInput.project ?? "").trim() || teacher.project,
+        project: teacher.project,
         judgeName: String(recordInput.judgeName ?? "").trim(),
         judgeId:
           recordInput.judgeId === undefined || recordInput.judgeId === null
