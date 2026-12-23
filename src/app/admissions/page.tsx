@@ -24,18 +24,24 @@ import {
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthContext";
-import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SegmentedTabs,
-  SelectField,
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
 import {
-  CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters, type ScopeCohortOption,
+  CohortBadge, GroupHeader, ProjectBadge, useScopedFilters, type ScopeCohortOption,
 } from "@/components/ui/ScopeBadges";
+import {
+  CompactScopeInline,
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { displayStageLabel } from "@/lib/ui-copy";
@@ -356,22 +362,14 @@ function AdmissionsDesk() {
     setPage(1);
   }, [activeTab, project, cohortId, searchQuery, trainerScope]);
 
-  const projectCounts = Object.fromEntries(projects.map((p) => [p, 0]));
   const scopedTabs = tabs.map(({ key, label, items }) => ({
     key,
     label,
     items: items.filter((t) => {
       const id = t.cohortId || t.cohort?.id;
       if (cohortId !== "全部" && (cohortId === "未分批次" ? id : id !== cohortId)) return false;
-      const isTransferTab = key === "transfer";
-      if (key === activeTab) {
-        projectCounts[t.project] = (projectCounts[t.project] ?? 0) + 1;
-        if (isTransferTab && t.pendingTransferProject && t.pendingTransferProject !== t.project) {
-          projectCounts[t.pendingTransferProject] = (projectCounts[t.pendingTransferProject] ?? 0) + 1;
-        }
-      }
       if (project === "全部") return true;
-      return t.project === project || (isTransferTab && t.pendingTransferProject === project);
+      return t.project === project || (key === "transfer" && t.pendingTransferProject === project);
     }),
   }));
   const currentList = scopedTabs.find((tab) => tab.key === activeTab)?.items ?? [];
@@ -578,169 +576,191 @@ function AdmissionsDesk() {
     );
   };
 
+  const resetFilters = () => {
+    resetScope();
+    setSearchQuery("");
+    setTrainerScope("all");
+    setGroupBy("none");
+  };
+  const resetActive =
+    project !== "全部" ||
+    cohortId !== "全部" ||
+    groupBy !== "none" ||
+    Boolean(searchQuery.trim()) ||
+    (showTrainerScope && trainerScope !== "all");
+
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight flex items-center gap-2">
-            <ShieldCheck className="w-6 h-6 text-brand" />
-            录用审批与跨项目转岗
-          </h1>
-          <p className="text-xs text-secondary mt-1">
-            终试评分后，依次由培训师初判、总监把关、人力核验、校长终审。点击姓名核对档案，返回后可继续查看当前名单（当前二培上限 {data.maxRetrainRounds} 次）。
+    <StandardListPage
+      bare
+      className="space-y-3"
+      bodyClassName="space-y-3"
+      header={{
+        title: "录用审批",
+        icon: <ShieldCheck className="w-5 h-5 text-brand" />,
+        count: loading || loadError ? undefined : filteredList.length,
+        infoTip: (
+          <p>
+            终试评分后，依次由培训师初判、总监把关、人力核验、校长终审。点击姓名核对档案，返回后可继续查看当前名单。当前二培上限 {data.maxRetrainRounds} 次。
           </p>
-        </div>
-        <button
-          type="button"
-          onClick={load}
-          disabled={loading || submitting}
-          className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold"
+        ),
+        actions: (
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading || submitting}
+            className="btn-secondary inline-flex h-8 items-center gap-1.5 px-3 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+          >
+            <RefreshCcw className="w-3.5 h-3.5" /> 刷新
+          </button>
+        ),
+      }}
+      tabs={
+        <SegmentedTabs
+          size="sm"
+          ariaLabel="录用审批列表"
+          value={activeTab}
+          onChange={(key) => setActiveTab(key)}
+          options={scopedTabs.map((t) => ({ value: t.key, label: t.label, badge: t.items.length }))}
+        />
+      }
+      toolbar={
+        <FilterToolbar
+          onReset={resetFilters}
+          resetActive={resetActive}
+          moreFiltersActiveCount={
+            (groupBy !== "none" ? 1 : 0) + (showTrainerScope && trainerScope !== "all" ? 1 : 0)
+          }
+          moreFilters={
+            <>
+              <label className="block space-y-1">
+                <span className="font-semibold text-secondary">分组</span>
+                <select
+                  aria-label="分组方式"
+                  value={groupBy}
+                  onChange={(e) => setGroupBy(e.target.value as typeof groupBy)}
+                  className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                >
+                  <option value="none">不分组</option>
+                  <option value="project">按项目</option>
+                  <option value="cohort">按批次</option>
+                </select>
+              </label>
+              {showTrainerScope && (
+                <label className="block space-y-1">
+                  <span className="font-semibold text-secondary">期次</span>
+                  <select
+                    aria-label="筛选期次"
+                    value={trainerScope}
+                    onChange={(e) => setTrainerScope(e.target.value as typeof trainerScope)}
+                    className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                  >
+                    <option value="all">全部期次</option>
+                    <option value="ongoing">进行中期次</option>
+                    <option value="history">历史结营期次</option>
+                  </select>
+                </label>
+              )}
+            </>
+          }
+          right={
+            <>
+              <div className="surface-subtle inline-flex rounded-lg border border-(--border-subtle) p-0.5 text-[11px] font-semibold">
+                {([
+                  { value: "compact", label: "紧凑" },
+                  { value: "full", label: "完整" },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={density === opt.value}
+                    onClick={() => {
+                      setDensity(opt.value);
+                      setDetailOverrides({});
+                    }}
+                    className={`cursor-pointer rounded-md px-2 py-1 transition-colors ${
+                      density === opt.value
+                        ? "surface-brand-soft text-brand"
+                        : "text-secondary hover:bg-(--surface-hover)"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {canBatchApproveTab && filteredList.length > 0 && (
+                <button
+                  type="button"
+                  disabled={!selected.length || submitting}
+                  onClick={() => setBatchConfirm(true)}
+                  className="btn-primary-glow inline-flex h-8 items-center gap-1 px-3 text-xs font-bold whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {activeTab === "hr" ? `批量核验 (${selected.length})` : `批量通过 (${selected.length})`}
+                </button>
+              )}
+            </>
+          }
         >
-          <RefreshCcw className="w-3.5 h-3.5" /> 刷新列表
-        </button>
-      </div>
-
-      <ScopeFilterBar
-        projects={projects}
-        projectValue={project}
-        onProjectChange={setProject}
-        projectCounts={projectCounts}
-        cohorts={cohortOptions}
-        cohortValue={cohortId}
-        onCohortChange={setCohortId}
-        includeUnassignedCohort
-        groupBy={groupBy}
-        onGroupByChange={setGroupBy}
-        allowCohortGroup
-        onResetAll={resetScope}
-      />
-
-      {/* Pipeline Tabs */}
-      <SegmentedTabs
-        ariaLabel="录用审批列表"
-        value={activeTab}
-        onChange={(key) => setActiveTab(key)}
-        options={scopedTabs.map((t) => ({ value: t.key, label: t.label, badge: t.items.length }))}
-      />
-      {activeTab !== "history" && (
-        <p className="text-sm text-secondary">
-          {activeTab === "retrain" ? can("manage_cohorts") ? "前往职前训练营安排二次培训批次。" : "此处可查看进度，分班由负责训练营的同事办理。"
-            : !canActOnCurrentTab(activeTab) ? "此处可查看进度，当前环节由对应岗位办理。"
-            : activeTab === "hr" && !can("submit_admission_hr") ? "可登记核验备注、标记补资料，由有提交权限的同事送交校长终审。"
-            : activeTab === "trainer" ? "请核对本轮评分和初判分工，仅办理分给自己的学员。"
-            : "请核对本轮资料与评分，再办理当前环节。"}
-        </p>
-      )}
-
-      {!loading && !loadError && (
-        <BentoCard padding="sm" className="space-y-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px] flex-1">
-              <Search className="w-4 h-4 text-muted absolute left-3 top-2.5" />
-              <input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索姓名或编号"
-                aria-label="搜索候选人姓名或编号"
-                className="input-refined w-full pl-9 pr-3 py-2 text-xs"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-secondary font-semibold">展示密度</span>
-              {([
-                { value: "compact", label: "紧凑摘要（默认）" },
-                { value: "full", label: "完整评审详情" },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={density === opt.value}
-                  onClick={() => {
-                    setDensity(opt.value);
-                    setDetailOverrides({});
-                  }}
-                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
-                    density === opt.value
-                      ? "surface-brand-soft border-(--brand-color) text-brand"
-                      : "surface-subtle text-secondary border-(--border-subtle)"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
+            <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-2.5" aria-hidden="true" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="姓名 / 编号"
+              aria-label="搜索候选人姓名或编号"
+              className="input-refined h-8 w-full !py-0 pl-8 pr-3 text-xs"
+            />
           </div>
-          {showTrainerScope && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-secondary font-semibold">优先处理：</span>
-              {([
-                { value: "all", label: "全部" },
-                { value: "ongoing", label: "进行中期次" },
-                { value: "history", label: "历史结营期次" },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={trainerScope === opt.value}
-                  onClick={() => setTrainerScope(opt.value)}
-                  className={`px-2.5 py-1 rounded-lg border font-semibold cursor-pointer transition-colors ${
-                    trainerScope === opt.value
-                      ? "surface-warm-soft border-(--border-subtle) text-(--page-text)"
-                      : "surface-subtle text-secondary border-(--border-subtle)"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <CompactScopeInline
+            projects={projects}
+            projectValue={project}
+            onProjectChange={setProject}
+            allProjectLabel="全部项目"
+            cohorts={cohortOptions}
+            cohortValue={cohortId}
+            onCohortChange={setCohortId}
+            allCohortLabel="全部批次"
+            includeUnassignedCohort
+          />
+        </FilterToolbar>
+      }
+      alerts={
+        <>
+          {msg && (
+            <div className="surface-growth-soft p-2.5 rounded-xl border text-xs font-semibold">
+              {msg}
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-            <span>
-              共 {filteredList.length} 位{searchQuery.trim() ? "符合搜索" : ""}
-              {activeTab === "history" && typeof data.historyTotal === "number"
-                ? ` · 历史审批记录共 ${data.historyTotal} 条` : ""}
-              {" · "}第 {safePage} / {totalPages} 页
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage(safePage - 1)}
-                className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage(Math.min(totalPages, safePage + 1))}
-                className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                下一页
-              </button>
+          {err && (
+            <div role="alert" className="surface-danger-soft p-2.5 rounded-xl border text-xs font-semibold">
+              {err}
             </div>
-          </div>
-        </BentoCard>
-      )}
-
-      {msg && (
-        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
-          {msg}
-        </div>
-      )}
-      {err && (
-        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
-          {err}
-        </div>
-      )}
-
+          )}
+        </>
+      }
+      footer={
+        !loading && !loadError && filteredList.length > 0 ? (
+          <TablePaginationFooter
+            total={filteredList.length}
+            page={safePage}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+            loading={submitting}
+            unitLabel="人"
+          />
+        ) : undefined
+      }
+    >
       {visibleReceipt && canBatchApproveTab && (
-        <section aria-label="上次批量审批结果" aria-live="polite" className="card-surface p-4 space-y-3 text-sm">
+        <section aria-label="上次批量审批结果" aria-live="polite" className="card-surface p-3 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">上次批量审批结果 · {GATE_LABEL[activeTab]}</h2>
-            <button type="button" className="btn-secondary px-3 py-2" onClick={() => setReceipt(null)}>收起结果</button>
+            <h2 className="flex items-center gap-1.5 font-semibold text-sm">
+              批量结果 · {GATE_LABEL[activeTab]}
+              <InfoTip content="续办只勾选资料未变化、仍可办理的人。待核对的请先看审批记录。" label="批量结果说明" align="left" />
+            </h2>
+            <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => setReceipt(null)}>收起</button>
           </div>
-          <ul className="max-h-56 overflow-y-auto space-y-2">
+          <ul className="max-h-56 overflow-y-auto space-y-1.5">
             {visibleReceipt.rows.map(row => (
               <li key={row.teacherId} className="flex flex-wrap gap-2 break-all">
                 <strong>{RESULT_LABEL[row.status]}</strong>
@@ -750,34 +770,30 @@ function AdmissionsDesk() {
             ))}
           </ul>
           {retryIds.length > 0 && (
-            <button type="button" disabled={submitting} className="btn-secondary px-3 py-2"
+            <button type="button" disabled={submitting} className="btn-secondary h-7 px-2.5 text-xs"
               onClick={() => setSelectedIds(retryIds)}>
               只勾选仍可续办的 {retryIds.length} 人
             </button>
           )}
-          <p className="text-xs text-secondary">续办只勾选资料未变化、仍可办理的人。待核对的请先看审批记录。</p>
         </section>
       )}
 
       {/* List */}
       {loading ? (
-        <div className="py-12 text-center text-sm text-secondary">加载审批列表中...</div>
+        <p role="status" className="py-12 text-center text-sm text-secondary">加载审批列表中...</p>
       ) : loadError ? (
         <div role="alert" className="surface-danger-soft p-4 rounded-xl border text-sm">
-          未能刷新审批列表。请点击「刷新列表」重新核对后再办理。
+          未能刷新审批列表。请点击「刷新」重新核对后再办理。
         </div>
       ) : filteredList.length === 0 ? (
-        <BentoCard padding="lg">
+        <div className="rounded-xl border border-(--border-subtle) bg-(--surface-card) p-6">
           <EmptyState
             illustration="caught-up"
-            title={searchQuery.trim() ? "没有找到匹配的候选人" : "当前范围内暂无候选人"}
-            description={searchQuery.trim()
-              ? "换个姓名或编号试试，或清空搜索查看当前范围的全部候选人。"
-              : "可以调整项目或职前批次，也可以切换审批环节查看。"}
+            title={searchQuery.trim() ? "无匹配结果" : "暂无待审批"}
           />
-        </BentoCard>
+        </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {groups.map((group) => (
             <React.Fragment key={group.key}>
               {groupBy !== "none" && (
@@ -812,7 +828,7 @@ function AdmissionsDesk() {
                           : { label: `当前环节：${GATE_LABEL[t.admissionGate] || "待流转"}`, tone: "brand" as const };
 
                 return (
-                  <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-5 space-y-4 focus:ring-2 focus:ring-(--brand-color)">
+                  <div key={t.id} id={`candidate-${t.id}`} tabIndex={-1} className="card-surface scroll-mt-24 p-3.5 space-y-3 focus:ring-2 focus:ring-(--brand-color)">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="flex min-w-0 items-start gap-3">
                         {canBatchApproveTab && (
@@ -885,7 +901,7 @@ function AdmissionsDesk() {
                           onClick={() => setDetailOverrides((prev) => ({ ...prev, [t.id]: !showDetails }))}
                           className="btn-secondary px-3 py-1.5 rounded-xl text-xs font-semibold"
                         >
-                          {showDetails ? "收起详情" : "展开评审详情"}
+                          {showDetails ? "收起" : "详情"}
                         </button>
                         <Link
                           href={`/teachers/${t.id}?tab=preservice`}
@@ -915,7 +931,7 @@ function AdmissionsDesk() {
                               onClick={() => openDecisionModal(t, "trainer", "通过")}
                               className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                              定档通过 / 转岗
+                              通过 / 转岗
                             </button>
                             <button
                               type="button"
@@ -955,7 +971,7 @@ function AdmissionsDesk() {
                               }}
                               className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1"
                             >
-                              <ArrowRightLeft className="w-3.5 h-3.5" /> 确认接收至「{t.pendingTransferProject}」
+                              <ArrowRightLeft className="w-3.5 h-3.5" /> 确认接收
                             </button>
                             <button
                               type="button"
@@ -985,7 +1001,7 @@ function AdmissionsDesk() {
                                 onClick={() => openDecisionModal(t, activeTab, "通过")}
                                 className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                               >
-                                {activeTab === "principal" && t.hrDispute ? "查看疑问并裁定" : "通过"}
+                                {activeTab === "principal" && t.hrDispute ? "查看裁定" : "通过"}
                               </button>
                               <button
                                 type="button"
@@ -1022,7 +1038,7 @@ function AdmissionsDesk() {
                                   onClick={() => openDecisionModal(t, "hr", "核验备注")}
                                   className="surface-brand-soft px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
                                 >
-                                  <FileCheck2 className="w-3.5 h-3.5" /> 登记核验备注
+                                  <FileCheck2 className="w-3.5 h-3.5" /> 核验备注
                                 </button>
                                 <button
                                   type="button"
@@ -1040,7 +1056,7 @@ function AdmissionsDesk() {
                                 onClick={() => openDecisionModal(t, "hr", "通过")}
                                 className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1"
                               >
-                                <UserCheck className="w-3.5 h-3.5" /> {t.pendingSupplement ? "处理补件并提交校长" : "核验通过并提交校长"}
+                                <UserCheck className="w-3.5 h-3.5" /> {t.pendingSupplement ? "处理补件" : "核验通过"}
                               </button>
                             )}
                           </>
@@ -1051,7 +1067,7 @@ function AdmissionsDesk() {
                             href="/preservice"
                             className="btn-primary-glow px-3.5 py-1.5 rounded-xl text-xs font-bold"
                           >
-                            前往职前训练营分班 →
+                            前往分班
                           </Link>
                         )}
                       </div>
@@ -1252,79 +1268,58 @@ function AdmissionsDesk() {
       {!loading && !loadError && canBatchApproveTab && filteredList.length > 0 && (
         <BentoCard
           padding="sm"
-          className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg"
+          className="sticky bottom-3 z-20 flex flex-wrap items-center justify-between gap-2 text-xs shadow-lg"
         >
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <TactileCheckbox
               disabled={submitting || !passable.length}
               checked={passable.length > 0 && selected.length === passable.length}
               onChange={(checked) =>
                 setSelectedIds(checked ? passable.map((c) => c.id) : [])
               }
-              label={<>全选当前筛选可批量通过的候选人（已选 {selected.length} 人）</>}
+              label={<>全选可批量（已选 {selected.length}）</>}
             />
             <button
               type="button"
               disabled={submitting || !pagedPassable.length}
               onClick={() => setSelectedIds(pagedPassable.map((c) => c.id))}
-              className="btn-secondary px-2.5 py-1 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
+              className="btn-secondary h-7 px-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              只选本页（{pagedPassable.length} 人）
+              只选本页（{pagedPassable.length}）
             </button>
-            <span className="text-muted">
-              只有本期本轮评分完整的候选人可批量通过。{activeTab === "hr" ? "待补资料者请单独处理。" :
-                activeTab === "principal" ? "人力核验仍有疑问的候选人须单独裁定。" : "二培或不通过请逐人填写理由。"}
-            </span>
+            <InfoTip
+              label="批量通过说明"
+              align="left"
+              content={
+                <p>
+                  只有本期本轮评分完整的候选人可批量通过。{activeTab === "hr" ? "待补资料者请单独处理。" :
+                    activeTab === "principal" ? "人力核验仍有疑问的候选人须单独裁定。" : "二培或不通过请逐人填写理由。"}
+                </p>
+              }
+            />
           </div>
           <button
             type="button"
             disabled={!selected.length || submitting}
             onClick={() => setBatchConfirm(true)}
-            className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="btn-primary-glow inline-flex h-8 items-center gap-1.5 px-3.5 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            {activeTab === "hr" ? "批量核验通过并提交校长" : `批量通过 (${selected.length})`}
+            {activeTab === "hr" ? "批量核验" : `批量通过 (${selected.length})`}
           </button>
           <div className="w-full space-y-1 border-t border-(--border-subtle) pt-2">
             <label htmlFor="batch-comment" className="block font-semibold text-secondary">
-              批量备注（可选，留空沿用系统默认说明）
+              批量备注
             </label>
             <input
               id="batch-comment"
               value={batchComment}
               onChange={(e) => setBatchComment(e.target.value)}
-              placeholder="写下本次批量审批的统一说明，方便后续同事核对..."
-              className="input-refined w-full px-3 py-2 text-xs"
+              placeholder="批量审批统一说明（选填）"
+              className="input-refined h-8 w-full px-2.5 text-xs"
             />
           </div>
         </BentoCard>
-      )}
-
-      {!loading && !loadError && filteredList.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
-          <span>
-            共匹配 {filteredList.length} 位 · 每页 {PAGE_SIZE} 条 · 第 {safePage} / {totalPages} 页
-            {selected.length > 0 ? ` · 已勾选 ${selected.length} 位（翻页保留）` : ""}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage(safePage - 1)}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              上一页
-            </button>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
-              className="btn-secondary px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
       )}
 
       <ModalPortal open={batchConfirm} onClose={() => setBatchConfirm(false)}>
@@ -1483,8 +1478,13 @@ function AdmissionsDesk() {
 
             {modalTarget.gate === "trainer" && decision === "通过" && (
               <div className="text-xs">
-                <label className="block font-bold text-secondary mb-1">
-                  跨项目转岗建议（偶发：仅需转项目时选择，须目标项目主管确认接收）
+                <label className="flex items-center gap-1 font-bold text-secondary mb-1">
+                  转岗建议
+                  <InfoTip
+                    label="转岗建议说明"
+                    align="left"
+                    content="偶发：仅需转项目时选择，须目标项目主管确认接收"
+                  />
                 </label>
                 <select
                   value={transferProject}
@@ -1631,6 +1631,6 @@ function AdmissionsDesk() {
           </form>
         )}
       </ModalPortal>
-    </PageWrapper>
+    </StandardListPage>
   );
 }
