@@ -25,7 +25,7 @@ import {
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import { useAuth } from "@/components/AuthContext";
-import { displayStageLabel } from "@/lib/ui-copy";
+import { displayInspectionConclusionLabel, displayStageLabel } from "@/lib/ui-copy";
 import { ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { CohortPicker } from "@/components/ui/CohortPicker";
 import MentorSelectPopover from "@/components/mentors/MentorSelectPopover";
@@ -68,6 +68,12 @@ interface MentorRow {
     handoffStatus: "身份待关联" | "待签收" | "已签收";
     onboardWeeks: number;
     lastLogDate: string;
+    latestInspectionConclusion?: string | null;
+    latestInspectionDate?: string | null;
+    inspectionCount?: number;
+    isPotentialModel?: boolean;
+    topStrengthCapabilities?: string[];
+    topFocusCapabilities?: string[];
   }>;
   overdueMentees: Array<{
     id: string;
@@ -939,7 +945,7 @@ function MentorManagement() {
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[780px] text-left text-xs">
+                <table className="w-full min-w-[880px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-(--border-subtle) surface-subtle text-secondary">
                       <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">姓名</th>
@@ -948,6 +954,7 @@ function MentorManagement() {
                       <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">入职与半年节点</th>
                       <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">带教进展</th>
                       <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">交接状态</th>
+                      <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">课检与能力关注</th>
                       <th className="py-2.5 pr-2.5 font-bold whitespace-nowrap">体验课转化</th>
                       <th className="py-2.5 font-bold whitespace-nowrap">在岗阶段</th>
                     </tr>
@@ -1013,6 +1020,52 @@ function MentorManagement() {
                             }
                             label={row.handoffStatus || "待核对"}
                           />
+                        </td>
+                        <td className="py-2.5 pr-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {row.latestInspectionConclusion ? (
+                              (() => {
+                                const label = displayInspectionConclusionLabel(
+                                  row.latestInspectionConclusion
+                                );
+                                const tone =
+                                  label === "通过"
+                                    ? "success"
+                                    : label === "待复检"
+                                      ? "warm"
+                                      : label === "暂未通过"
+                                        ? "danger"
+                                        : "neutral";
+                                return (
+                                  <StatusBadge
+                                    tone={tone}
+                                    label={label}
+                                    className="whitespace-nowrap"
+                                  />
+                                );
+                              })()
+                            ) : (
+                              <span className="text-muted whitespace-nowrap">暂未课检</span>
+                            )}
+                            {row.isPotentialModel && (
+                              <span className="surface-warm-soft inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap">
+                                高潜模范
+                              </span>
+                            )}
+                          </div>
+                          {row.topFocusCapabilities?.length ? (
+                            <div className="mt-1">
+                              <span className="surface-warm-soft inline-block max-w-[180px] truncate rounded-md border px-1.5 py-0.5 text-[10px] align-middle">
+                                待提升：{row.topFocusCapabilities.join("、")}
+                              </span>
+                            </div>
+                          ) : row.topStrengthCapabilities?.length ? (
+                            <div className="mt-1">
+                              <span className="surface-growth-soft inline-block max-w-[180px] truncate rounded-md border px-1.5 py-0.5 text-[10px] align-middle">
+                                优势：{row.topStrengthCapabilities.join("、")}
+                              </span>
+                            </div>
+                          ) : null}
                         </td>
                         <td className="py-2.5 pr-2.5 font-semibold tabular-nums whitespace-nowrap">
                           {row.latestConversionRate == null

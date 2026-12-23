@@ -40,6 +40,7 @@ import {
   ScoreStepper,
   SegmentedTabs,
   SelectField,
+  SmoothDisclosure,
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
@@ -1325,6 +1326,29 @@ export default function OnboardingCampPage() {
           {/* 课表与签到 */}
           {tab === "schedule" && (
             <div className="space-y-5">
+              <DailyAttendancePanel
+                campId={camp.id}
+                campName={camp.name}
+                enrollments={enrollments.map((e) => ({
+                  teacherId: e.teacherId,
+                  teacherName: e.teacherName,
+                  teamName: e.teamName,
+                  teacherProject: e.teacherProject,
+                }))}
+                canEdit={
+                  openCamp &&
+                  !ownOnly &&
+                  (canManage ||
+                    can("manage_teachers") ||
+                    (isMentorRole && can("record_mentorship")))
+                }
+                readOnlyHint={
+                  openCamp
+                    ? "当前为只读查看：仅营期统筹、带教导师或人力可录入每日记录。"
+                    : "本期已结营，每日记录保留为只读查看。"
+                }
+              />
+
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {schedule.map((d, idx) => {
                   const journey = JOURNEY_STEPS[idx % JOURNEY_STEPS.length];
@@ -1512,29 +1536,6 @@ export default function OnboardingCampPage() {
                   </>
                 )}
               </BentoCard>
-
-              <DailyAttendancePanel
-                campId={camp.id}
-                campName={camp.name}
-                enrollments={enrollments.map((e) => ({
-                  teacherId: e.teacherId,
-                  teacherName: e.teacherName,
-                  teamName: e.teamName,
-                  teacherProject: e.teacherProject,
-                }))}
-                canEdit={
-                  openCamp &&
-                  !ownOnly &&
-                  (canManage ||
-                    can("manage_teachers") ||
-                    (isMentorRole && can("record_mentorship")))
-                }
-                readOnlyHint={
-                  openCamp
-                    ? "当前为只读查看：仅营期统筹、带教导师或人力可录入每日记录。"
-                    : "本期已结营，每日记录保留为只读查看。"
-                }
-              />
             </div>
           )}
 
@@ -1862,94 +1863,6 @@ export default function OnboardingCampPage() {
                   )}
                 </div>
               )}
-              {!canManage && !myEnrollment && (
-                <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
-                  当前为只读预览：仅在营新师本人或营期统筹可办理积分兑换。
-                </div>
-              )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
-                {catalog.map((item) => {
-                  const ItemIcon = CATALOG_ICONS[item.key] || Gift;
-                  const isReadOnlyShop = !canManage && !myEnrollment;
-                  const blocked = !canManage && myEnrollment != null && redeemBlocked(item.key, myTeacherId);
-                  const earnedShortfall =
-                    myEnrollment != null ? Math.max(0, item.minEarned - myEnrollment.totalEarned) : 0;
-                  const availableShortfall =
-                    myEnrollment != null ? Math.max(0, item.unitCost - myEnrollment.availablePoints) : 0;
-                  const notEligible = myEnrollment != null && earnedShortfall > 0;
-                  const notAffordable = myEnrollment != null && availableShortfall > 0;
-                  return (
-                    <BentoCard
-                      key={item.key}
-                      interactive={!blocked && !isReadOnlyShop}
-                      tone={item.key === "pass_card" ? "warm" : "default"}
-                      className="space-y-2 flex flex-col"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="grid size-9 place-items-center rounded-xl surface-brand-soft border">
-                          <ItemIcon className="w-4.5 h-4.5" aria-hidden="true" />
-                        </span>
-                        <span className="inline-flex items-baseline rounded-full surface-subtle border px-2 py-0.5 text-sm font-extrabold text-brand tabular-nums">
-                          {item.unitCost}
-                          <span className="text-[10px] text-muted font-semibold ml-0.5">分</span>
-                        </span>
-                      </div>
-                      <div className="font-bold text-sm leading-snug">{item.name}</div>
-                      <div className="text-[11px] text-secondary leading-relaxed flex-1">{item.note}</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {isReadOnlyShop ? (
-                          item.minEarned > 0 ? (
-                            <StatusBadge tone="neutral" label={`需累计 ≥ ${item.minEarned} 分`} />
-                          ) : (
-                            <StatusBadge tone="neutral" label="仅查看" />
-                          )
-                        ) : blocked ? (
-                          <StatusBadge tone="warm" label="已持有" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
-                        ) : notEligible ? (
-                          <StatusBadge tone="warm" label={`需累计 ≥ ${item.minEarned} 分（差 ${earnedShortfall} 分）`} />
-                        ) : notAffordable ? (
-                          <StatusBadge tone="neutral" label={`可用 ${myEnrollment.availablePoints} 分（差 ${availableShortfall} 分）`} />
-                        ) : (
-                          <StatusBadge tone="success" label="可兑换" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
-                        )}
-                      </div>
-                      {!isReadOnlyShop && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setErr("");
-                            setRedeemTarget(item);
-                            setRedeemForm({
-                              teacherId: myEnrollment ? myTeacherId : "",
-                              quantity: 1,
-                              windowLabel: windows[0] || "",
-                              note: "",
-                            });
-                          }}
-                          disabled={
-                            !openCamp || enrollments.length === 0 ||
-                            (!canManage && (blocked || notEligible || notAffordable))
-                          }
-                          className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                        >
-                          {!openCamp
-                            ? "已结营"
-                            : blocked
-                              ? "已持有"
-                              : canManage
-                                ? "帮 TA 兑换"
-                                : notEligible
-                                  ? `累计差 ${earnedShortfall} 分`
-                                  : notAffordable
-                                    ? `还差 ${availableShortfall} 分`
-                                    : "兑换"}
-                        </button>
-                      )}
-                    </BentoCard>
-                  );
-                })}
-              </div>
-
               <BentoCard className="space-y-3">
                 <h2 className="font-bold text-sm flex items-center gap-1.5">
                   <Coins className="w-4 h-4 text-brand" aria-hidden="true" /> 积分明细
@@ -1996,6 +1909,102 @@ export default function OnboardingCampPage() {
                   </div>
                 )}
               </BentoCard>
+
+              <SmoothDisclosure
+                className="card-surface p-4"
+                summaryClassName="min-h-10 text-sm font-bold text-(--page-text)"
+                summary="展开积分小卖部（选配兑换商品）"
+              >
+                <div className="space-y-3">
+                {!canManage && !myEnrollment && (
+                  <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+                    当前为只读预览：仅在营新师本人或营期统筹可办理积分兑换。
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+                  {catalog.map((item) => {
+                    const ItemIcon = CATALOG_ICONS[item.key] || Gift;
+                    const isReadOnlyShop = !canManage && !myEnrollment;
+                    const blocked = !canManage && myEnrollment != null && redeemBlocked(item.key, myTeacherId);
+                    const earnedShortfall =
+                      myEnrollment != null ? Math.max(0, item.minEarned - myEnrollment.totalEarned) : 0;
+                    const availableShortfall =
+                      myEnrollment != null ? Math.max(0, item.unitCost - myEnrollment.availablePoints) : 0;
+                    const notEligible = myEnrollment != null && earnedShortfall > 0;
+                    const notAffordable = myEnrollment != null && availableShortfall > 0;
+                    return (
+                      <BentoCard
+                        key={item.key}
+                        interactive={!blocked && !isReadOnlyShop}
+                        tone={item.key === "pass_card" ? "warm" : "default"}
+                        className="space-y-2 flex flex-col"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="grid size-9 place-items-center rounded-xl surface-brand-soft border">
+                            <ItemIcon className="w-4.5 h-4.5" aria-hidden="true" />
+                          </span>
+                          <span className="inline-flex items-baseline rounded-full surface-subtle border px-2 py-0.5 text-sm font-extrabold text-brand tabular-nums">
+                            {item.unitCost}
+                            <span className="text-[10px] text-muted font-semibold ml-0.5">分</span>
+                          </span>
+                        </div>
+                        <div className="font-bold text-sm leading-snug">{item.name}</div>
+                        <div className="text-[11px] text-secondary leading-relaxed flex-1">{item.note}</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {isReadOnlyShop ? (
+                            item.minEarned > 0 ? (
+                              <StatusBadge tone="neutral" label={`需累计 ≥ ${item.minEarned} 分`} />
+                            ) : (
+                              <StatusBadge tone="neutral" label="仅查看" />
+                            )
+                          ) : blocked ? (
+                            <StatusBadge tone="warm" label="已持有" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
+                          ) : notEligible ? (
+                            <StatusBadge tone="warm" label={`需累计 ≥ ${item.minEarned} 分（差 ${earnedShortfall} 分）`} />
+                          ) : notAffordable ? (
+                            <StatusBadge tone="neutral" label={`可用 ${myEnrollment.availablePoints} 分（差 ${availableShortfall} 分）`} />
+                          ) : (
+                            <StatusBadge tone="success" label="可兑换" icon={<CheckCircle2 className="w-3 h-3" aria-hidden="true" />} />
+                          )}
+                        </div>
+                        {!isReadOnlyShop && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setErr("");
+                              setRedeemTarget(item);
+                              setRedeemForm({
+                                teacherId: myEnrollment ? myTeacherId : "",
+                                quantity: 1,
+                                windowLabel: windows[0] || "",
+                                note: "",
+                              });
+                            }}
+                            disabled={
+                              !openCamp || enrollments.length === 0 ||
+                              (!canManage && (blocked || notEligible || notAffordable))
+                            }
+                            className="btn-primary-glow px-3 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            {!openCamp
+                              ? "已结营"
+                              : blocked
+                                ? "已持有"
+                                : canManage
+                                  ? "帮 TA 兑换"
+                                  : notEligible
+                                    ? `累计差 ${earnedShortfall} 分`
+                                    : notAffordable
+                                      ? `还差 ${availableShortfall} 分`
+                                      : "兑换"}
+                          </button>
+                        )}
+                      </BentoCard>
+                    );
+                  })}
+                </div>
+                </div>
+              </SmoothDisclosure>
                 </div>
               )}
 
