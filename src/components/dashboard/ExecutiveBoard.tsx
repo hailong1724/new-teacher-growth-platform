@@ -1,5 +1,7 @@
 import { displayStageLabel } from "@/lib/ui-copy";
-import { BentoCard, EmptyState, InfoTip, SegmentedTabs, SelectField } from "@/components/ui/Primitives";
+import { BentoCard, EmptyState, InfoTip, SegmentedTabs } from "@/components/ui/Primitives";
+import { FilterToolbar, PageHeaderBar } from "@/components/ui/StandardListPage";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { ProjectBadge } from "@/components/ui/ScopeBadges";
 import { getProjectMascot } from "@/lib/illustrations";
@@ -13,7 +15,7 @@ import { FollowUpQueueTab } from "./tabs/FollowUpQueueTab";
 import { StabilityStructureTab } from "./tabs/StabilityStructureTab";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, ChevronRight, X, CalendarDays, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning, Target, Pencil } from "lucide-react";
+import { ArrowUpRight, ChevronRight, X, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning, Pencil } from "lucide-react";
 import { hasStarted, isCalendarDate, retentionDays, retentionLabels, retentionLedger, type retentionAt, type RetentionGroup } from "@/lib/retention";
 import { meanConversion } from "@/lib/analytics-engine";
 import { summarizeTenureBuckets } from "@/lib/dashboard-insights";
@@ -94,6 +96,10 @@ export type ExecutiveTab = "core" | "followup" | "stability";
 type ExecutiveExtraProps = {
   /** 档案统计说明卡片（置于标题下方）。 */
   recordQualityNode?: React.ReactNode;
+  /** 校长决策首屏精简模式。 */
+  compact?: boolean;
+  /** 看板标题，项目负责角色可传入项目级标题。 */
+  title?: string;
   /** 紧急处理队列（审批/求助/提醒等），由调用方拼装，归入「待办跟进」Tab。 */
   actionQueuesNode?: React.ReactNode;
   /** 风险与追踪内容（重点新师/追踪指标/待补全），由调用方拼装，归入「待办跟进」Tab。 */
@@ -168,7 +174,7 @@ function targetFormFrom(target: ProjectTargetRecord | undefined, fiscalYear: num
   };
 }
 
-export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, projectTargets = [], canEditTargets = false, probationReviewEnabled = false, onTargetSaved, recordQualityNode, actionQueuesNode, trackingNode, trackingBadge, initialTab = "core", role, approve = true, manageMentors = true, managePractice = true, early = 14, late = 7, targetsError = null, targetsLoading = false, onRetryTargets }: {
+export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, projectTargets = [], canEditTargets = false, probationReviewEnabled = false, onTargetSaved, recordQualityNode, compact = false, title = "新师数据看板", actionQueuesNode, trackingNode, trackingBadge, initialTab = "core", role, approve = true, manageMentors = true, managePractice = true, early = 14, late = 7, targetsError = null, targetsLoading = false, onRetryTargets }: {
   teachers: DashboardTeacher[]; today: string; tasks: Task[]; projects: string[]; compact?: boolean;
   analyticsFunnel?: AnalyticsFunnel; viewerId?: string;
   projectTargets?: ProjectTargetRecord[]; canEditTargets?: boolean;
@@ -413,6 +419,25 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
   const scope = `项目范围：${project || "全部可见项目"} · 入职月份：${month || "全部"}`;
   const cutoff = `截至 ${today} 北京时间零点`;
   const pendingTasks = tasks.filter(task => task.count > 0);
+  const pendingTaskTotal = pendingTasks.reduce((sum, task) => sum + task.count, 0);
+  const activePillProject = hasProvider
+    ? selectedProject !== "全部"
+      ? selectedProject
+      : ""
+    : "";
+  const tenureItems = [
+    { key: "archived", label: "建档总数", value: tenureBuckets.totalArchived, infoTip: "含未入职档案" },
+    { key: "oneYear", label: "1 年内入职", value: tenureBuckets.withinOneYear, infoTip: "入职满 365 天内" },
+    { key: "halfYear", label: "半年内入职", value: tenureBuckets.withinHalfYear, infoTip: "入职满 180 天内" },
+    { key: "d30", label: "近 30 天入职", value: tenureBuckets.within30Days, infoTip: "最近 30 天新入职" },
+    {
+      key: "left30",
+      label: "近 30 天离开",
+      value: tenureBuckets.leftLast30Days,
+      tone: "danger" as const,
+      infoTip: `其中入职 30 天内离开 ${tenureBuckets.recentLeftWithin30DaysOfJoin} 人`,
+    },
+  ];
   const isOpen = (days: number, key: RetentionGroup = "sample") =>
     detail === "retention" && windowDays === days && subgroup === key;
 
@@ -571,77 +596,256 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
 
   return (
     <div className="space-y-4 tabular-nums">
-      <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
-        <h1 className="text-2xl font-extrabold tracking-tight max-[360px]:text-xl">新师数据看板</h1>
-        <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => setBoardTab("followup")}
-            className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2"
-          >
-            待办跟进
-          </button>
-          <Link href="/analytics" className="btn-secondary inline-flex min-h-11 items-center gap-1 text-sm font-semibold max-sm:px-2">人才分析 <ArrowUpRight size={15}/></Link>
-        </div>
-        <p className="w-full text-sm leading-6 text-secondary">先看核心数据了解招聘与队伍全貌，再去待办跟进处理需要你关心的事项，点数字看名单，点姓名看档案。</p>
-      </header>
-      {recordQualityNode}
+      <PageHeaderBar
+        title={title || "新师数据看板"}
+        meta={recordQualityNode}
+        infoTip={`留存统计截至 ${today} 北京时间零点`}
+        actions={
+          <>
+            {canEditTargets && !targetsError && (
+              <button
+                type="button"
+                onClick={() => openTargetModal()}
+                className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+              >
+                <Pencil size={13} aria-hidden /> 维护目标
+              </button>
+            )}
+            <Link
+              href="/analytics"
+              className="btn-secondary inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+            >
+              人才分析 <ArrowUpRight size={15} aria-hidden />
+            </Link>
+          </>
+        }
+      />
       <SegmentedTabs<ExecutiveTab>
         ariaLabel="新师数据看板分区"
         value={boardTab}
         onChange={setBoardTab}
-        className="[&_button]:min-h-11 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs max-[360px]:[&_button]:px-1"
+        size="sm"
         options={[
           { value: "core", label: "核心数据" },
           { value: "followup", label: "待办跟进", badge: trackingBadge ? trackingBadge : undefined },
-          { value: "stability", label: "稳定性与队伍结构" },
+          { value: "stability", label: "稳定性" },
         ]}
       />
-      {boardTab !== "followup" && <div className="flex flex-wrap items-end gap-3">
-        <SelectField label="入职月份" wrapperClassName="min-w-0 flex-1 sm:flex-none" aria-label="入职月份"
-          className="min-h-11 w-full text-sm" value={month} onChange={e => setMonth(e.target.value)}>
-          <option value="">全部入职月份</option>
-          {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（暂无记录）</option>}
-          {months.map(m => <option key={m} value={m}>{m} 入职</option>)}
-        </SelectField>
-        {boardTab === "core" && project && (
-          <span className="surface-brand-soft inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold">
-            正在查看 <ProjectBadge project={project} size="xs" />
-            {canSwitch && selectedProject !== "全部" && (
-              <button type="button" aria-label="清除项目筛选"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-(--surface-hover)"
-                onClick={() => setProject("")}>
-                <X size={13} aria-hidden />
+      {boardTab !== "followup" && (
+        <FilterToolbar
+          right={
+            <>
+              <select
+                aria-label="入职月份"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+                className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+              >
+                <option value="">全部月份</option>
+                {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（无记录）</option>}
+                {months.map((m) => (
+                  <option key={m} value={m}>
+                    {m} 入职
+                  </option>
+                ))}
+              </select>
+            </>
+          }
+          onReset={
+            month || activePillProject
+              ? () => {
+                  setMonth("");
+                  if (activePillProject) setProject("");
+                }
+              : undefined
+          }
+          resetActive={Boolean(month || activePillProject)}
+        >
+          {projects.length > 1 && canSwitch && (
+            <div
+              role="group"
+              aria-label="按项目筛选"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                aria-pressed={!activePillProject}
+                onClick={() => setProject("")}
+                className={`inline-flex h-8 cursor-pointer items-center rounded-full border px-2.5 text-xs font-semibold transition-colors ${
+                  !activePillProject
+                    ? "border-(--brand-color) bg-(--brand-soft) text-brand"
+                    : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                }`}
+              >
+                全部
               </button>
-            )}
-          </span>
-        )}
-        <span className="inline-flex items-center gap-1.5 text-xs text-secondary max-sm:w-full sm:ml-auto sm:min-h-11">
-          <CalendarDays size={14} aria-hidden /> 留存统计{cutoff}
-        </span>
-      </div>}
+              {projects.map((p) => {
+                const active = activePillProject === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setProject(p)}
+                    className={`inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? "border-(--brand-color) bg-(--brand-soft) text-brand"
+                        : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                    }`}
+                  >
+                    <ProjectBadge project={p} size="xs" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </FilterToolbar>
+      )}
       {boardTab !== "followup" && emptyMonth && month === emptyMonth &&
-        <p role="status" className="text-sm text-secondary">{month} 暂无可见的入职记录，已保留原月份。可切换月份查看。</p>}
+        <p role="status" className="text-xs text-secondary">{month} 暂无入职记录</p>}
       {boardTab === "core" && <>
-      <section aria-label="核心人数总览" className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-5">
-        {[
-          { label: "建档总数", value: tenureBuckets.totalArchived, hint: "含未入职档案" },
-          { label: "1 年内入职", value: tenureBuckets.withinOneYear, hint: "入职满 365 天内" },
-          { label: "半年内入职", value: tenureBuckets.withinHalfYear, hint: "入职满 180 天内" },
-          { label: "近 30 天入职", value: tenureBuckets.within30Days, hint: "最近 30 天新入职" },
-          {
-            label: "近 30 天离开",
-            value: tenureBuckets.leftLast30Days,
-            hint: `其中入职 30 天内离开 ${tenureBuckets.recentLeftWithin30DaysOfJoin} 人`,
-          },
-        ].map((item) => (
-          <div key={item.label} className="card-surface min-w-0 p-3.5">
-            <div className="text-xs font-semibold text-secondary">{item.label}</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">{item.value}</div>
-            <div className="mt-1 text-[11px] leading-4 text-muted wrap-anywhere">{item.hint}</div>
-          </div>
-        ))}
-      </section>
+      <CompactStatStrip ariaLabel="核心人数总览" items={tenureItems} />
+      {compact ? (
+        <>
+          <CompactStatStrip
+            ariaLabel="留存与待办"
+            items={[
+              {
+                key: "retention",
+                label: "90 天留存率",
+                value: percent(retention),
+                tone: "brand",
+                infoTip: `留存 ${retained} / 可统计 ${sample} 人 · 暂不纳入 ${pending + unknown} 人`,
+                onClick: () => setBoardTab("stability"),
+              },
+              {
+                key: "todo",
+                label: "当前待办",
+                value: pendingTaskTotal,
+                unit: "项",
+                tone: pendingTaskTotal > 0 ? "warm" : "default",
+                infoTip: pendingTasks.length
+                  ? pendingTasks.map((task) => `${task.label} ${task.count}`).join(" · ")
+                  : "暂无待办",
+                onClick: () => setBoardTab("followup"),
+              },
+            ]}
+          />
+          <CoreDataTab
+            compact
+            overview={overview}
+            loading={overviewLoading}
+            error={overviewError}
+            onRetry={() => retryOverview((value) => value + 1)}
+            fiscalYear={fiscalYear}
+            targetsError={targetsError}
+            targetsLoading={targetsLoading}
+            onRetryTargets={onRetryTargets}
+            canEditTargets={canEditTargets}
+            onOpenTargetModal={() => openTargetModal()}
+            hiringSummary={
+              targetsError
+                ? null
+                : {
+                    totalGap: hiringSummary.totalGap,
+                    totalTarget: hiringSummary.totalTarget,
+                    totalActualOnboarded: hiringSummary.totalActualOnboarded,
+                  }
+            }
+          />
+        </>
+      ) : (
+        <>
+          {pendingTasks.length > 0 && (
+            <nav aria-label="当前待办" className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-secondary">当前待办</span>
+              {pendingTasks.map((task) => (
+                <Link
+                  key={task.label}
+                  href={task.href}
+                  className="surface-subtle inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors hover:border-(--brand-color)"
+                >
+                  {task.label} <b className="text-brand tabular-nums">{task.count}</b>
+                </Link>
+              ))}
+            </nav>
+          )}
+          {!targetsError && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {comparisonItems.map((item) => (
+                <span
+                  key={item.key}
+                  className="surface-subtle inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] text-secondary"
+                >
+                  <span className="font-semibold">{item.label}</span>
+                  <b
+                    className={
+                      item.base == null || item.delta == null
+                        ? "text-muted"
+                        : item.delta > 0
+                          ? "text-(--growth-text)"
+                          : item.delta < 0
+                            ? "text-(--danger-text)"
+                            : "text-(--page-text)"
+                    }
+                  >
+                    {item.base == null
+                      ? "待补基期"
+                      : item.current == null || item.delta == null
+                        ? "—"
+                        : `${item.delta > 0 ? "+" : ""}${item.delta}pt`}
+                  </b>
+                </span>
+              ))}
+              <InfoTip
+                label="同比环比说明"
+                content={<p>差值以百分点计，缺少基期时显示待补基期。</p>}
+              />
+            </div>
+          )}
+          <CoreDataTab
+            compact={false}
+            overview={overview}
+            loading={overviewLoading}
+            error={overviewError}
+            onRetry={() => retryOverview((value) => value + 1)}
+            fiscalYear={fiscalYear}
+            targetsError={targetsError}
+            targetsLoading={targetsLoading}
+            onRetryTargets={onRetryTargets}
+            hideProjectComparison={visibleProjects.length <= 1}
+            canEditTargets={canEditTargets}
+            onOpenTargetModal={() => openTargetModal()}
+            hiringSummary={
+              targetsError
+                ? null
+                : {
+                    totalGap: hiringSummary.totalGap,
+                    totalTarget: hiringSummary.totalTarget,
+                    totalActualOnboarded: hiringSummary.totalActualOnboarded,
+                  }
+            }
+          />
+        </>
+      )}
+      </>}
+      {boardTab === "followup" && (
+        <FollowUpQueueTab
+          teachers={teachers}
+          today={today}
+          projects={project ? [project] : projects}
+          tasks={tasks}
+          role={role}
+          approve={approve}
+          manageMentors={manageMentors}
+          managePractice={managePractice}
+          early={early}
+          late={late}
+          actionQueuesNode={actionQueuesNode}
+          trackingNode={trackingNode}
+        />
+      )}
+      {boardTab === "stability" && <>
       <section id="outcome-metrics" className="scroll-mt-24 space-y-4">
         <div className="grid items-stretch gap-3 xl:grid-cols-[1.05fr_1fr]">
           <BentoCard tone="brand" className="flex min-w-0 flex-col justify-between gap-3">
@@ -714,11 +918,17 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
                 {retentionLabels[key]} <b>{ledger.groups[key].length}</b>
               </button>)}
             </div>
-            <p className="text-xs leading-5 text-secondary">
-              {subgroup === "pending" ? `即使已离开，也等入职满 ${windowDays} 天后再统计。`
-                : subgroup === "unknown" ? "这些档案的离职日期待核对，暂不计算留存率。"
-                : "可统计的人包括期末留存和期内离开。观察中和待核对的人不计入。"}
-            </p>
+            <InfoTip
+              label="名单分组说明"
+              align="left"
+              content={
+                subgroup === "pending"
+                  ? `即使已离开，也等入职满 ${windowDays} 天后再统计。`
+                  : subgroup === "unknown"
+                    ? "这些档案的离职日期待核对，暂不计算留存率。"
+                    : "可统计的人包括期末留存和期内离开。观察中和待核对的人不计入。"
+              }
+            />
           </div>}
           {rosterNeedsSearch && (
             <div className="flex flex-wrap items-center gap-2 border-b border-(--border-subtle) py-2">
@@ -788,224 +998,10 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
         </section>}
       </section>
 
-      <CoreDataTab
-        overview={overview}
-        loading={overviewLoading}
-        error={overviewError}
-        onRetry={() => retryOverview((value) => value + 1)}
-        fiscalYear={fiscalYear}
-        targetsError={targetsError}
-        targetsLoading={targetsLoading}
-        onRetryTargets={onRetryTargets}
-      />
-
-      <section id="target-progress" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-bold">各项目招聘缺口与目标进度</h2>
-            <p className="mt-0.5 text-xs leading-5 text-secondary">
-              {fiscalYear} 年度各项目招聘目标、本年已入职人数与当前进度；总缺口按各项目缺口求和。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {!targetsError && (
-              <span className="surface-subtle inline-flex min-h-9 items-center rounded-full border px-3 text-xs font-semibold">
-                汇总总缺口 <b className="ml-1 text-brand tabular-nums">{hiringSummary.totalGap}</b> 人
-              </span>
-            )}
-            {canEditTargets && !targetsError && (
-              <button
-                type="button"
-                onClick={() => openTargetModal()}
-                className="btn-secondary inline-flex min-h-9 items-center gap-1 px-3 text-xs font-semibold"
-              >
-                <Pencil size={13} aria-hidden /> 维护项目目标
-              </button>
-            )}
-          </div>
-        </div>
-        {targetsError ? (
-          <div
-            role="alert"
-            className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
-          >
-            <span className="min-w-0 leading-5">
-              {targetsError} 当前不显示项目目标与缺口，这不代表目标为 0。
-            </span>
-            {onRetryTargets && (
-              <button
-                type="button"
-                onClick={onRetryTargets}
-                disabled={targetsLoading}
-                className="btn-secondary min-h-9 shrink-0 px-3 text-xs font-semibold disabled:opacity-50"
-              >
-                {targetsLoading ? "正在重新加载…" : "重新加载"}
-              </button>
-            )}
-          </div>
-        ) : targetsLoading && annualTargets.length === 0 ? (
-          <p role="status" className="text-xs text-secondary">正在加载年度项目目标…</p>
-        ) : hiringRows.length ? (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {hiringRows.map((row) => {
-              const progress = row.achieveRate == null ? 0 : Math.min(100, Math.max(0, row.achieveRate));
-              const plan = row.planPct == null ? null : Math.min(100, Math.max(0, row.planPct));
-              const mascot = getProjectMascot(row.project);
-              return (
-                <div key={row.project} className="surface-subtle min-w-0 space-y-2.5 rounded-xl border border-(--border-subtle) p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex min-w-0 items-center gap-2 font-semibold">
-                      {mascot ? (
-                        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-(--border-subtle) bg-(--surface-card) p-0.5 shadow-xs">
-                          <img
-                            src={mascot.src}
-                            alt={mascot.alt}
-                            width={36}
-                            height={36}
-                            loading="lazy"
-                            decoding="async"
-                            className="size-9 object-contain"
-                          />
-                        </span>
-                      ) : (
-                        <Target size={15} aria-hidden className="shrink-0 text-brand" />
-                      )}
-                      <ProjectBadge project={row.project} size="sm" />
-                    </span>
-                    <span className="text-xs text-secondary">
-                      {row.configured
-                        ? `目标 ${row.targetCount} 人 · 已入职 ${row.actualOnboarded} 人 · 缺口 ${row.gap} 人`
-                        : `尚未设置目标 · 本年已入职 ${row.actualOnboarded} 人`}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-xs text-secondary">
-                      当前达成率
-                      <strong className="ml-1 text-brand tabular-nums">
-                        {row.achieveRate == null ? "—" : `${row.achieveRate}%`}
-                      </strong>
-                    </span>
-                    <span className="text-[11px] text-muted">
-                      计划进度 {plan == null ? "—" : `${plan}%`}
-                    </span>
-                  </div>
-                  <div
-                    className="relative h-2.5 w-full overflow-visible rounded-full bg-(--surface-card) ring-1 ring-(--border-subtle)"
-                    role="img"
-                    aria-label={`${row.project} 招聘达成率 ${row.achieveRate == null ? "暂无目标" : row.achieveRate + "%"}，计划进度 ${plan == null ? "未设置" : plan + "%"}`}
-                  >
-                    <div
-                      className="h-full rounded-full bg-(--chart-primary)"
-                      style={{ width: `${progress}%` }}
-                    />
-                    {plan != null && (
-                      <span
-                        aria-hidden
-                        className="absolute -top-1 bottom-[-4px] w-0.5 rounded-full bg-(--warm-text)"
-                        style={{ left: `${plan}%` }}
-                      />
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <EmptyState
-            compact
-            illustration="compass"
-            title="暂无可展示的项目目标"
-            description="当前授权范围内还没有项目目标记录。"
-          />
-        )}
-        {!targetsError && (
-          <div className="rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold">同比 / 环比对比</h3>
-              <span className="text-[11px] text-muted">差值以百分点计，缺少基期时显示待补基期</span>
-            </div>
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {comparisonItems.map((item) => (
-                <div key={item.key} className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3">
-                  <div className="text-[11px] font-semibold text-secondary">{item.label}</div>
-                  <div className="mt-1 text-sm font-bold text-(--page-text)">
-                    {item.base == null
-                      ? "待补基期"
-                      : item.current == null || item.delta == null
-                        ? "当前暂无数据"
-                        : `${item.delta > 0 ? "+" : ""}${item.delta} 个百分点`}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-muted">
-                    {item.base == null
-                      ? "尚未维护对比基期"
-                      : `基期 ${item.base}% · 当前 ${item.current == null ? "—" : item.current + "%"}`}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section id="teaching-ops" className="card-surface min-w-0 space-y-4 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-bold">新师教学安排与续班运营</h2>
-            <p className="mt-0.5 text-xs leading-5 text-secondary">
-              按授权项目范围，取每位已入职新师最新一条有效月报汇总。
-            </p>
-          </div>
-          <span className="text-xs text-muted">缺失项不参与平均，真实 0 计入</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">平均课头数</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
-              {teachingOps.avgClassCount == null ? "—" : teachingOps.avgClassCount}
-            </div>
-            <div className="mt-1 text-[11px] leading-4 text-muted">
-              已填 {teachingOps.classCountSample} 人
-            </div>
-          </div>
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">跨校区（跑校区）人数与占比</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
-              {teachingOps.multiCampusCount} 人
-              <span className="ml-1.5 text-sm font-semibold text-secondary">
-                {teachingOps.multiCampusRate == null ? "—" : `${teachingOps.multiCampusRate}%`}
-              </span>
-            </div>
-            <div className="mt-1 text-[11px] leading-4 text-muted">
-              已填跨校区数 {teachingOps.multiCampusSample} 人
-            </div>
-          </div>
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">长续班率均值</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
-              {teachingOps.avgLongRenewalRate == null ? "—" : `${teachingOps.avgLongRenewalRate}%`}
-            </div>
-            <div className="mt-1 text-[11px] leading-4 text-muted">
-              已填 {teachingOps.longRenewalSample} 人
-            </div>
-          </div>
-          <div className="surface-subtle min-w-0 rounded-xl border border-(--border-subtle) p-3.5">
-            <div className="text-xs font-semibold text-secondary">短续长转化率均值</div>
-            <div className="mt-1 text-2xl font-extrabold text-brand tabular-nums">
-              {teachingOps.avgShortToLongRate == null ? "—" : `${teachingOps.avgShortToLongRate}%`}
-            </div>
-            <div className="mt-1 text-[11px] leading-4 text-muted">
-              已填 {teachingOps.shortToLongSample} 人
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <div className={pendingTasks.length ? "grid gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(270px,1fr)]" : ""}>
-        <section id="retention-curve" className="card-surface min-w-0 p-4 sm:p-6">
+            <section id="retention-curve" className="card-surface min-w-0 p-4 sm:p-6">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <h2 className="font-bold">入职后留存变化</h2>
-              <p className="mt-0.5 text-xs text-secondary">新师稳定性趋势</p>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-secondary">
               <span className="flex min-w-0 items-center gap-1 wrap-anywhere"><span className="h-0.5 w-5 bg-(--chart-primary)"/>{project || month || "全线"}</span>
@@ -1016,8 +1012,8 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-(--surface-subtle) p-3 text-xs leading-5">
             <div>
               <b>{current.days} 天可统计 {current.sample} 人，期内离开 {current.left} 人 · 观察中 {current.pending} 人 · 待核对 {current.unknown} 人</b>
-              <p className="text-muted">{!baseName ? "选择入职月对比上月，选择当前项目对比同期全线。" :
-                delta == null ? "暂无可比数据" : `${baseName} ${percent(base.retention)}（${base.retained}/${base.sample}），相差 ${delta > 0 ? "+" : ""}${delta} 个百分点`}</p>
+              <p className="text-muted">{!baseName ? "选月份对比上月 · 选项目对比全线" :
+                delta == null ? "暂无可比" : `${baseName} ${percent(base.retention)}（${base.retained}/${base.sample}），相差 ${delta > 0 ? "+" : ""}${delta} 个百分点`}</p>
             </div>
             <button type="button" aria-expanded={isOpen(current.days)} data-retention-curve={current.days}
               className="btn-secondary min-h-11 font-semibold" onClick={e => toggleRoster(e.currentTarget, "retention", current.days)}>
@@ -1025,34 +1021,6 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
             </button>
           </div>
         </section>
-        {pendingTasks.length > 0 && <aside className="card-surface p-5 sm:p-6">
-          <h2 className="font-bold">当前待办</h2>
-          <p className="mt-1 text-xs text-muted">按当前项目空间汇总（求助为本人负责总数），不随入职月份变化</p>
-          <div className="mt-4 divide-y divide-(--border-subtle)">
-            {pendingTasks.map(task => <Link key={task.label} href={task.href} className="flex min-h-11 items-center justify-between gap-2 py-3 text-sm font-medium hover:text-brand">
-              {task.label}<span className="flex items-center gap-2"><b className="text-brand">{task.count}</b><ChevronRight size={16} className="text-muted"/></span>
-            </Link>)}
-          </div>
-        </aside>}
-      </div>
-      </>}
-      {boardTab === "followup" && (
-        <FollowUpQueueTab
-          teachers={teachers}
-          today={today}
-          projects={project ? [project] : projects}
-          tasks={tasks}
-          role={role}
-          approve={approve}
-          manageMentors={manageMentors}
-          managePractice={managePractice}
-          early={early}
-          late={late}
-          actionQueuesNode={actionQueuesNode}
-          trackingNode={trackingNode}
-        />
-      )}
-      {boardTab === "stability" && <>
       <StabilityStructureTab
         overview={overview}
         teachers={projectRows}
@@ -1126,9 +1094,6 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
           <form onSubmit={saveTarget} className="space-y-4">
             <div>
               <h2 className="text-lg font-extrabold text-(--page-text)">维护项目目标</h2>
-              <p className="mt-1 text-xs leading-5 text-secondary">
-                修改 {fiscalYear} 年度项目招聘目标、计划进度与对比基期，保存后所有有分析权限的同事都会看到更新。
-              </p>
             </div>
             <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <label className="block font-semibold text-secondary">
