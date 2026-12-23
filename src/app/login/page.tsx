@@ -149,13 +149,8 @@ export default function LoginPage() {
           </div>
           <div className="my-auto pt-5 lg:py-8">
             <h2 className="text-2xl font-bold tracking-tight lg:text-3xl">
-              {activating ? "设置个人密码" : "欢迎回来"}
+              {activating ? "设置个人密码" : "登录"}
             </h2>
-            {!activating && (
-              <p className="mt-2 text-sm leading-relaxed text-secondary">
-                已有账号的同事请直接登录；新加入的老师可点击下方完成首次激活。
-              </p>
-            )}
             <form onSubmit={handleSubmit} className="mt-5 space-y-4 lg:mt-7 lg:space-y-5">
               {activated && (
                 <p role="status" className="surface-growth-soft rounded-xl border p-3 text-sm">
@@ -199,7 +194,7 @@ export default function LoginPage() {
                 </label>
               )}
               <label className="block text-sm font-semibold">
-                {activating ? "设置个人密码（至少 8 位，需包含字母和数字）" : "密码"}
+                {activating ? "设置个人密码" : "密码"}
                 <span className="relative mt-2 block">
                   <LockKeyhole aria-hidden="true" className="text-secondary absolute top-1/2 left-3.5 size-4 -translate-y-1/2" />
                   <input
@@ -210,7 +205,7 @@ export default function LoginPage() {
                     maxLength={activating ? 128 : undefined}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="请输入密码"
+                    placeholder={activating ? "至少 8 位，需包含字母和数字" : "请输入密码"}
                     className="input-refined h-12 w-full pr-3 pl-10 text-base font-normal sm:text-sm"
                   />
                 </span>

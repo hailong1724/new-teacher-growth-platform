@@ -5,7 +5,8 @@ import { History, Layers, Plus, Send, Sliders, MessageCircle, X } from "lucide-r
 import { useAuth } from "@/components/AuthContext";
 import { SettingsNoAccess } from "@/components/SettingsNoAccess";
 import { PageWrapper } from "@/components/ui/MotionPrimitives";
-import { BentoCard, SelectField, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
+import { BentoCard, InfoTip, SelectField, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
+import { PageHeaderBar } from "@/components/ui/StandardListPage";
 import { displayRoleLabel } from "@/lib/ui-copy";
 import { PROJECTS, CAMPUSES, DRAW_GROUPS, WEBHOOK_EVENT_LABELS } from "@/lib/domain";
 import type { TeachingResourceItem } from "@/app/api/config/route";
@@ -470,24 +471,18 @@ export default function SettingsRulesPage() {
   };
 
   return (
-    <PageWrapper className="space-y-6 text-(--page-text)">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            业务规则与提醒配置
-          </h1>
-          <p className="text-sm text-secondary mt-1">
-            设置试用期评分占比、带教跟进提醒和培训要求，管理项目、校区与群消息。
-          </p>
-        </div>
-        {user && (
-          <span className="text-xs px-3 py-1 rounded-full surface-subtle text-secondary font-semibold border border-(--border-subtle)">
-            当前身份：{user.name}（{displayRoleLabel(user.role)}）
-          </span>
-        )}
-      </div>
+    <PageWrapper className="space-y-5 text-(--page-text)">
+      <PageHeaderBar
+        title="业务规则"
+        meta={
+          user ? (
+            <StatusBadge tone="neutral" label={`${user.name} · ${displayRoleLabel(user.role)}`} />
+          ) : undefined
+        }
+        infoTip="设置试用期评分占比、带教提醒与培训要求，管理项目、校区、群消息与教学资源。"
+      />
 
-      <div className="grid grid-cols-1 items-start lg:grid-cols-5 gap-6">
+      <div className="grid grid-cols-1 items-start lg:grid-cols-5 gap-5">
         <form onSubmit={handleSaveConfig} className="min-w-0 lg:col-span-3">
           <BentoCard>
             <fieldset disabled={savingConfig || !savedConfig} className="min-w-0 space-y-4">
@@ -504,7 +499,7 @@ export default function SettingsRulesPage() {
               <div className="space-y-4 text-sm">
                 <div>
                   <label className="block text-xs font-bold text-brand mb-1">
-                    导师带教（%）
+                    导师带教%
                   </label>
                   <input
                     type="number"
@@ -519,7 +514,7 @@ export default function SettingsRulesPage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-secondary mb-1">
-                      授课转化（%）
+                      授课转化%
                     </label>
                     <input
                       type="number"
@@ -532,7 +527,7 @@ export default function SettingsRulesPage() {
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-secondary mb-1">
-                      项目日常（%）
+                      项目日常%
                     </label>
                     <input
                       type="number"
@@ -555,34 +550,37 @@ export default function SettingsRulesPage() {
                   )}
                 </div>
 
-                <h3 className="border-t border-(--border-subtle) pt-4 font-bold">带教跟进提醒与稳定期窗口</h3>
+                <h3 className="border-t border-(--border-subtle) pt-4 font-bold">带教提醒与稳定期</h3>
                 <div className="grid gap-4 sm:grid-cols-2">
                   {([
-                    { key: "mentorOverdueDays", label: "前4周提醒周期（天）", min: 1, max: 60,
+                    { key: "mentorOverdueDays", label: "前4周提醒", min: 1, max: 60, placeholder: "1–60 天",
                       hint: "入职前 4 周，超过这个天数未交带教记录就会提醒导师。" },
-                    { key: "mentorOverdueDaysLate", label: "第5周起提醒周期（天）", min: 1, max: 90,
+                    { key: "mentorOverdueDaysLate", label: "第5周起提醒", min: 1, max: 90, placeholder: "1–90 天",
                       hint: "从第 5 周起，天数越短，越早提醒导师补交记录。" },
-                    { key: "shortChurnDays", label: "入职稳定期观察天数", min: 7, max: 365,
+                    { key: "shortChurnDays", label: "稳定期观察", min: 7, max: 365, placeholder: "7–365 天",
                       hint: "决定人才分析中统计入职后多少天内的离职情况。" },
-                    { key: "pointsThreshold", label: "标准营达标积分（分）", min: 1, max: 55,
-                      hint: "培训期次未单独设置时，按此分值判断积分是否达标（范围 1–55 分，上限 55 分）。" },
-                    { key: "maxRetrainRounds", label: "最多可再次培训的次数", min: 0, max: 5,
+                    { key: "pointsThreshold", label: "达标积分", min: 1, max: 55, placeholder: "1–55 分",
+                      hint: "培训期次未单独设置时，按此分值判断积分是否达标（范围 1–55 分）。" },
+                    { key: "maxRetrainRounds", label: "再培训次数", min: 0, max: 5, placeholder: "0–5 次",
                       hint: "限制每位新师再次参加培训的次数，填 0 表示不安排。" },
-                  ] as const).map(({ key, label, min, max, hint }) => (
-                    <label key={key} className="block text-xs font-semibold text-secondary">
-                      {label}
+                  ] as const).map(({ key, label, min, max, placeholder, hint }) => (
+                    <div key={key} className="text-xs font-semibold text-secondary">
+                      <span className="flex items-center gap-1">
+                        {label}
+                        <InfoTip content={hint} label={`${label}说明`} />
+                      </span>
                       <input type="number" min={min} max={max} value={config[key]}
+                        placeholder={placeholder}
                         onChange={e => setConfig({ ...config, [key]: Number(e.target.value) })}
                         className="input-refined mt-1 w-full px-3 py-2 text-sm font-bold" />
-                      <span className="mt-1 block font-normal leading-relaxed text-muted">{hint}</span>
-                    </label>
+                    </div>
                   ))}
                 </div>
 
                 {/* 终试抽签分组选项 */}
                 <div className="pt-2 border-t border-(--border-subtle) space-y-2.5">
                   <label className="block text-xs font-bold text-secondary">
-                    终试抽签分组选项
+                    抽签分组
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {config.drawGroups.map((g) => (
@@ -629,7 +627,7 @@ export default function SettingsRulesPage() {
 
                 <div className="pt-2 border-t border-(--border-subtle) space-y-2.5">
                   <label className="block text-xs font-bold text-secondary">
-                    业务项目选项
+                    业务项目
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {config.projects.map((p) => (
@@ -678,7 +676,7 @@ export default function SettingsRulesPage() {
                 <div className="pt-2 border-t border-(--border-subtle) space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="block text-xs font-bold text-secondary">
-                      校区名称选项（共 {config.campuses.length} 个）
+                      校区（{config.campuses.length}）
                     </label>
                     <button
                       type="button"
@@ -762,7 +760,7 @@ export default function SettingsRulesPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-extrabold text-(--page-text) flex items-center gap-1.5">
                       <MessageCircle className="w-4 h-4 text-brand" />
-                      企业微信 / 钉钉群机器人提醒
+                      群机器人提醒
                     </label>
                     <label className="flex items-center gap-2 text-xs font-semibold text-secondary cursor-pointer">
                       <input
@@ -772,7 +770,7 @@ export default function SettingsRulesPage() {
                           setConfig({ ...config, webhookEnabled: e.target.checked })
                         }
                       />
-                      <span>自动发送群提醒</span>
+                      <span>启用群提醒</span>
                     </label>
                   </div>
 
@@ -791,7 +789,7 @@ export default function SettingsRulesPage() {
                       </SelectField>
                     </div>
                     <div className="sm:col-span-2">
-                      <label className="block font-semibold text-secondary mb-1">群机器人接收地址</label>
+                      <label className="block font-semibold text-secondary mb-1">接收地址</label>
                       <div className="flex gap-2">
                         <input
                           value={config.webhookUrl}
@@ -824,8 +822,9 @@ export default function SettingsRulesPage() {
                   )}
 
                   <div>
-                    <div className="text-[11px] font-semibold text-secondary mb-1.5">
-                      选择需要在群里提醒的事项。新师提交的适应求助正文默认保密，不会发进群聊。
+                    <div className="text-[11px] font-semibold text-secondary mb-1.5 flex items-center gap-1">
+                      提醒事项
+                      <InfoTip content="选择需要发送到群里的提醒事件。新师提交的适应求助正文默认保密，不会发进群聊。" label="提醒事项说明" />
                     </div>
                     <div className="flex flex-wrap gap-2 text-xs">
                       {Object.entries(WEBHOOK_EVENT_LABELS).map(([evKey, evLabel]) => {
@@ -948,16 +947,14 @@ export default function SettingsRulesPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
             <Layers className="w-5 h-5 text-brand" />
-            平台运行模式与模块开关
+            运行模式与模块
+            <InfoTip content="先选一种运行模式，再按需微调模块。保存后刷新页面即可看到导航与入口变化。" label="运行模式说明" />
           </h2>
           <StatusBadge
             tone={moduleFlags.mode === "lightweight" ? "warm" : "success"}
-            label={moduleFlags.mode === "lightweight" ? "轻量成长看板模式" : "全流程完整模式"}
+            label={moduleFlags.mode === "lightweight" ? "轻量成长看板" : "全流程完整"}
           />
         </div>
-        <p className="text-xs text-secondary">
-          先选一种运行模式，再按需微调模块。保存后刷新页面即可看到导航与入口变化。
-        </p>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <button
@@ -971,10 +968,10 @@ export default function SettingsRulesPage() {
             }`}
           >
             <span className="block text-sm font-bold text-(--page-text)">
-              全流程完整模式（默认）
+              全流程完整（默认）
             </span>
-            <span className="mt-1 block text-xs leading-relaxed text-secondary">
-              保留岗前训练营、求助处理台与全部过程管控，适合按完整流程运行的团队。
+            <span className="mt-1 block text-xs text-secondary">
+              含训练营、求助处理台与全部过程管控
             </span>
           </button>
           <button
@@ -988,10 +985,10 @@ export default function SettingsRulesPage() {
             }`}
           >
             <span className="block text-sm font-bold text-(--page-text)">
-              轻量成长看板模式（推荐先试跑）
+              轻量成长看板
             </span>
-            <span className="mt-1 block text-xs leading-relaxed text-secondary">
-              先收起岗前训练营等重流程，让新师聚焦成长看板，跑顺后再按需逐步开启。
+            <span className="mt-1 block text-xs text-secondary">
+              先收起重流程，聚焦成长看板
             </span>
           </button>
         </div>
@@ -1001,25 +998,25 @@ export default function SettingsRulesPage() {
             checked={moduleFlags.onboardingCamp}
             onChange={(checked) => setModuleFlags((prev) => ({ ...prev, onboardingCamp: checked }))}
             label="岗前训练营与积分"
-            description="新师入职后的岗前训练营、积分与结营赛课。关闭后入口会收起，历史记录仍保留。"
+            description="控制训练营入口；历史记录保留"
           />
           <TactileCheckbox
             checked={moduleFlags.supportDesk}
             onChange={(checked) => setModuleFlags((prev) => ({ ...prev, supportDesk: checked }))}
             label="保密求助处理台"
-            description="新师可匿名提交适应求助，由处理台统一跟进。"
+            description="新师匿名提交，处理台统一跟进"
           />
           <TactileCheckbox
             checked={moduleFlags.adaptationCheck}
             onChange={(checked) => setModuleFlags((prev) => ({ ...prev, adaptationCheck: checked }))}
             label="入职初期关怀卡"
-            description="入职初期主动关怀提醒，帮助新师尽快适应。"
+            description="入职初期主动关怀提醒"
           />
           <TactileCheckbox
             checked={moduleFlags.advancedGovernance}
             onChange={(checked) => setModuleFlags((prev) => ({ ...prev, advancedGovernance: checked }))}
-            label="终试初判指定等进阶管控"
-            description="终试初判、指定评委等更严格的过程管控。"
+            label="终试初判进阶管控"
+            description="终试初判、指定评委"
           />
           <TactileCheckbox
             checked={moduleFlags.focusedNewTeacherMode}
@@ -1027,15 +1024,15 @@ export default function SettingsRulesPage() {
               setModuleFlags((prev) => ({ ...prev, focusedNewTeacherMode: checked }))
             }
             label="新师端聚焦成长看板"
-            description="新师首页只保留成长看板，减少无关入口。"
+            description="新师首页仅保留成长看板"
           />
           <TactileCheckbox
             checked={moduleFlags.probationReview}
             onChange={(checked) =>
               setModuleFlags((prev) => ({ ...prev, probationReview: checked }))
             }
-            label="阶段评估与转正审批页签"
-            description="关闭后档案详情页隐藏转正审批页签，仅保留成长与带教记录；历史审批数据完整保留，随时可重新开启。"
+            label="阶段评估与转正审批"
+            description="关闭后隐藏审批页签；历史数据保留"
           />
         </div>
 
@@ -1051,14 +1048,16 @@ export default function SettingsRulesPage() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted">
-            {moduleFlagsDirty ? "模块开关有修改，保存后生效。" : "当前配置已是最新。"}
-          </span>
+          {moduleFlagsDirty ? (
+            <span className="text-xs font-semibold text-(--brand-text)">有未保存修改</span>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             onClick={handleSaveModuleFlags}
             disabled={savingModuleFlags || !moduleFlagsDirty}
-            className="btn-primary-glow rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-50 cursor-pointer"
+            className="btn-primary-glow rounded-xl px-5 py-2 text-sm font-semibold disabled:opacity-50 cursor-pointer"
           >
             {savingModuleFlags ? "保存中…" : "保存模块开关"}
           </button>
@@ -1070,15 +1069,11 @@ export default function SettingsRulesPage() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-extrabold text-(--page-text) flex items-center gap-2">
             <Sliders className="w-5 h-5 text-brand" />
-            新师教学资源快捷链接
+            教学资源链接
+            <InfoTip content="保存后展示在新师端「今日与本周」的快捷入口。选择「全部项目」时所有新师可见，选择具体项目时仅对应项目的新师可见。" label="教学资源说明" />
           </h2>
-          <span className="text-xs text-secondary">
-            共 {resources.length} 条 · 保存后展示在新师端「今日与本周」的教学资源快捷入口
-          </span>
+          <span className="text-xs text-secondary tabular-nums">{resources.length} 条</span>
         </div>
-        <p className="text-xs text-secondary">
-          添加示范课、备课包、家长沟通或入职指引链接。选择「全部项目」时所有新师可见，选择具体项目时仅对应项目的新师可见。
-        </p>
 
         {resources.length > 0 && (
           <div className="space-y-2">

@@ -16,9 +16,11 @@ import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SelectField,
   StatusBadge,
 } from "@/components/ui/Primitives";
+import { PageHeaderBar } from "@/components/ui/StandardListPage";
 import { CANONICAL_CAPABILITIES } from "@/lib/capability-taxonomy";
 import { PROJECTS } from "@/lib/domain";
 import { courses } from "@/lib/practice";
@@ -471,27 +473,24 @@ export default function SettingsRubricsPage() {
   const detailBands = bandsOf(selectedVersion);
 
   return (
-    <PageWrapper className="space-y-5 text-(--page-text)">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight">
-            <ClipboardList className="size-6 shrink-0 text-brand" aria-hidden="true" />
-            评分模板设置
-          </h1>
-          <p className="mt-1 text-sm text-secondary">
-            查看磨课与课检评分模板，发布新版本并设置场景默认绑定。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setReloadKey((key) => key + 1)}
-          disabled={loading}
-          className="btn-secondary inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-50"
-        >
-          <RefreshCw className="size-3.5" aria-hidden="true" />
-          {loading ? "刷新中…" : "刷新模板"}
-        </button>
-      </header>
+    <PageWrapper className="space-y-3 text-(--page-text)">
+      <PageHeaderBar
+        title="评分模板"
+        icon={<ClipboardList className="size-5 shrink-0 text-brand" aria-hidden="true" />}
+        count={families.length}
+        infoTip="查看磨课与课检评分模板，发布新版本并设置场景默认绑定。"
+        actions={
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            disabled={loading}
+            className="btn-secondary inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-50"
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            {loading ? "刷新中…" : "刷新"}
+          </button>
+        }
+      />
 
       {toast && (
         <p
@@ -525,20 +524,16 @@ export default function SettingsRubricsPage() {
       {loading && families.length === 0 ? (
         <BentoCard as="section" ariaLabel="正在加载评分模板">
           <p role="status" className="py-10 text-center text-sm text-secondary">
-            正在加载评分模板家族与默认绑定…
+            加载中…
           </p>
         </BentoCard>
       ) : families.length === 0 ? (
         <BentoCard as="section" ariaLabel="暂无评分模板">
-          <EmptyState
-            illustration="garden"
-            title="还没有可用的评分模板"
-            description="系统初始化评分模板后，这里会显示 T1、T2、T3 与自定义模板家族。"
-          />
+          <EmptyState illustration="garden" title="暂无模板" />
         </BentoCard>
       ) : (
         <>
-          <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+          <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[16rem_minmax(0,1fr)]">
             <BentoCard
               as="section"
               ariaLabel="评分模板家族列表"
@@ -546,8 +541,7 @@ export default function SettingsRubricsPage() {
               className="min-w-0 space-y-2"
             >
               <div className="flex items-center justify-between gap-2 px-1">
-                <h2 className="text-sm font-bold">模板家族</h2>
-                <span className="text-xs text-secondary">{families.length} 个</span>
+                <h2 className="text-sm font-bold">模板列表</h2>
               </div>
               <ul className="space-y-1.5">
                 {families.map((family) => {
@@ -588,14 +582,14 @@ export default function SettingsRubricsPage() {
               </ul>
             </BentoCard>
 
-            <div className="min-w-0 space-y-4">
+            <div className="min-w-0 space-y-3">
               {selectedFamily && selectedVersion ? (
                 <>
                   <BentoCard
                     as="section"
                     ariaLabel="当前版本详情"
                     padding="sm"
-                    className="min-w-0 space-y-4"
+                    className="min-w-0 space-y-3"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
@@ -815,26 +809,17 @@ export default function SettingsRubricsPage() {
                 </>
               ) : (
                 <BentoCard as="section" ariaLabel="模板详情">
-                  <EmptyState
-                    compact
-                    illustration="compass"
-                    title="请选择一个模板家族"
-                    description="从左侧列表选择模板家族后，可查看当前版本详情并发布新版本。"
-                  />
+                  <EmptyState compact illustration="compass" title="请选择模板" />
                 </BentoCard>
               )}
 
-              <BentoCard as="section" ariaLabel="默认绑定配置" padding="sm" className="min-w-0 space-y-4">
+              <BentoCard as="section" ariaLabel="默认绑定配置" padding="sm" className="min-w-0 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="flex items-center gap-1.5 text-sm font-bold">
-                      <Sliders className="size-4 text-brand" aria-hidden="true" />
-                      场景 / 项目默认绑定
-                    </h2>
-                    <p className="mt-0.5 text-xs leading-5 text-secondary">
-                      新记录未手动选模板时，会优先使用对应场景、项目与课型的默认版本。
-                    </p>
-                  </div>
+                  <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                    <Sliders className="size-4 text-brand" aria-hidden="true" />
+                    场景 / 项目默认绑定
+                    <InfoTip content="新记录未手动选模板时，会优先使用对应场景、项目与课型的默认版本。" label="默认绑定说明" />
+                  </h2>
                 </div>
 
                 <form onSubmit={handleSaveBinding} className="space-y-3">
@@ -913,9 +898,7 @@ export default function SettingsRubricsPage() {
                     </p>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] leading-5 text-muted">
-                      保存后会新增或更新该场景、项目与课型对应的默认绑定，不会改动已有记录。
-                    </p>
+                    <span />
                     <button
                       type="submit"
                       disabled={bindingSaving || bindingVersionOptions.length === 0}
@@ -931,7 +914,7 @@ export default function SettingsRubricsPage() {
                   <h3 className="text-xs font-bold text-(--page-text)">当前默认绑定</h3>
                   {bindings.length === 0 ? (
                     <p className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
-                      还没有配置默认绑定，新记录会使用评分模板家族当前版本。
+                      暂无默认绑定
                     </p>
                   ) : (
                     <ul className="space-y-2">
@@ -968,7 +951,7 @@ export default function SettingsRubricsPage() {
                             onClick={() => fillBinding(binding)}
                             className="btn-secondary shrink-0 text-[11px] font-semibold"
                           >
-                            填入上方调整
+                            填入
                           </button>
                         </li>
                       ))}
@@ -991,20 +974,17 @@ export default function SettingsRubricsPage() {
         {publishFamily && publishLatest && (
           <form onSubmit={handlePublish} className="space-y-4">
             <div>
-              <h2 className="text-base font-extrabold text-(--page-text)">
+              <h2 className="flex items-center gap-1.5 text-base font-extrabold text-(--page-text)">
                 发布「{publishFamily.name}」新版本
+                <InfoTip
+                  content={`基于当前第 ${publishLatest.version} 版克隆评分项与分块，发布后生成第 ${publishLatest.version + 1} 版。`}
+                  label="发布说明"
+                />
               </h2>
-              <p className="mt-1 text-xs leading-5 text-secondary">
-                基于当前第 {publishLatest.version} 版克隆评分项与分块，发布后生成第{" "}
-                {publishLatest.version + 1} 版。
-              </p>
             </div>
 
-            <div className="surface-warm-soft space-y-1 rounded-xl border p-3 text-xs leading-5">
-              <p className="font-bold">历史评分仍保留旧版本，不会被改写</p>
-              <p>
-                新版本只影响之后新录入的评分记录；已保存的旧记录仍按原版本分项、分档线与预警线展示。
-              </p>
+            <div className="surface-warm-soft rounded-xl border p-2.5 text-xs leading-5">
+              仅影响之后新录入的评分，旧记录按原版本展示。
             </div>
 
             {publishError && (
@@ -1024,7 +1004,7 @@ export default function SettingsRubricsPage() {
                     htmlFor="publish-alert-threshold"
                     className="mb-1.5 block text-sm font-medium text-secondary"
                   >
-                    预警得分率线（0–100）
+                    预警线%
                   </label>
                   <input
                     id="publish-alert-threshold"
@@ -1032,15 +1012,16 @@ export default function SettingsRubricsPage() {
                     min={0}
                     max={100}
                     step={0.5}
+                    placeholder="0–100"
                     value={publishForm.alertThresholdPct}
                     onChange={(event) =>
                       setPublishForm({ ...publishForm, alertThresholdPct: event.target.value })
                     }
-                    className="input-refined h-11 w-full px-3 text-sm tabular-nums"
+                    className="input-refined h-10 w-full px-3 text-sm tabular-nums"
                   />
                 </div>
                 <SelectField
-                  label="公开展示模式"
+                  label="展示模式"
                   value={publishForm.publicMode}
                   onChange={(event) =>
                     setPublishForm({ ...publishForm, publicMode: event.target.value })
@@ -1057,9 +1038,12 @@ export default function SettingsRubricsPage() {
 
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-secondary">分档线设置</span>
-                  <span className="text-[11px] text-muted">
-                    当前按{gradeModeLabel(publishLatest.gradeMode)}，下限分数从高到低展示
+                  <span className="flex items-center gap-1 text-xs font-bold text-secondary">
+                    分档线
+                    <InfoTip
+                      content={`当前按${gradeModeLabel(publishLatest.gradeMode)}，下限分数从高到低展示。`}
+                      label="分档线说明"
+                    />
                   </span>
                 </div>
                 <div className="space-y-2">
@@ -1075,7 +1059,7 @@ export default function SettingsRubricsPage() {
                             htmlFor={`publish-band-min-${index}`}
                             className="mb-1 block text-[11px] font-semibold text-secondary"
                           >
-                            下限分数
+                            下限
                           </label>
                           <input
                             id={`publish-band-min-${index}`}
@@ -1096,7 +1080,7 @@ export default function SettingsRubricsPage() {
                             htmlFor={`publish-band-label-${index}`}
                             className="mb-1 block text-[11px] font-semibold text-secondary"
                           >
-                            档位名称
+                            档位
                             {baseBand?.publicTier
                               ? ` · 新师端阶梯：${displayGrowthTierLabel(baseBand?.publicTier)}`
                               : ""}
