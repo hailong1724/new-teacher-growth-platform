@@ -55,6 +55,13 @@ import {
   deactivateTeacherAccount,
   ensureNewTeacherAccount,
 } from "@/lib/teacher-account";
+import {
+  buildPublicGrowthForTeacher,
+  buildStaffGrowthExtras,
+  isNewTeacherOnlyViewer,
+  sanitizeTeacherProfileForNewTeacher,
+} from "@/lib/teacher-growth-board";
+import type { RubricPublicMode } from "@/lib/rubric-template";
 
 export async function GET(
   _req: NextRequest,
@@ -65,7 +72,9 @@ export async function GET(
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const { id } = await context.params;
-    const [teacher, config, moduleFlags] = await Promise.all([
+    const onlyNewTeacherViewer = isNewTeacherOnlyViewer(user);
+    const canViewQualityDetail = userHasPermission(user, "view_quality_inspection_detail");
+    const [teacher, config, moduleFlags, rehearsalBindings] = await Promise.all([
       prisma.teacherProfile.findUnique({
         where: { id },
         include: {
@@ -79,7 +88,10 @@ export async function GET(
           finalExams: { orderBy: { createdAt: "desc" } },
           careerEvents: { where: { kind: "归属变更", NOT: { priorProject: "" } },
             orderBy: { createdAt: "desc" }, select: { kind: true, createdAt: true, project: true, priorProject: true } },
-          mentorshipLogs: { orderBy: { logDate: "desc" } },
+          mentorshipLogs: {
+            orderBy: { logDate: "desc" },
+            include: { templateVersion: { include: { family: true } } },
+          },
           teachingMetrics: { orderBy: { period: "desc" } },
           probationReview: true,
           churnRecord: true,
@@ -96,6 +108,16 @@ export async function GET(
           onboardingRedemptions: { orderBy: { createdAt: "desc" } },
           observationTasks: { orderBy: { createdAt: "desc" } },
           contestScores: { orderBy: { createdAt: "desc" } },
+          qualityInspectionRecords: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              session: {
+                include: {
+                  templateVersion: { include: { family: true } },
+                },
+              },
+            },
+          },
         },
       }),
       prisma.systemConfig.findUnique({ where: { id: "default" }, select: {
@@ -104,6 +126,10 @@ export async function GET(
       prisma.systemConfig.findUnique({
         where: { id: "module_flags" },
         select: { teachingResourcesJson: true },
+      }),
+      prisma.rubricDefaultBinding.findMany({
+        where: { scene: "rehearsal" },
+        include: { templateVersion: { include: { family: true } } },
       }),
     ]);
     if (!teacher) {
@@ -115,6 +141,17 @@ export async function GET(
     }
 
     const self = isSelfTeacherProfile(user, teacher);
+    const rehearsalTemplate =
+      rehearsalBindings.find((b) => b.project === teacher.project)?.templateVersion ??
+      rehearsalBindings.find((b) => b.project === "")?.templateVersion ??
+      null;
+    const publicMode = (rehearsalTemplate?.publicMode ?? undefined) as RubricPublicMode | undefined;
+    const publicGrowth = buildPublicGrowthForTeacher({
+      mentorshipLogs: teacher.mentorshipLogs as never,
+      qualityInspectionRecords: teacher.qualityInspectionRecords as never,
+      templateVersion: rehearsalTemplate as never,
+      rubricPublicMode: publicMode,
+    });
     const rawMonths = teacher.teachingMetrics;
     teacher.teachingMetrics = reportedMonths(rawMonths, businessDate());
     let pendingMonthReports = !self && permitsProject(user, "manage_metrics", teacher.project) &&
@@ -181,10 +218,7 @@ export async function GET(
     const threshold = teacher.cohort?.pointsThreshold ?? config?.pointsThreshold ?? 50;
     const dynamicWeeks = resolveDynamicOnboardWeeks(teacher);
 
-    const isOnlyNewTeacher =
-      userHasRole(user, "new_teacher") &&
-      !userHasPermission(user, "record_mentorship") &&
-      !userHasPermission(user, "manage_teachers");
+    const isOnlyNewTeacher = onlyNewTeacherViewer;
 
     const mentorScores = teacher.mentorshipLogs
       .map((l) => l.score)
@@ -252,7 +286,13 @@ export async function GET(
       };
     }
 
-    const { careerEvents, handoffReceipts, practiceEvents, ...dossierTeacher } = teacher;
+    const {
+      careerEvents,
+      handoffReceipts,
+      practiceEvents,
+      qualityInspectionRecords: _qualityInspectionRecords,
+      ...dossierTeacher
+    } = teacher;
     const recipient = handoffReceipts.length ? await onlineMentor(prisma,teacher) : null;
     const { finalExams, blindReviewLocked } = reviewFor(user, teacher);
     const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && canAccessTeacher(user, { id, project: teacher.project }) &&
@@ -264,6 +304,81 @@ export async function GET(
       ? buildTerminalDossier(teacher, teacher.cohort?.name ?? "当前批次",changedAt) : null;
     const training=terminalDossier?.status==="current" ? trainingEvidence(teacher,changedAt) : null;
 
+    const baseTeacherView = selfTeacherProfile(user, {
+      growthEvidence: growthEvidence({ ...teacher, handoffReceipts: handoffReceipts.filter(r => r.actorId === recipient) }, businessDate()),
+      examFeedback: personalExamFeedback(user, teacher),
+      ...sanitizeTeacherForRole(
+        {
+          ...hideOwnHandoffNotes(user, dossierTeacher),
+          pendingMonthReports,
+          finalExams,
+          contestScores: teacher.contestScores.map(s => judgeView(s, user.id)),
+          onboardingSummary,
+          canWithdrawOffer, offerReviewReason: offerReason, withdrawalBlock,
+          offerWithdrawal: withdrawal && {
+            date: businessDate(withdrawal.createdAt), recordedBy: withdrawal.operatorName, reason: withdrawal.detail,
+          },
+          hasActiveCamp: teacher.onboardingEnrollments.some(e => e.status === "在营" && e.camp.status === "进行中"),
+          onboardWeeks: dynamicWeeks,
+          mentorshipLogs: safeLogs,
+          supportTickets: visibleTickets,
+          ...(isOnlyNewTeacher ? {} : { radarMentorAvg }),
+        } as unknown as Record<string, unknown>,
+        user.roles,
+        user.permissions
+      ),
+      // 跟写入接口共用项目和实际带教关系。能看档案不代表能代导师提交或修改记录。
+      ...(user.roleProjects ? { projectActions: {
+        trainer: !self && user.roleProjects.trainer.includes(teacher.project),
+        mentor: !self && canMentorTeacher(user, teacher),
+        submit: !self && canMentorTeacher(user, teacher, "submit_probation"),
+        unlock: !self && permitsProject(user, "unlock_locked_records", teacher.project),
+      } } : {}),
+      ...(dossierInteraction ? { dossierInteraction } : {}),
+      ...(terminalDossier?.status==="current" && training ? {
+        terminalDossier:{...terminalDossier,points:training.points,subjectTestScore:training.subject},
+        currentEntry:training.entry,
+      } : terminalDossier ? {terminalDossier} : {}),
+      ...(teacher.probationReview && userHasPermission(user, "approve_probation") && canSuperviseTeacherProject(user, teacher)
+        ? { probationDecisionVersion: probationDecisionVersion(teacher.probationReview) } : {}),
+      id: teacher.id,
+      matchedTrackingBadges: showSensitive
+        ? getTeacherMatchedTrackingBadges(teacher, savedRules, threshold)
+        : [],
+    });
+
+    let responseTeacher: Record<string, unknown>;
+    if (isOnlyNewTeacher) {
+      responseTeacher = sanitizeTeacherProfileForNewTeacher(
+        baseTeacherView as Record<string, unknown>,
+        {
+          publicMode,
+          templateVersion: rehearsalTemplate as never,
+          publicGrowth,
+        }
+      ) as Record<string, unknown>;
+    } else if (self) {
+      responseTeacher = { ...(baseTeacherView as Record<string, unknown>), publicGrowth };
+    } else {
+      const staffExtras = buildStaffGrowthExtras(
+        {
+          id: teacher.id,
+          mentorshipLogs: teacher.mentorshipLogs as never,
+          qualityInspectionRecords: teacher.qualityInspectionRecords as never,
+        },
+        {
+          includeQualityInspectionDetail: canViewQualityDetail,
+          includePushedQualitySummary:
+            canViewQualityDetail || canMentorTeacher(user, teacher),
+        }
+      );
+      responseTeacher = {
+        ...(baseTeacherView as Record<string, unknown>),
+        capabilityProfile: staffExtras.capabilityProfile,
+        qualityInspectionRecords: staffExtras.qualityInspectionRecords,
+      };
+    }
+
     return NextResponse.json({
       // This request already has the four settings the dossier needs. Do not require a second
       // request for all cohorts, templates and admin logs before showing a person's profile.
@@ -274,48 +389,7 @@ export async function GET(
         projects: parseStringListJson(config?.projectsJson),
         probationReviewEnabled: parseModuleFlags(moduleFlags?.teachingResourcesJson).probationReview,
       },
-      teacher: selfTeacherProfile(user, {
-        growthEvidence: growthEvidence({ ...teacher, handoffReceipts: handoffReceipts.filter(r => r.actorId === recipient) }, businessDate()),
-        examFeedback: personalExamFeedback(user, teacher),
-        ...sanitizeTeacherForRole(
-          {
-            ...hideOwnHandoffNotes(user, dossierTeacher),
-            pendingMonthReports,
-            finalExams,
-            contestScores: teacher.contestScores.map(s => judgeView(s, user.id)),
-            onboardingSummary,
-            canWithdrawOffer, offerReviewReason: offerReason, withdrawalBlock,
-            offerWithdrawal: withdrawal && {
-              date: businessDate(withdrawal.createdAt), recordedBy: withdrawal.operatorName, reason: withdrawal.detail,
-            },
-            hasActiveCamp: teacher.onboardingEnrollments.some(e => e.status === "在营" && e.camp.status === "进行中"),
-            onboardWeeks: dynamicWeeks,
-            mentorshipLogs: safeLogs,
-            supportTickets: visibleTickets,
-            radarMentorAvg,
-          } as unknown as Record<string, unknown>,
-          user.roles,
-          user.permissions
-        ),
-        // 跟写入接口共用项目和实际带教关系。能看档案不代表能代导师提交或修改记录。
-        ...(user.roleProjects ? { projectActions: {
-          trainer: !self && user.roleProjects.trainer.includes(teacher.project),
-          mentor: !self && canMentorTeacher(user, teacher),
-          submit: !self && canMentorTeacher(user, teacher, "submit_probation"),
-          unlock: !self && permitsProject(user, "unlock_locked_records", teacher.project),
-        } } : {}),
-        ...(dossierInteraction ? { dossierInteraction } : {}),
-        ...(terminalDossier?.status==="current" && training ? {
-          terminalDossier:{...terminalDossier,points:training.points,subjectTestScore:training.subject},
-          currentEntry:training.entry,
-        } : terminalDossier ? {terminalDossier} : {}),
-        ...(teacher.probationReview && userHasPermission(user, "approve_probation") && canSuperviseTeacherProject(user, teacher)
-          ? { probationDecisionVersion: probationDecisionVersion(teacher.probationReview) } : {}),
-        id: teacher.id,
-        matchedTrackingBadges: showSensitive
-          ? getTeacherMatchedTrackingBadges(teacher, savedRules, threshold)
-          : [],
-      }),
+      teacher: responseTeacher,
     });
   } catch (err) {
     console.error("GET /api/teachers/[id] error:", err);

@@ -1,5 +1,5 @@
 import { attendanceDate, correctionBlock, participationLabel } from "@/lib/camp-attendance";
-import { businessDate } from "@/lib/retention";
+import { businessDate, isCalendarDate } from "@/lib/retention";
 import { withRoleProjects } from "@/lib/role-project-store";
 import { permitsProject, confirmedScope } from "@/lib/role-projects";
 import { contestMark, judgeView } from "@/lib/judge-review";
@@ -29,6 +29,7 @@ import {
 const ELIGIBLE_STAGES = ["待入职", "岗前培训中", "项目试用期", "独立阶段"];
 
 const ATTENDANCE_STATUSES = ["待签到", "已签到", "请假", "缺勤"];
+const DAILY_ATTENDANCE_STATUSES = ["出勤", "请假", "迟到", "缺勤"];
 
 class ActionError extends Error {
   status: number;
@@ -147,7 +148,7 @@ export async function GET(req: NextRequest) {
 
     const campIdParam = req.nextUrl.searchParams.get("campId") || "";
 
-    const [camps, allTeachers, allEnrollments, allPointLogs, allRedemptions, allObservations, allContestScores] =
+    const [camps, allTeachers, allEnrollments, allPointLogs, allRedemptions, allObservations, allContestScores, allDailyRecords] =
       await Promise.all([
         prisma.onboardingCamp.findMany({ orderBy: { startDate: "desc" } }),
         prisma.teacherProfile.findMany(),
@@ -158,6 +159,7 @@ export async function GET(req: NextRequest) {
         prisma.onboardingRedemption.findMany({ orderBy: { createdAt: "desc" } }),
         prisma.observationTask.findMany({ orderBy: { createdAt: "desc" } }),
         prisma.contestScore.findMany({ orderBy: { createdAt: "desc" } }),
+        prisma.onboardingDailyRecord.findMany({ orderBy: [{ trainingDate: "desc" }, { createdAt: "desc" }] }),
       ]);
 
     const activeCamp =
@@ -183,6 +185,9 @@ export async function GET(req: NextRequest) {
         );
         const scores = allContestScores.filter(
           (s) => s.campId === e.campId && s.teacherId === e.teacherId
+        );
+        const dailyRecords = allDailyRecords.filter(
+          (r) => r.campId === e.campId && r.teacherId === e.teacherId
         );
 
         const totalEarned = logs.reduce((sum, l) => sum + l.points, 0);
@@ -220,6 +225,7 @@ export async function GET(req: NextRequest) {
           confirmedObservations,
           avgContestScore,
           contestAwards,
+          dailyRecords,
         };
       });
 
@@ -294,6 +300,10 @@ export async function GET(req: NextRequest) {
       contestScores: allContestScores
         .filter((s) => visible(s.teacherId, s.campId))
         .map((s) => ({ ...judgeView(s, user.id), teacherName: teacherMap.get(s.teacherId)?.name || "" })),
+      dailyRecords: allDailyRecords
+        .filter((r) => visible(r.teacherId, r.campId))
+        .map((r) => ({ ...r, teacherName: teacherMap.get(r.teacherId)?.name || "" })),
+      view: req.nextUrl.searchParams.get("view") || "default",
       redemptionCatalog: ONBOARDING_REDEMPTION_CATALOG,
       redemptionWindows: DEFAULT_REDEMPTION_WINDOWS,
     });
@@ -904,6 +914,67 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ score: judgeView(score, user.id) }, { status: 201 });
     }
 
+    // ---- upsert_daily_record ----
+    if (action === "upsert_daily_record") {
+      const campId = String(body.campId || "");
+      const teacherId = String(body.teacherId || "");
+      const trainingDate = String(body.trainingDate || "").trim();
+      const attendanceStatus = String(body.attendanceStatus || "").trim();
+      const dailyComment =
+        typeof body.dailyComment === "string" ? body.dailyComment.trim() : "";
+      if (!campId || !teacherId) {
+        return NextResponse.json({ error: "缺少营期或新师信息" }, { status: 400 });
+      }
+      if (!isCalendarDate(trainingDate)) {
+        return NextResponse.json({ error: "请填写有效的培训日期" }, { status: 400 });
+      }
+      if (!DAILY_ATTENDANCE_STATUSES.includes(attendanceStatus)) {
+        return NextResponse.json({ error: "每日出勤状态不合法" }, { status: 400 });
+      }
+      if (dailyComment.length > 500) {
+        return NextResponse.json({ error: "每日评语请控制在 500 字以内" }, { status: 400 });
+      }
+      const camp = await prisma.onboardingCamp.findUnique({ where: { id: campId } });
+      if (!camp) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
+      const teacher = await prisma.teacherProfile.findUnique({ where: { id: teacherId } });
+      if (!teacher) return NextResponse.json({ error: "新师档案不存在" }, { status: 404 });
+      const isMentor =
+        userHasPermission(user, "record_mentorship") && canMentorTeacher(user, teacher);
+      const canManageDaily =
+        canManage || isMentor || userHasPermission(user, "manage_teachers");
+      if (!canManageDaily) {
+        return NextResponse.json({ error: "无权维护岗前训练营每日记录" }, { status: 403 });
+      }
+      if (canManage && !isMentor && !canAccessTeacher(user, teacher, "manage_onboarding_camp")) {
+        return NextResponse.json({ error: "无权维护该新师的每日记录" }, { status: 403 });
+      }
+      const enrollment = await prisma.onboardingEnrollment.findUnique({
+        where: { uniqueKey: `${campId}_${teacherId}` },
+      });
+      if (!enrollment || enrollment.status === PREHIRE_BOOKING_CANCELLED) {
+        return NextResponse.json({ error: "该新师尚未入营" }, { status: 404 });
+      }
+      const dailyRecord = await prisma.onboardingDailyRecord.upsert({
+        where: {
+          campId_teacherId_trainingDate: { campId, teacherId, trainingDate },
+        },
+        update: {
+          attendanceStatus,
+          dailyComment,
+          recordedBy: user.name,
+        },
+        create: {
+          campId,
+          teacherId,
+          trainingDate,
+          attendanceStatus,
+          dailyComment,
+          recordedBy: user.name,
+        },
+      });
+      return NextResponse.json({ dailyRecord, record: dailyRecord });
+    }
+
     return NextResponse.json({ error: "不支持的操作类型" }, { status: 400 });
   } catch (err) {
     if (err instanceof ActionError) {
@@ -1078,20 +1149,22 @@ export async function DELETE(req: NextRequest) {
       }
       const camp = await prisma.onboardingCamp.findUnique({ where: { id } });
       if (!camp) return NextResponse.json({ error: "营期不存在" }, { status: 404 });
-      const [enrollCount, logCount, redemptionCount, observationCount, contestCount] =
+      const [enrollCount, logCount, redemptionCount, observationCount, contestCount, dailyCount] =
         await Promise.all([
           prisma.onboardingEnrollment.count({ where: { campId: id } }),
           prisma.onboardingPointLog.count({ where: { campId: id } }),
           prisma.onboardingRedemption.count({ where: { campId: id } }),
           prisma.observationTask.count({ where: { campId: id } }),
           prisma.contestScore.count({ where: { campId: id } }),
+          prisma.onboardingDailyRecord.count({ where: { campId: id } }),
         ]);
       if (
         enrollCount > 0 ||
         logCount > 0 ||
         redemptionCount > 0 ||
         observationCount > 0 ||
-        contestCount > 0
+        contestCount > 0 ||
+        dailyCount > 0
       ) {
         return NextResponse.json(
           { error: "该营期已有营员、积分、兑换、听课或赛课数据，禁止删除；请先清空或走结营归档" },
