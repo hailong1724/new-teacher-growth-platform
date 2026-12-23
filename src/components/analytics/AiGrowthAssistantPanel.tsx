@@ -6,6 +6,21 @@ import { BentoCard, SegmentedTabs, StatusBadge } from "@/components/ui/Primitive
 
 type PersonScope = "全部档案" | "在职新师" | "已离职新师";
 
+type GroupComparison = {
+  key: string;
+  label: string;
+  total: number;
+  suppressedCount: number;
+  rows: Array<{
+    label: string;
+    count: number;
+    allowed: boolean;
+    suppressed: boolean;
+    startedRate: number | null;
+    regularizedRate: number | null;
+  }>;
+};
+
 type InsightResult = {
   mode?: string;
   modeLabel?: string;
@@ -16,13 +31,37 @@ type InsightResult = {
   suggestions?: string[];
   metrics?: Record<string, number | string | null>;
   scopeNote?: string;
+  insufficientSample?: boolean;
+  insufficientSampleNote?: string;
+  minGroupSize?: number;
+  groupComparisons?: GroupComparison[];
+  populationMeta?: {
+    totalCount?: number;
+    count?: number;
+    filters?: Record<string, unknown>;
+  };
 };
+
+export interface AiGrowthAssistantPanelProps {
+  project: string;
+  cohortId?: string;
+  cohortName?: string;
+  startDate?: string;
+  endDate?: string;
+  scope?: string;
+}
 
 const PERSON_SCOPES: ReadonlyArray<PersonScope> = [
   "全部档案",
   "在职新师",
   "已离职新师",
 ];
+
+const SCOPE_LABELS: Record<string, string> = {
+  all_onboarded: "全部已入职新师",
+  closed_only: "只看已有结果",
+  full_lifecycle: "含职前全部新师",
+};
 
 const QUICK_QUESTIONS: ReadonlyArray<{ label: string; intent: string }> = [
   { label: "当前新师带教与授课进展如何？", intent: "teaching_progress" },
@@ -58,7 +97,14 @@ function scopeStatus(scope: PersonScope) {
   return scope === "全部档案" ? "全部" : scope;
 }
 
-export function AiGrowthAssistantPanel({ project }: { project: string }) {
+export function AiGrowthAssistantPanel({
+  project,
+  cohortId = "全部",
+  cohortName = "",
+  startDate = "",
+  endDate = "",
+  scope = "all_onboarded",
+}: AiGrowthAssistantPanelProps) {
   const [personScope, setPersonScope] = useState<PersonScope>("全部档案");
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
@@ -68,6 +114,13 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
   const [lastPrompt, setLastPrompt] = useState("");
   const requestSeq = useRef(0);
   const projectLabel = project && project !== "全部" ? project : "全部项目";
+  const normalizedScope = scope && scope in SCOPE_LABELS ? scope : "all_onboarded";
+  const scopeLabel = SCOPE_LABELS[normalizedScope] ?? normalizedScope;
+  const cohortLabel =
+    cohortId && cohortId !== "全部" ? cohortName || cohortId : "全部职前批次";
+  const dateLabel =
+    startDate || endDate ? `${startDate || "不限"} 至 ${endDate || "不限"}` : "不限日期";
+  const cohortParam = cohortId && cohortId !== "全部" ? cohortId : "全部";
 
   useEffect(() => {
     requestSeq.current += 1;
@@ -76,7 +129,7 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
     setEmptyHint("");
     setLastPrompt("");
     setLoading(false);
-  }, [project, personScope]);
+  }, [project, cohortId, startDate, endDate, scope, personScope]);
 
   const runInsight = async (text: string, intent?: string) => {
     const prompt = String(text ?? "").trim();
@@ -96,8 +149,12 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
         headers: { "Content-Type": "application/json" },
         signal: AbortSignal.timeout(20000),
         body: JSON.stringify({
-          scope: "analytics",
+          scope: normalizedScope,
+          populationScope: normalizedScope,
           project: project || "全部",
+          cohortId: cohortParam,
+          startDate: startDate || "",
+          endDate: endDate || "",
           statusFilter: scopeStatus(personScope),
           question: prompt,
           ...(intent ? { intent } : {}),
@@ -133,6 +190,28 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
     ? Object.entries(result.metrics).filter(([key]) => key in METRIC_META)
     : [];
   const modeLabel = result?.modeLabel || "基于系统记录自动汇总";
+  const minGroupSize = result?.minGroupSize ?? 5;
+  const populationCount =
+    typeof result?.populationMeta?.count === "number" ? result.populationMeta.count : null;
+  const hasSuppressedGroup = (result?.groupComparisons ?? []).some(
+    (group) => group.suppressedCount > 0
+  );
+  const resultText = [
+    result?.summary,
+    result?.scopeNote,
+    result?.insufficientSampleNote,
+    ...(result?.highlights ?? []),
+  ]
+    .filter((text): text is string => typeof text === "string" && text.trim().length > 0)
+    .join(" ");
+  const mentionsInsufficientSample =
+    /不足\s*5\s*人|各满\s*5\s*人|双边.{0,6}不足|人数不足/.test(resultText);
+  const insufficientSample =
+    Boolean(result) &&
+    (result?.insufficientSample === true ||
+      mentionsInsufficientSample ||
+      hasSuppressedGroup ||
+      (populationCount !== null && populationCount < minGroupSize * 2));
 
   return (
     <BentoCard className="min-w-0 space-y-4" ariaLabel="成长分析助手">
@@ -143,7 +222,7 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
             成长分析助手
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-secondary">
-            按项目与人员范围汇总带教、授课和离职记录，选取快捷问题或输入中文问题即可查看分析。
+            按当前项目、职前培训批次、日期与统计范围汇总带教、授课和离职记录，选取快捷问题或输入中文问题即可查看分析。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -160,6 +239,28 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
         </div>
       </div>
 
+      <div
+        className="surface-subtle flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border px-3 py-2 text-xs text-secondary"
+        aria-label="当前生效筛选条件"
+      >
+        <span className="font-bold text-(--page-text)">当前生效筛选</span>
+        <span>
+          项目：<strong className="text-(--page-text)">{projectLabel}</strong>
+        </span>
+        <span>
+          职前培训批次：<strong className="text-(--page-text)">{cohortLabel}</strong>
+        </span>
+        <span>
+          日期：<strong className="text-(--page-text)">{dateLabel}</strong>
+        </span>
+        <span>
+          统计范围：<strong className="text-(--page-text)">{scopeLabel}</strong>
+        </span>
+        <span>
+          人员范围：<strong className="text-(--page-text)">{personScope}</strong>
+        </span>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SegmentedTabs<PersonScope>
           size="sm"
@@ -169,7 +270,7 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
           options={PERSON_SCOPES.map((item) => ({ value: item, label: item }))}
         />
         <span className="text-xs text-secondary">
-          当前项目范围：<strong className="text-(--page-text)">{projectLabel}</strong>
+          筛选条件变化后请重新提问，分析结论只对应当前条件。
         </span>
       </div>
 
@@ -249,6 +350,15 @@ export function AiGrowthAssistantPanel({ project }: { project: string }) {
               </p>
             )}
           </div>
+
+          {insufficientSample && (
+            <p
+              role="status"
+              className="surface-subtle rounded-xl border p-3 text-xs leading-relaxed text-secondary"
+            >
+              当前分组与对照各满 5 人时才展示比率对比，保护个人隐私
+            </p>
+          )}
 
           {metricEntries.length > 0 && (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">

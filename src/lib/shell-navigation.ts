@@ -24,11 +24,13 @@ const EXECUTIVE_DASHBOARD_ROLES = new Set([
   "principal",
   "director",
   "teaching_center_mgr",
+  "project_manager",
+  "project_supervisor",
 ]);
 
 /**
  * 首页导航称呼与实际落地内容对齐：
- * - 高层管理者（校长/总监/教管经理）看到的是全局「新师数据看板」；
+ * - 高层与项目管理者（校长/总监/教管经理/项目经理/项目主管）看到的是全局「新师数据看板」；
  * - 一线主管与专员看到的是各自的「今日工作台」。
  */
 export function homeNavLabel(roles: readonly string[]): string {

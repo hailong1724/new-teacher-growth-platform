@@ -1046,7 +1046,14 @@ export default function AnalyticsPage() {
         </BentoCard>
       )}
 
-      <AiGrowthAssistantPanel project={projectFilter} />
+      <AiGrowthAssistantPanel
+        project={projectFilter}
+        cohortId={cohortFilter}
+        cohortName={data.filters?.cohorts.find((c) => c.id === cohortFilter)?.name ?? ""}
+        startDate={startDate}
+        endDate={endDate}
+        scope={scope}
+      />
 
       {view === "hiring" && <HiringPortraitPanel key={projectFilter} projectFilter={projectFilter} />}
 

@@ -2,7 +2,14 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { downloadSheetsAsXlsx } from "@/lib/excel-download";
-import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  FileSpreadsheet,
+  Upload,
+} from "lucide-react";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import { BentoCard, SelectField, SmoothDisclosure, StatusBadge, TactileCheckbox } from "@/components/ui/Primitives";
 import { importedExamResult, type ParsedWorkbookResult } from "@/lib/import-parser-types";
@@ -18,7 +25,12 @@ import {
   planCandidateRow,
   summarizeCandidateBatches,
 } from "@/lib/candidate-import-batch";
-import { type ImportKind } from "@/lib/rbac";
+import { type ImportKind, type PermissionKey } from "@/lib/rbac";
+import { useAuth } from "@/components/AuthContext";
+import {
+  displayInspectionConclusionLabel,
+  displayInspectionRowStatusLabel,
+} from "@/lib/ui-copy";
 
 interface CohortOption {
   id: string;
@@ -34,6 +46,106 @@ export const IMPORT_LABELS: Record<ImportKind, string> = {
   churn: "离职名单",
   draw: "终试抽签表",
   judge: "评委打分表",
+};
+
+const V4_KINDS = [
+  "t1_rehearsal",
+  "t2_parent_meeting",
+  "t3_inspection",
+  "monthly",
+] as const;
+
+type V4Kind = (typeof V4_KINDS)[number];
+
+const V4_KIND_LABELS: Record<V4Kind, string> = {
+  t1_rehearsal: "批磨课互评",
+  t2_parent_meeting: "家长会课检",
+  t3_inspection: "新教师课检",
+  monthly: "新版月报",
+};
+
+const V4_TEMPLATE_FILENAMES: Record<V4Kind, string> = {
+  t1_rehearsal: "批磨课互评表模板.xlsx",
+  t2_parent_meeting: "家长会课检评分表模板.xlsx",
+  t3_inspection: "新教师课检工作簿模板.xlsx",
+  monthly: "月报导入模板.xlsx",
+};
+
+const V4_KIND_PERMISSIONS: Record<V4Kind, PermissionKey[]> = {
+  monthly: ["manage_metrics", "import_data"],
+  t1_rehearsal: ["import_rehearsal_delegate", "import_data"],
+  t2_parent_meeting: ["import_quality_inspection", "import_data"],
+  t3_inspection: ["import_quality_inspection", "import_data"],
+};
+
+const V4_KIND_HINTS: Record<V4Kind, string> = {
+  t1_rehearsal:
+    "批磨课互评表：每位教师的 5 项评分由系统重新计算并校验；表级共同学习心得单独保存在场次，不复制到个人记录。",
+  t2_parent_meeting:
+    "家长会课检评分表：支持下拉档位与总分核对；表格只写「10.22 周四」这类日期时，需在下方确认 4 位年份。",
+  t3_inspection:
+    "新教师课检工作簿：含考核顺序、多评委打分页签与导师反馈；仅填部分分项会标为分项未填齐，需确认是否保留待补。",
+  monthly:
+    "新版月报：标准样表含带班课头数、跑校区数、通勤校区、长续短率、短续长率 5 列，请按标准样表填写后上传。",
+};
+
+const INSPECTION_CONCLUSION_OPTIONS = ["通过", "待复检", "暂未通过", "请假"] as const;
+
+interface V4PreviewRow {
+  sheetName?: string;
+  rowNumber?: number;
+  teacherName?: string;
+  name?: string;
+  judgeName?: string;
+  project?: string;
+  matchedTeacherName?: string;
+  matchedProject?: string;
+  matchedMentorName?: string;
+  matchStatus?: "matched" | "unmatched" | "ambiguous" | "conflict";
+  unmatched?: boolean;
+  matchError?: string;
+  rowStatus?: string;
+  errors?: string[];
+  warnings?: string[];
+  hardErrors?: string[];
+  totalScore?: number | null;
+  scorePct?: number | null;
+  period?: string;
+}
+
+interface V4PreviewResponse {
+  kind: V4Kind;
+  title?: string;
+  sessionDate?: string;
+  inspectionDate?: string;
+  dateRaw?: string;
+  dateText?: string;
+  monthDay?: string;
+  needsYearConfirmation?: boolean;
+  project?: string;
+  reviewerName?: string;
+  campus?: string;
+  venue?: string;
+  organizerName?: string;
+  sessionReflection?: string;
+  rows: V4PreviewRow[];
+  matchedCount: number;
+  unmatchedNames?: string[];
+  ambiguousNames?: string[];
+  conflictNames?: string[];
+  errors?: string[];
+  warnings?: string[];
+  skippedBlankSheets: number;
+  skippedSheets?: string[];
+  duplicateSession?: unknown;
+  sessionMatchHint?: string;
+  duplicate?: boolean;
+  sheetName?: string;
+}
+
+type V4RowOverride = {
+  conclusion?: string;
+  isPotentialModel?: boolean;
 };
 
 const CORE_PROJECTS = ["双语故事", "宝贝素养", "科学素养", "人文素养"] as const;
@@ -233,6 +345,43 @@ export function ImportWorkbookPanel({
   const [importMsg, setImportMsg] = useState("");
   const [importErr, setImportErr] = useState("");
   const [importing, setImporting] = useState(false);
+
+  const { can } = useAuth();
+  const v4AllowedKinds = useMemo(
+    () =>
+      V4_KINDS.filter((kind) =>
+        V4_KIND_PERMISSIONS[kind].some((permission) => can(permission))
+      ),
+    [can]
+  );
+  const [v4Kind, setV4Kind] = useState<V4Kind>(() => v4AllowedKinds[0] ?? "t1_rehearsal");
+  const [v4File, setV4File] = useState<File | null>(null);
+  const [v4Preview, setV4Preview] = useState<V4PreviewResponse | null>(null);
+  const [v4PreviewLoading, setV4PreviewLoading] = useState(false);
+  const [v4TemplateLoading, setV4TemplateLoading] = useState(false);
+  const [v4Error, setV4Error] = useState("");
+  const [v4Success, setV4Success] = useState("");
+  const [v4ConfirmedYear, setV4ConfirmedYear] = useState("");
+  const [v4PartialDecision, setV4PartialDecision] = useState<"" | "skip" | "keep">("");
+  const [v4RowOverrides, setV4RowOverrides] = useState<Record<string, V4RowOverride>>({});
+  const [v4ConfirmOpen, setV4ConfirmOpen] = useState(false);
+  const [v4Committing, setV4Committing] = useState(false);
+  const [v4InputKey, setV4InputKey] = useState(0);
+  const v4PreviewSeq = useRef(0);
+  const v4CommitInFlight = useRef(false);
+
+  useEffect(() => {
+    if (v4AllowedKinds.length > 0 && !v4AllowedKinds.includes(v4Kind)) {
+      setV4Kind(v4AllowedKinds[0]);
+    }
+  }, [v4AllowedKinds, v4Kind]);
+
+  useEffect(
+    () => () => {
+      v4PreviewSeq.current += 1;
+    },
+    []
+  );
 
   useEffect(() => {
     let active = true;
@@ -491,6 +640,229 @@ export function ImportWorkbookPanel({
     }
   };
 
+  const resetV4State = () => {
+    v4PreviewSeq.current += 1;
+    setV4File(null);
+    setV4Preview(null);
+    setV4PreviewLoading(false);
+    setV4Error("");
+    setV4Success("");
+    setV4ConfirmedYear("");
+    setV4PartialDecision("");
+    setV4RowOverrides({});
+    setV4ConfirmOpen(false);
+    setV4InputKey((prev) => prev + 1);
+  };
+
+  const handleV4KindChange = (next: V4Kind) => {
+    if (next === v4Kind || v4Committing) return;
+    resetV4State();
+    setV4Kind(next);
+  };
+
+  const handleV4DownloadTemplate = async () => {
+    if (v4TemplateLoading || v4Committing) return;
+    setV4Error("");
+    setV4TemplateLoading(true);
+    try {
+      const response = await fetch(
+        `/api/import/templates?type=${encodeURIComponent(v4Kind)}`,
+        { method: "GET", cache: "no-store" }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        setV4Error(
+          (data && typeof data.error === "string" && data.error) ||
+            "模板下载失败，请稍后重试。"
+        );
+        return;
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const matchedName = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+      const downloadName = matchedName
+        ? decodeURIComponent(matchedName[1])
+        : V4_TEMPLATE_FILENAMES[v4Kind];
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setV4Error("模板下载失败，请检查网络后重试。");
+    } finally {
+      setV4TemplateLoading(false);
+    }
+  };
+
+  const runV4Preview = async (file: File, year?: string) => {
+    const seq = ++v4PreviewSeq.current;
+    setV4PreviewLoading(true);
+    setV4Error("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("kind", v4Kind);
+      if (defaultProject) formData.append("defaultProject", defaultProject);
+      if (year && /^\d{4}$/.test(year.trim())) {
+        formData.append("confirmedYear", year.trim());
+      }
+      const response = await fetch("/api/import/workbooks/preview", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json().catch(() => null);
+      if (seq !== v4PreviewSeq.current) return;
+      if (!response.ok || !data) {
+        setV4Preview(null);
+        setV4Error(
+          (data && typeof data.error === "string" && data.error) ||
+            "无法读取这份表格，请检查文件格式或重新下载模板。"
+        );
+        return;
+      }
+      setV4Preview(data as V4PreviewResponse);
+    } catch {
+      if (seq !== v4PreviewSeq.current) return;
+      setV4Preview(null);
+      setV4Error("无法读取这份表格，请检查网络后重试。");
+    } finally {
+      if (seq === v4PreviewSeq.current) setV4PreviewLoading(false);
+    }
+  };
+
+  const handleV4FileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    if (!file) return;
+    setV4File(file);
+    setV4Preview(null);
+    setV4Error("");
+    setV4Success("");
+    setV4ConfirmedYear("");
+    setV4PartialDecision("");
+    setV4RowOverrides({});
+    setV4ConfirmOpen(false);
+    await runV4Preview(file);
+  };
+
+  const handleV4YearRefresh = async () => {
+    if (!v4File || !v4YearReady || v4PreviewLoading || v4Committing) return;
+    await runV4Preview(v4File, v4ConfirmedYear);
+  };
+
+  const v4Rows = v4Preview?.rows ?? [];
+  const v4Warnings = v4Preview?.warnings ?? [];
+  const v4Errors = v4Preview?.errors ?? [];
+  const v4UnmatchedNames = v4Preview?.unmatchedNames ?? [];
+  const v4AmbiguousNames = v4Preview?.ambiguousNames ?? [];
+  const v4ConflictNames = v4Preview?.conflictNames ?? [];
+  const v4NeedsYear = Boolean(v4Preview?.needsYearConfirmation);
+  const v4YearReady = /^\d{4}$/.test(v4ConfirmedYear.trim());
+  const v4PartialRows =
+    v4Kind === "t3_inspection"
+      ? v4Rows.filter((row) => row.rowStatus === "partial_scored")
+      : [];
+  const v4HardErrors = v4Rows.flatMap((row) => row.hardErrors ?? []);
+  const v4RowErrorItems = v4Rows.flatMap((row) => {
+    const messages = [...(row.hardErrors ?? []), ...(row.errors ?? [])];
+    if (messages.length === 0) return [];
+    const label = `${row.sheetName ?? "表格"}:${row.rowNumber ?? "?"} ${
+      row.matchedTeacherName || row.teacherName || row.name || ""
+    }`.trim();
+    return [{ label, messages }];
+  });
+  const v4UnmatchedTotal =
+    v4UnmatchedNames.length + v4AmbiguousNames.length + v4ConflictNames.length;
+  const v4HasBlockingErrors =
+    v4Kind === "t1_rehearsal" || v4Kind === "t2_parent_meeting"
+      ? v4Errors.length > 0
+      : v4Kind === "t3_inspection"
+        ? v4HardErrors.length > 0 || (v4Errors.length > 0 && v4Rows.length === 0)
+        : false;
+  const v4OverrideCount = Object.values(v4RowOverrides).filter(
+    (item) => Boolean(item.conclusion) || Boolean(item.isPotentialModel)
+  ).length;
+
+  let v4BlockingReason = "";
+  if (!v4Preview || v4Rows.length === 0) {
+    v4BlockingReason = "预览中没有可导入的评分行。";
+  } else if (v4NeedsYear && !v4YearReady) {
+    v4BlockingReason = "表格日期缺少 4 位年份，请先填写年份并确认。";
+  } else if (v4Kind !== "monthly" && v4UnmatchedTotal > 0) {
+    v4BlockingReason = "存在未匹配或需核对的新师姓名，请核对后再提交。";
+  } else if (v4HasBlockingErrors) {
+    v4BlockingReason = "表格存在需要修正的校验错误，请修正后重新上传。";
+  } else if (v4PartialRows.length > 0 && v4PartialDecision === "") {
+    v4BlockingReason = "请先选择分项未填齐行的处理方式。";
+  } else if (v4PartialRows.length > 0 && v4PartialDecision === "skip") {
+    v4BlockingReason =
+      "已选择跳过未填齐行：请先补全分项后重新上传，或改为允许保留待补。";
+  }
+
+  const openV4Confirm = () => {
+    if (v4BlockingReason || v4Committing || !v4Preview) return;
+    setV4Error("");
+    setV4ConfirmOpen(true);
+  };
+
+  const handleV4Commit = async () => {
+    if (!v4Preview || !v4File || v4CommitInFlight.current) return;
+    v4CommitInFlight.current = true;
+    setV4Committing(true);
+    setV4Error("");
+    setV4Success("");
+    try {
+      const formData = new FormData();
+      formData.append("file", v4File);
+      formData.append("kind", v4Kind);
+      if (defaultProject) formData.append("defaultProject", defaultProject);
+      if (v4YearReady) formData.append("confirmedYear", v4ConfirmedYear.trim());
+      formData.append("allowPartialRows", v4PartialDecision === "keep" ? "true" : "false");
+      const overridesPayload: Record<string, V4RowOverride> = {};
+      if (v4Kind === "t2_parent_meeting" || v4Kind === "t3_inspection") {
+        for (const [key, value] of Object.entries(v4RowOverrides)) {
+          const entry: V4RowOverride = {};
+          if (value.conclusion) entry.conclusion = value.conclusion;
+          if (value.isPotentialModel) entry.isPotentialModel = true;
+          if (Object.keys(entry).length > 0) overridesPayload[key] = entry;
+        }
+      }
+      formData.append("rowOverrides", JSON.stringify(overridesPayload));
+      const response = await fetch("/api/import/workbooks/commit", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.success === false) {
+        setV4Error(
+          (data && typeof data.error === "string" && data.error) ||
+            (data && typeof data.message === "string" && data.message) ||
+            "导入失败，请核对表格后重试。"
+        );
+        return;
+      }
+      setV4Success(
+        (data && typeof data.message === "string" && data.message) || "导入完成。"
+      );
+      setV4ConfirmOpen(false);
+      setV4Preview(null);
+      setV4File(null);
+      setV4ConfirmedYear("");
+      setV4PartialDecision("");
+      setV4RowOverrides({});
+      setV4InputKey((prev) => prev + 1);
+      onImported?.();
+    } catch {
+      setV4Error("未收到导入结果，请先核对已有资料，再决定是否重试。");
+    } finally {
+      v4CommitInFlight.current = false;
+      setV4Committing(false);
+    }
+  };
+
   const previewKeys = importType === "judge"
     ? ["姓名", "结果", "评委", "教学内容", "教学形式", "教学状态", "等级"]
     : previewRows.length > 0 ? Object.keys(previewRows[0]).slice(0, 7) : [];
@@ -533,8 +905,493 @@ export function ImportWorkbookPanel({
     </div>
   );
 
+  const v4ConfirmBody = (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="v4-import-confirm-title"
+      className="space-y-3"
+    >
+      <h2 id="v4-import-confirm-title" className="text-base font-extrabold text-(--page-text)">
+        确认导入{V4_KIND_LABELS[v4Kind]}？
+      </h2>
+      <div className="surface-subtle space-y-1 rounded-xl border p-3 text-xs">
+        <div className="break-words">文件：{v4File?.name || "已选文件"}</div>
+        <div>
+          将写入：{v4Rows.length} 行，匹配成功 {v4Preview?.matchedCount ?? 0} 人
+        </div>
+        <div>跳过空白页：{v4Preview?.skippedBlankSheets ?? 0} 个</div>
+        {v4NeedsYear && <div>已确认年份：{v4ConfirmedYear.trim()} 年</div>}
+        {v4Kind === "t3_inspection" && v4PartialRows.length > 0 && (
+          <div>
+            分项未填齐 {v4PartialRows.length} 行：
+            {v4PartialDecision === "keep" ? "允许保留待补" : "本次暂不导入"}
+          </div>
+        )}
+        {v4OverrideCount > 0 && <div>已补充逐行设置：{v4OverrideCount} 行</div>}
+        {v4Warnings.length > 0 && <div>提醒：{v4Warnings.length} 条</div>}
+      </div>
+      <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-secondary">
+        <li>确认后按当前文件与设置写入；重复提交同一份文件不会重复生成场次。</li>
+        {v4Kind === "t1_rehearsal" && (
+          <li>表级共同学习心得只保存在场次，不会复制到新师个人记录。</li>
+        )}
+        {v4Kind === "t3_inspection" && v4PartialRows.length > 0 && v4PartialDecision === "keep" && (
+          <li>分项未填齐的行会标记为待补，不计入均分对比。</li>
+        )}
+        <li>导入后请到对应页面核对记录，如有出入可在页面内更正。</li>
+      </ul>
+      {v4Error && (
+        <div
+          role="alert"
+          className="surface-danger-soft rounded-xl border p-3 text-xs font-semibold"
+        >
+          {v4Error}
+        </div>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        <button
+          type="button"
+          className="btn-secondary text-xs font-semibold"
+          disabled={v4Committing}
+          onClick={() => setV4ConfirmOpen(false)}
+        >
+          返回核对
+        </button>
+        <button
+          type="button"
+          className="btn-primary-glow rounded-xl px-4 py-2 text-xs font-semibold"
+          disabled={v4Committing}
+          onClick={() => void handleV4Commit()}
+        >
+          {v4Committing ? "正在导入…" : "确认导入"}
+        </button>
+      </div>
+    </div>
+  );
+
+  const v4Panel = (
+    <section className="min-w-0 space-y-4" aria-label="V4 专项评分表导入">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 font-extrabold text-(--page-text)">
+            <ClipboardList className="h-5 w-5 shrink-0 text-brand" aria-hidden="true" />
+            <span>V4 专项评分表导入</span>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-secondary">
+            用于批磨课互评、家长会课检、新教师课检与新版月报的标准样表导入：先下载样表填写，上传后预览核对，再确认写入。
+          </p>
+        </div>
+        {v4AllowedKinds.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void handleV4DownloadTemplate()}
+            disabled={v4TemplateLoading || v4Committing}
+            className="btn-secondary cursor-pointer whitespace-nowrap text-xs font-semibold disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {v4TemplateLoading
+              ? "正在生成样表…"
+              : `下载${V4_KIND_LABELS[v4Kind]}标准样表 (.xlsx)`}
+          </button>
+        )}
+      </div>
+
+      {v4AllowedKinds.length === 0 ? (
+        <p className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+          当前账号暂无专项评分表导入权限。
+        </p>
+      ) : (
+        <>
+          <div
+            className="flex flex-wrap gap-2"
+            role="group"
+            aria-label="选择专项评分表类型"
+          >
+            {v4AllowedKinds.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={v4Kind === kind}
+                disabled={v4Committing}
+                onClick={() => handleV4KindChange(kind)}
+                className={`cursor-pointer rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                  v4Kind === kind
+                    ? "surface-brand-soft border-(--brand-color) text-brand"
+                    : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                }`}
+              >
+                {V4_KIND_LABELS[kind]}
+              </button>
+            ))}
+          </div>
+
+          <p className="text-xs leading-relaxed text-secondary">{V4_KIND_HINTS[v4Kind]}</p>
+
+          <label className="surface-brand-soft block cursor-pointer rounded-2xl border-2 border-dashed border-(--brand-color) p-4 text-center transition-colors hover:bg-(--surface-hover) focus-within:ring-2 focus-within:ring-(--brand-color)">
+            <Upload className="mx-auto mb-1.5 h-5 w-5 text-brand" aria-hidden="true" />
+            <div className="break-words text-sm font-bold text-(--page-text)">
+              {v4File
+                ? `已选择：${v4File.name}`
+                : `点击选择${V4_KIND_LABELS[v4Kind]}表格 (.xlsx)`}
+            </div>
+            <div className="mt-1 text-xs text-secondary">
+              支持 .xlsx / .xls，单个文件不超过 10MB。
+            </div>
+            <input
+              key={`v4-${v4Kind}-${v4InputKey}`}
+              type="file"
+              accept=".xlsx,.xls"
+              disabled={v4PreviewLoading || v4Committing}
+              onChange={(event) => void handleV4FileChange(event)}
+              className="sr-only"
+            />
+          </label>
+
+          {v4PreviewLoading && (
+            <p role="status" className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+              正在读取并核对表格，请稍候…
+            </p>
+          )}
+
+          {v4Preview && (
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusBadge tone="brand" label={`匹配成功 ${v4Preview.matchedCount} 人`} />
+                <StatusBadge tone="neutral" label={`共 ${v4Rows.length} 行`} />
+                <StatusBadge
+                  tone="neutral"
+                  label={`跳过空白页 ${v4Preview.skippedBlankSheets} 个`}
+                />
+                {(v4Preview.sessionDate || v4Preview.inspectionDate) && (
+                  <StatusBadge
+                    tone="neutral"
+                    label={`日期：${v4Preview.sessionDate || v4Preview.inspectionDate}`}
+                  />
+                )}
+                {v4Preview.project && (
+                  <StatusBadge tone="neutral" label={`项目：${v4Preview.project}`} />
+                )}
+              </div>
+
+              {(v4Preview.title || v4Preview.sessionMatchHint) && (
+                <div className="surface-subtle space-y-1 rounded-xl border p-3 text-xs text-secondary">
+                  {v4Preview.title && (
+                    <div className="break-words font-semibold text-(--page-text)">
+                      {v4Preview.title}
+                    </div>
+                  )}
+                  {v4Preview.sessionMatchHint && (
+                    <div className="break-words text-(--warm-text)">
+                      {v4Preview.sessionMatchHint}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {v4UnmatchedNames.length > 0 && (
+                <div className="surface-warm-soft space-y-1 rounded-xl border p-3 text-xs" role="status">
+                  <div className="font-bold">
+                    未匹配到新师档案的姓名（{v4UnmatchedNames.length} 个）
+                  </div>
+                  <div className="break-words">{v4UnmatchedNames.join("、")}</div>
+                  {v4Kind !== "monthly" && (
+                    <div>请核对姓名或补充编号后重新上传；存在未匹配姓名时不会写入。</div>
+                  )}
+                </div>
+              )}
+
+              {(v4AmbiguousNames.length > 0 || v4ConflictNames.length > 0) && (
+                <div className="surface-danger-soft space-y-1 rounded-xl border p-3 text-xs" role="alert">
+                  {v4AmbiguousNames.length > 0 && (
+                    <div className="break-words">
+                      重名待核对：{v4AmbiguousNames.join("、")}
+                    </div>
+                  )}
+                  {v4ConflictNames.length > 0 && (
+                    <div className="break-words">
+                      编号与姓名不一致：{v4ConflictNames.join("、")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {v4Kind === "t1_rehearsal" && v4Preview.sessionReflection && (
+                <div className="surface-brand-soft space-y-1 rounded-xl border p-3 text-xs">
+                  <div className="font-bold">
+                    表级共同学习心得（仅保存在场次，不复制到个人记录）
+                  </div>
+                  <p className="whitespace-pre-wrap break-words text-secondary">
+                    {v4Preview.sessionReflection}
+                  </p>
+                </div>
+              )}
+
+              {v4Warnings.length > 0 && (
+                <div className="surface-warm-soft space-y-1 rounded-xl border p-3 text-xs" role="status">
+                  <div className="font-bold">提醒（{v4Warnings.length} 条）</div>
+                  <ul className="list-disc space-y-1 pl-4 text-secondary">
+                    {v4Warnings.map((message, idx) => (
+                      <li key={idx} className="break-words">
+                        {message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {(v4Errors.length > 0 || v4RowErrorItems.length > 0) && (
+                <div className="surface-danger-soft space-y-1 rounded-xl border p-3 text-xs" role="alert">
+                  <div className="font-bold">需要修正的错误</div>
+                  {v4Errors.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-4">
+                      {v4Errors.slice(0, 20).map((message, idx) => (
+                        <li key={idx} className="break-words">
+                          {message}
+                        </li>
+                      ))}
+                      {v4Errors.length > 20 && (
+                        <li>另有 {v4Errors.length - 20} 条未显示。</li>
+                      )}
+                    </ul>
+                  )}
+                  {v4RowErrorItems.length > 0 && (
+                    <ul className="space-y-1">
+                      {v4RowErrorItems.slice(0, 20).map((item, idx) => (
+                        <li key={idx} className="break-words">
+                          <strong>{item.label}</strong>：{item.messages.join("；")}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {v4NeedsYear && (
+                <div className="surface-warm-soft space-y-2 rounded-xl border p-3 text-xs">
+                  <div className="break-words font-bold">
+                    表格日期「
+                    {v4Preview.dateText || v4Preview.dateRaw || v4Preview.monthDay || "未识别"}
+                    」缺少 4 位年份，请确认后再导入
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div>
+                      <label
+                        htmlFor="v4-confirmed-year"
+                        className="mb-1 block font-semibold text-secondary"
+                      >
+                        4 位年份
+                      </label>
+                      <input
+                        id="v4-confirmed-year"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={v4ConfirmedYear}
+                        disabled={v4Committing}
+                        onChange={(event) => setV4ConfirmedYear(event.target.value)}
+                        placeholder="例如 2026"
+                        className="input-refined w-28 px-3 py-1.5 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary text-xs font-semibold"
+                      disabled={!v4YearReady || v4PreviewLoading || v4Committing || !v4File}
+                      onClick={() => void handleV4YearRefresh()}
+                    >
+                      按此年份刷新预览
+                    </button>
+                  </div>
+                  {!v4YearReady && (
+                    <p className="text-secondary">请填写 4 位年份（如 2026）；未确认前不会写入。</p>
+                  )}
+                </div>
+              )}
+
+              {v4Kind === "t3_inspection" && v4PartialRows.length > 0 && (
+                <div className="surface-warm-soft space-y-2 rounded-xl border p-3 text-xs">
+                  <div className="font-bold">
+                    发现 {v4PartialRows.length} 行仅填写部分分项评分（分项未填齐）
+                  </div>
+                  <ul className="list-disc space-y-1 pl-4 text-secondary">
+                    {v4PartialRows.slice(0, 20).map((row) => (
+                      <li
+                        key={`${row.sheetName}:${row.rowNumber}`}
+                        className="break-words"
+                      >
+                        {row.sheetName}:{row.rowNumber}{" "}
+                        {row.matchedTeacherName || row.teacherName || row.name || ""}
+                      </li>
+                    ))}
+                    {v4PartialRows.length > 20 && (
+                      <li>另有 {v4PartialRows.length - 20} 行未显示。</li>
+                    )}
+                  </ul>
+                  <div
+                    role="group"
+                    aria-label="分项未填齐行的处理方式"
+                    className="flex flex-wrap gap-2"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={v4PartialDecision === "keep"}
+                      disabled={v4Committing}
+                      onClick={() => setV4PartialDecision("keep")}
+                      className={`cursor-pointer rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        v4PartialDecision === "keep"
+                          ? "surface-brand-soft border-(--brand-color) text-brand"
+                          : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                      }`}
+                    >
+                      允许保留待补并继续导入
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={v4PartialDecision === "skip"}
+                      disabled={v4Committing}
+                      onClick={() => setV4PartialDecision("skip")}
+                      className={`cursor-pointer rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                        v4PartialDecision === "skip"
+                          ? "surface-brand-soft border-(--brand-color) text-brand"
+                          : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+                      }`}
+                    >
+                      跳过未填齐行（补全后再传）
+                    </button>
+                  </div>
+                  <p className="text-secondary">
+                    保留待补后，这些行会标记为分项未填齐，不计入均分对比；选择跳过则本次暂不导入。
+                  </p>
+                </div>
+              )}
+
+              {(v4Kind === "t2_parent_meeting" || v4Kind === "t3_inspection") &&
+                v4Rows.length > 0 && (
+                  <div className="surface-subtle space-y-2 rounded-xl border p-3">
+                    <div className="text-sm font-bold text-(--page-text)">
+                      逐行补充结论与潜力标杆（可选）
+                    </div>
+                    <p className="text-xs text-secondary">
+                      按「页签:行号」为每行补选结构化结论或标记潜力标杆；不选择时保持表格原始内容。
+                    </p>
+                    <ul className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                      {v4Rows.map((row) => {
+                        const key = `${row.sheetName}:${row.rowNumber}`;
+                        const override = v4RowOverrides[key] ?? {};
+                        return (
+                          <li
+                            key={key}
+                            className="min-w-0 space-y-2 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                              <span className="min-w-0 break-words font-bold text-(--page-text)">
+                                {row.matchedTeacherName || row.teacherName || row.name || "未命名"}
+                                {row.judgeName ? ` · 评委 ${row.judgeName}` : ""}
+                              </span>
+                              <span className="flex flex-wrap items-center gap-1">
+                                <StatusBadge tone="neutral" label={key} />
+                                <StatusBadge
+                                  tone={row.rowStatus === "partial_scored" ? "warm" : "neutral"}
+                                  label={displayInspectionRowStatusLabel(row.rowStatus)}
+                                />
+                              </span>
+                            </div>
+                            {row.matchError && (
+                              <p className="break-words text-xs text-(--warm-text)">
+                                {row.matchError}
+                              </p>
+                            )}
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <SelectField
+                                label="课检结论"
+                                value={override.conclusion ?? ""}
+                                disabled={v4Committing}
+                                onChange={(event) => {
+                                  const value = event.target.value;
+                                  setV4RowOverrides((prev) => ({
+                                    ...prev,
+                                    [key]: { ...prev[key], conclusion: value },
+                                  }));
+                                }}
+                                className="text-xs font-semibold"
+                              >
+                                <option value="">不设置</option>
+                                {INSPECTION_CONCLUSION_OPTIONS.map((option) => (
+                                  <option key={option} value={option}>
+                                    {displayInspectionConclusionLabel(option)}
+                                  </option>
+                                ))}
+                              </SelectField>
+                              <label className="flex cursor-pointer items-center gap-2 self-end rounded-xl border border-(--border-subtle) bg-(--surface-subtle) px-3 py-2 text-xs font-semibold">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(override.isPotentialModel)}
+                                  disabled={v4Committing}
+                                  onChange={(event) => {
+                                    const checked = event.target.checked;
+                                    setV4RowOverrides((prev) => ({
+                                      ...prev,
+                                      [key]: { ...prev[key], isPotentialModel: checked },
+                                    }));
+                                  }}
+                                  className="size-4 accent-(--brand-color)"
+                                />
+                                <span>潜力标杆</span>
+                              </label>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+
+              {v4BlockingReason && (
+                <p
+                  role="status"
+                  className="surface-warm-soft rounded-xl border p-3 text-xs font-semibold"
+                >
+                  {v4BlockingReason}
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={openV4Confirm}
+                disabled={Boolean(v4BlockingReason) || v4PreviewLoading || v4Committing}
+                className="btn-primary-glow cursor-pointer rounded-xl px-5 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {v4Committing ? "正在导入…" : `确认导入（${v4Rows.length} 行）`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {v4Error && !v4ConfirmOpen && (
+        <div
+          role="alert"
+          className="surface-danger-soft flex items-center gap-2 rounded-xl border p-3 text-sm"
+        >
+          <AlertCircle aria-hidden className="size-4 shrink-0" /> {v4Error}
+        </div>
+      )}
+      {v4Success && (
+        <div
+          role="status"
+          className="surface-growth-soft flex items-center gap-2 rounded-xl border p-3 text-xs font-bold"
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> {v4Success}
+        </div>
+      )}
+    </section>
+  );
+
   const mainPanel = (
     <div className="space-y-4">
+      {v4Panel}
+      <div className="border-t border-(--border-subtle)" aria-hidden="true" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 font-extrabold text-(--page-text)">
           <FileSpreadsheet className="h-5 w-5 text-(--growth-text)" />
@@ -839,6 +1696,20 @@ export function ImportWorkbookPanel({
           }}
         >
           {confirmBody}
+        </ModalPortal>
+      )}
+
+      {compact && v4ConfirmOpen ? (
+        <div className="surface-warm-soft rounded-xl border p-4">{v4ConfirmBody}</div>
+      ) : (
+        <ModalPortal
+          open={v4ConfirmOpen}
+          onClose={() => {
+            if (!v4CommitInFlight.current) setV4ConfirmOpen(false);
+          }}
+          maxWidth="max-w-lg"
+        >
+          {v4ConfirmBody}
         </ModalPortal>
       )}
 
