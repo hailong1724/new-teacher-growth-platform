@@ -38,87 +38,82 @@ export function TeacherGrowthBoard({
   className?: string;
 }) {
   const board = useMemo(() => buildTeacherGrowthBoard(teacher, audience), [teacher, audience]);
+  const isTeacher = audience === "teacher";
 
   return (
     <BentoCard
       as="section"
       ariaLabel="教师成长看板与能力评估"
-      padding="md"
-      className={`min-w-0 space-y-5 ${className}`}
+      padding="sm"
+      className={`min-w-0 space-y-3 ${className}`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-(--border-subtle) pb-3">
-        <div className="min-w-0 space-y-1">
-          <h2 className="flex items-center gap-2 text-lg font-extrabold tracking-tight text-(--page-text)">
-            <Sparkles className="size-5 shrink-0 text-(--brand-color)" aria-hidden="true" />
-            <span>成长路线与能力反馈</span>
-          </h2>
-          <p className="wrap-anywhere text-xs leading-5 text-secondary">
-            {audience === "teacher"
-              ? `记录你在每一阶段的进步与课堂收获 · 当前处于「${board.stageLabel}」`
-              : `汇总已录入的课堂评定与带教反馈 · 当前处于「${board.stageLabel}」`}
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--border-subtle) pb-2.5">
+        <h2 className="flex items-center gap-2 text-base font-extrabold tracking-tight text-(--page-text)">
+          <Sparkles className="size-4 shrink-0 text-(--brand-color)" aria-hidden="true" />
+          <span>{isTeacher ? "成长反馈" : "成长路线与能力反馈"}</span>
+        </h2>
         <StatusBadge
-          tone={audience === "teacher" ? "success" : "brand"}
+          tone={isTeacher ? "success" : "brand"}
           label={board.stageLabel}
           className="max-w-full whitespace-normal wrap-anywhere"
         />
       </div>
 
-      {/* 成长路线与阶段目标：清爽白底细线 */}
-      <section aria-label="当前成长目标与转正里程碑" className="min-w-0 space-y-3">
-        <div className="report-callout report-callout-brand flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] font-bold text-brand">当前成长目标</div>
-            <p className="mt-0.5 wrap-anywhere text-sm font-bold leading-relaxed text-(--page-text)">
-              {board.journeyGoal}
-            </p>
+      {!isTeacher && (
+        <section aria-label="当前成长目标与转正里程碑" className="min-w-0 space-y-2">
+          <div className="report-callout report-callout-brand flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-brand">当前成长目标</div>
+              <p className="mt-0.5 wrap-anywhere text-xs font-bold leading-relaxed text-(--page-text)">
+                {board.journeyGoal}
+              </p>
+            </div>
           </div>
-        </div>
-        <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {board.regularizationChecklist.map((step, index) => (
-            <li
-              key={step.key}
-              aria-current={step.current ? "step" : undefined}
-              className={`min-w-0 rounded-xl border bg-(--surface-card) p-3 ${
-                step.done
-                  ? "border-(--growth-border) border-t-2 border-t-(--growth-color)"
-                  : step.current
-                    ? "border-(--brand-color) border-t-2 border-t-(--brand-color)"
-                    : "border-(--border-subtle) text-muted"
-              }`}
-            >
-              <div className="flex items-center gap-1.5 text-xs font-bold text-(--page-text)">
-                {step.done ? (
-                  <CheckCircle2 className="size-3.5 shrink-0 text-(--growth-color)" aria-hidden="true" />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] tabular-nums ${
-                      step.current
-                        ? "bg-(--brand-color) text-white"
-                        : "border border-(--border-strong) text-secondary"
-                    }`}
-                  >
-                    {index + 1}
-                  </span>
-                )}
-                <span className="min-w-0 wrap-anywhere">{step.label}</span>
-              </div>
-              <p className="mt-1.5 wrap-anywhere text-[11px] leading-4 text-secondary">{step.hint}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
+          <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            {board.regularizationChecklist.map((step, index) => (
+              <li
+                key={step.key}
+                aria-current={step.current ? "step" : undefined}
+                className={`min-w-0 rounded-xl border bg-(--surface-card) p-2.5 ${
+                  step.done
+                    ? "border-(--growth-border) border-t-2 border-t-(--growth-color)"
+                    : step.current
+                      ? "border-(--brand-color) border-t-2 border-t-(--brand-color)"
+                      : "border-(--border-subtle) text-muted"
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-(--page-text)">
+                  {step.done ? (
+                    <CheckCircle2 className="size-3.5 shrink-0 text-(--growth-color)" aria-hidden="true" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className={`grid size-4 shrink-0 place-items-center rounded-full text-[10px] tabular-nums ${
+                        step.current
+                          ? "bg-(--brand-color) text-white"
+                          : "border border-(--border-strong) text-secondary"
+                      }`}
+                    >
+                      {index + 1}
+                    </span>
+                  )}
+                  <span className="min-w-0 wrap-anywhere">{step.label}</span>
+                </div>
+                <p className="mt-1 wrap-anywhere text-[11px] leading-4 text-secondary">{step.hint}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
 
       {/* 4 维能力评估 */}
-      <section aria-label="能力评估" className="min-w-0 space-y-2.5">
+      <section aria-label="能力评估" className="min-w-0 space-y-2">
         <h3 className="text-sm font-extrabold text-(--page-text)">核心能力评估</h3>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
           {board.dimensions.map((dimension) => (
             <div
               key={dimension.label}
-              className={`min-w-0 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3.5 ${DIMENSION_ACCENT[dimension.tone]}`}
+              className={`min-w-0 rounded-xl border border-(--border-subtle) bg-(--surface-card) p-3 ${DIMENSION_ACCENT[dimension.tone]}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <span className="min-w-0 wrap-anywhere text-sm font-extrabold text-(--page-text)">
@@ -130,7 +125,7 @@ export function TeacherGrowthBoard({
                   className="max-w-full whitespace-normal wrap-anywhere"
                 />
               </div>
-              <p className="mt-2 wrap-anywhere text-xs leading-5 text-secondary">
+              <p className="mt-1.5 wrap-anywhere text-xs leading-5 text-secondary">
                 {dimension.hasEvidence
                   ? dimension.detail
                   : "完成对应环节或带教观察后，这里会更新你的真实评定。"}
@@ -141,10 +136,10 @@ export function TeacherGrowthBoard({
       </section>
 
       {/* 亮点与近期打磨方向 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <section
           aria-label="已展现亮点"
-          className="report-callout report-callout-growth min-w-0 space-y-2.5"
+          className="report-callout report-callout-growth min-w-0 space-y-2"
         >
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 shrink-0 text-(--growth-color)" aria-hidden="true" />
@@ -171,7 +166,7 @@ export function TeacherGrowthBoard({
 
         <section
           aria-label="当前重点提升"
-          className="report-callout report-callout-warm min-w-0 space-y-2.5"
+          className="report-callout report-callout-warm min-w-0 space-y-2"
         >
           <div className="flex items-center gap-2">
             <Target className="size-4 shrink-0 text-(--warm-color)" aria-hidden="true" />

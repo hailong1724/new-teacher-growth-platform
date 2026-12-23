@@ -59,9 +59,11 @@ import {
   MENTOR_QUICK_STRENGTHS,
 } from "@/lib/domain";
 import { AnimatedNumber, PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
+import { PageHeaderBar } from "@/components/ui/StandardListPage";
 import {
   BentoCard,
   EmptyState,
+  InfoTip,
   SmoothDisclosure,
   ScoreStepper,
   SegmentedTabs,
@@ -69,7 +71,7 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
-import { displayStageLabel } from "@/lib/ui-copy";
+import { displayInspectionConclusionLabel, displayStageLabel } from "@/lib/ui-copy";
 import { needsFirstPractice, growthStages, type GrowthSummary } from "@/lib/growth";
 
 interface MentorTeacher {
@@ -91,6 +93,13 @@ interface MentorTeacher {
   hasCivilServicePlan: boolean;
   probationReview?: { status: string; extendUntil?: string | null } | null;
   teachingMetrics: MonthData[];
+  qualityInspectionRecords?: Array<{
+    inspectionDate?: string;
+    rowStatus?: string;
+    conclusion?: string;
+    feedbackPushedAt?: string | null;
+    detailLevel?: string;
+  }> | null;
   mentorshipLogs: Array<{
     observation?: Observation | null;
     id: string;
@@ -143,6 +152,26 @@ function MenteeBadges({ teacher: t }: { teacher: MentorTeacher }) {
 
 const stageToneOf = (stage: string) =>
   stage === "项目试用期" ? "warm" : stage === "独立阶段" ? "success" : "brand";
+
+function latestPushedInspectionLabel(
+  records: MentorTeacher["qualityInspectionRecords"]
+): string {
+  const pushed = (Array.isArray(records) ? records : [])
+    .filter(
+      (record) =>
+        Boolean(record) &&
+        Boolean(record.feedbackPushedAt) &&
+        record.rowStatus !== "absent" &&
+        displayInspectionConclusionLabel(record.conclusion) !== "请假"
+    )
+    .slice()
+    .sort((a, b) =>
+      String(b.inspectionDate ?? "").localeCompare(String(a.inspectionDate ?? ""))
+    );
+  if (!pushed[0]) return "暂无";
+  const label = displayInspectionConclusionLabel(pushed[0].conclusion);
+  return label && label !== "待确认" ? label : "暂无";
+}
 
 /** 新师待办数 = 未交接或待安排首次练习 + 待验证目标 + 导师负责的上岗复查任务 */
 function mentorTodoCount(t: MentorTeacher): number {
@@ -295,7 +324,7 @@ const CLASSROOM_GUIDANCE = [
 ] as const;
 
 export default function MentorWorkbenchPage() {
-  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载带教待办…</p>}>
+  return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">加载中…</p>}>
     <MentorDesk/>
   </React.Suspense>;
 }
@@ -548,10 +577,10 @@ function MentorDesk() {
   const activeWindow = probationSubmissionWindow(activeTeacher?.probationReview, today);
   const showProbationShortcut = can("submit_probation") && probationReviewEnabled;
   const shortcuts = [
-    {value:"reply", icon:MessageSquareReply, label:"回复新师留言", count:focusCounts.reply},
-    {value:"plan", icon:Target, label:"交接练习与复查", count:visibleTeachers.filter(t => mentorTodoCount(t) > 0).length},
+    {value:"reply", icon:MessageSquareReply, label:"回复留言", count:focusCounts.reply},
+    {value:"plan", icon:Target, label:"练习复查", count:visibleTeachers.filter(t => mentorTodoCount(t) > 0).length},
     {value:"eval", icon:ClipboardCheck, label:"转正评估", count:visibleTeachers.filter(needsProbationEval).length},
-    {value:"overdue", icon:BookOpenCheck, label:"更新带教记录", count:visibleTeachers.filter(isMentorOverdue).length},
+    {value:"overdue", icon:BookOpenCheck, label:"更新记录", count:visibleTeachers.filter(isMentorOverdue).length},
   ] as const;
   const report = activeTeacher?.teachingMetrics[0];
   const currentPlan = activeTeacher?.growthSummary;
@@ -560,6 +589,7 @@ function MentorDesk() {
     ? activeLogs.filter(l => canReply(activeTeacher, l) && !l.mentorReply)
     : mentorTab === "quick" && !showAllLogs ? activeLogs.slice(0, 5) : activeLogs;
   const rehearsalSeries = buildPureRehearsalSeries(activeLogs);
+  const latestRehearsal = rehearsalSeries[rehearsalSeries.length - 1];
   const nextRehearsalNumber = activeLogs.filter((log) => log.logType === "磨课记录").length + 1;
 
   // 课堂维度引导只向所选文本框末尾追加短语，不覆盖已有输入，也不进入提交字段。
@@ -924,38 +954,49 @@ function MentorDesk() {
 
   return (
     <PageWrapper className="space-y-3 sm:space-y-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight sm:text-2xl">
-            <HeartHandshake className="size-6 text-brand" aria-hidden="true"/>我的带教工作台
-            {loaded && <span className="text-sm font-medium text-secondary">{teachers.length} 人</span>}
-          </h1>
-          <p className="mt-1 text-sm text-secondary">选一位新师写反馈或点待办筛选，右侧可记录磨课与查看课检摘要。</p>
-        </div>
-        <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
-          {(can("import_rehearsal_delegate") || can("import_data")) && (
-            <Link
-              href="/settings/import"
-              className="btn-secondary inline-flex items-center gap-1 text-xs font-semibold"
+      <PageHeaderBar
+        title="我的带教工作台"
+        icon={<HeartHandshake className="size-5 shrink-0 text-brand" aria-hidden="true" />}
+        count={loaded ? `${teachers.length} 人` : undefined}
+        meta={<StatusBadge tone="warm" label="仅内部可见" />}
+        actions={
+          <>
+            {(can("import_rehearsal_delegate") || can("import_data")) && (
+              <Link
+                href="/settings/import"
+                className="btn-secondary inline-flex h-8 items-center gap-1 px-2.5 text-xs font-semibold"
+              >
+                <FileSpreadsheet className="size-3.5" aria-hidden="true" />
+                导入互评表
+              </Link>
+            )}
+            {projects.length > 1 && (
+              <select
+                aria-label="按项目筛选带教新师"
+                value={project}
+                onChange={(e) => filterTeachers(e.target.value, stageGroup)}
+                className="select-refined h-8 !w-auto min-w-[6.5rem] !px-2.5 !py-0 text-xs font-medium"
+              >
+                <option value="">全部项目</option>
+                {projects.map((p) => <option key={p}>{p}</option>)}
+              </select>
+            )}
+            <select
+              aria-label="按阶段筛选带教新师"
+              value={stageGroup}
+              onChange={(e) => filterTeachers(project, e.target.value as typeof stageGroup)}
+              className="select-refined h-8 !w-auto min-w-[7.5rem] !px-2.5 !py-0 text-xs font-medium"
             >
-              <FileSpreadsheet className="size-3.5" aria-hidden="true" />
-              导入批磨课互评表
-            </Link>
-          )}
-          {projects.length > 1 && <SelectField aria-label="按项目筛选带教新师" wrapperClassName="min-w-0"
-            value={project} onChange={e => filterTeachers(e.target.value, stageGroup)}>
-            <option value="">全部项目</option>
-            {projects.map(p => <option key={p}>{p}</option>)}
-          </SelectField>}
-          <SelectField aria-label="按阶段筛选带教新师" wrapperClassName="min-w-0"
-            value={stageGroup} onChange={e => filterTeachers(project,e.target.value as typeof stageGroup)}>
-            <option value="全部">全部阶段 · {projectTeachers.length}</option>
-            {["待入职","岗前培训中","项目试用期","独立阶段"].map(stage => <option key={stage} value={stage}>
-              {displayStageLabel(stage,"staff")} · {projectTeachers.filter(t => t.stage === stage).length}
-            </option>)}
-          </SelectField>
-        </div>
-      </header>
+              <option value="全部">全部阶段 · {projectTeachers.length}</option>
+              {["待入职", "岗前培训中", "项目试用期", "独立阶段"].map((stage) => (
+                <option key={stage} value={stage}>
+                  {displayStageLabel(stage, "staff")} · {projectTeachers.filter((t) => t.stage === stage).length}
+                </option>
+              ))}
+            </select>
+          </>
+        }
+      />
       {loadError && (
         <div role="alert" className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm">
           <span>{loadError}</span>
@@ -964,48 +1005,44 @@ function MentorDesk() {
       )}
       {!loaded ? (
         <BentoCard as="section" ariaLabel="正在加载带教工作台">
-          <p role="status" className="py-10 text-center text-sm text-secondary">正在加载带教名单与待办…</p>
+          <p role="status" className="py-10 text-center text-sm text-secondary">加载中…</p>
         </BentoCard>
       ) : (
       <>
-      <section aria-label="我的带教待办" className="space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold">待我处理</h2>
-          <span className="text-xs text-secondary">仅内部可见，新师不可见</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
-          {shortcuts.filter(s => s.value !== "eval" || showProbationShortcut).map(({value,label,count,icon:Icon}) =>
-            <BentoCard key={value} padding="none" tone={menteeFocus === value ? "brand" : "default"} interactive>
-              <button type="button" aria-pressed={menteeFocus === value}
-                className="flex h-full w-full items-center justify-between gap-1 rounded-2xl px-3 py-2.5 text-left aria-pressed:ring-2 aria-pressed:ring-(--brand-color) sm:px-4 xl:py-4"
-                onClick={() => {
-                  const next = menteeFocus === value ? "all" : value;
-                  setMenteeQuery("");
-                  setMenteeFocus(next);
-                  if (next === "plan") setMentorTab("plan");
-                }}>
-                <span className="flex items-center gap-2 text-xs font-semibold sm:text-sm">
-                  <Icon className="hidden size-4 text-brand sm:block" aria-hidden="true"/>{label}
-                </span>
-                <span className="shrink-0 text-lg font-bold tabular-nums sm:text-xl">
-                  <AnimatedNumber value={count}/><span className="ml-1 text-xs font-medium text-muted">人</span>
-                </span>
-              </button>
-            </BentoCard>)}
-        </div>
+      <section aria-label="我的带教待办" className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-semibold text-secondary">待我处理</span>
+        {shortcuts.filter(s => s.value !== "eval" || showProbationShortcut).map(({value,label,count,icon:Icon}) => {
+          const active = menteeFocus === value;
+          return (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={active}
+              onClick={() => {
+                const next = menteeFocus === value ? "all" : value;
+                setMenteeQuery("");
+                setMenteeFocus(next);
+                if (next === "plan") setMentorTab("plan");
+              }}
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                active
+                  ? "border-(--brand-color) bg-(--brand-soft) text-brand"
+                  : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+              }`}
+            >
+              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{label}</span>
+              <span className="surface-subtle inline-flex min-w-5 items-center justify-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                <AnimatedNumber value={count} />
+              </span>
+            </button>
+          );
+        })}
       </section>
 
       {visibleTeachers.length === 0 ? (
         <BentoCard as="section" ariaLabel="当前分组暂无带教新师">
-          <EmptyState
-            illustration="garden"
-            title="当前分组下暂无带教新师"
-            description={
-              stageGroup === "全部"
-                ? "名下还没有带教新师，分配后这里会显示他们的成长看板。"
-                : "试试切换项目或阶段，查看其他新师。"
-            }
-          />
+          <EmptyState illustration="garden" title="暂无带教新师" />
         </BentoCard>
       ) : (
         <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)] xl:gap-5">
@@ -1034,7 +1071,7 @@ function MentorDesk() {
               </div>
             </div>
             {!focusTeachers.length ? (
-              <EmptyState compact illustration="compass" title="没有找到匹配的新师" description="请检查关键词或重置筛选。"/>
+              <EmptyState compact illustration="compass" title="无匹配新师"/>
             ) : <div className="flex snap-x gap-2 overflow-x-auto border-t border-(--border-subtle) p-2 lg:block lg:max-h-[max(15rem,calc(100dvh-16rem))] lg:space-y-1 lg:overflow-y-auto"
               role="group" aria-label="选择带教新师">
               {focusTeachers.map(t => {
@@ -1077,8 +1114,8 @@ function MentorDesk() {
                 <CheckCircle2 className="size-4 shrink-0"/>{toast}</p>}
           </div>}
           {activeTeacher && !activeVisible && <p role="status" className="surface-subtle rounded-xl border p-3 text-sm">
-            {focusTeachers.length ? "请从筛选结果中选择要处理的新师。" : "可以重置筛选，查看其他新师。"}
-            {dirty && "刚才的快录草稿已保留。"}
+            {focusTeachers.length ? "请选择要处理的新师。" : "可重置筛选查看其他新师。"}
+            {dirty && "草稿已保留。"}
           </p>}
           {activeTeacher && (
             <div ref={workspace} hidden={!activeVisible} className="min-w-0 scroll-mt-20 space-y-3">
@@ -1100,7 +1137,7 @@ function MentorDesk() {
                         }}
                         className="btn-secondary cursor-pointer"
                       >
-                        返回完整带教视图
+                        返回全部
                       </button>
                     )}
                     <Link href={`/teachers/${activeTeacher.id}?tab=profile`} className="btn-secondary" onClick={openProfile} title="打开带教视角完整成长档案">查看档案</Link>
@@ -1111,6 +1148,30 @@ function MentorDesk() {
                       </Link>}
                   </div>
                 </div>
+                <div className="surface-subtle flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-(--border-subtle) px-2.5 py-1.5 text-xs text-secondary">
+                  <StatusBadge
+                    tone="neutral"
+                    label="仅内部可见"
+                    icon={<Lock className="size-3" aria-hidden="true" />}
+                  />
+                  <span className="tabular-nums">
+                    纯磨课 {rehearsalSeries.length} 次
+                    {latestRehearsal ? ` · 最近 ${Math.round(latestRehearsal.scorePct)}%` : ""}
+                  </span>
+                  <span>课检：{latestPushedInspectionLabel(activeTeacher.qualityInspectionRecords)}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMentorTab("plan");
+                      requestAnimationFrame(() => {
+                        document.getElementById("mentor-rehearsal-curve")?.scrollIntoView({ block: "start" });
+                      });
+                    }}
+                    className="ml-auto inline-flex cursor-pointer items-center gap-0.5 font-semibold text-brand hover:underline"
+                  >
+                    查看曲线 <ChevronRight className="size-3" aria-hidden="true" />
+                  </button>
+                </div>
                 {menteeFocus !== "reply" && can("submit_probation") && !probationBlock(activeTeacher,today) &&
                   probationReviewEnabled &&
                   activeWindow.state !== "open" && <p className="text-xs text-secondary">{activeWindow.message}</p>}
@@ -1118,7 +1179,7 @@ function MentorDesk() {
                   <SegmentedTabs ariaLabel="带教工作模式切换" value={mentorTab} onChange={setMentorTab} size="sm"
                     options={[
                       {value:"quick", label:"带教快录", icon:<Zap size={15} aria-hidden="true"/>},
-                      {value:"plan", label:"培养计划与成长轨迹", icon:<Target size={15} aria-hidden="true"/>},
+                      {value:"plan", label:"培养计划", icon:<Target size={15} aria-hidden="true"/>},
                     ]}/>
                   {currentPlan && mentorTab === "quick" && <button type="button"
                     className="py-1 text-xs font-semibold text-brand hover:underline" onClick={() => setMentorTab("plan")}>
@@ -1130,7 +1191,7 @@ function MentorDesk() {
                 {menteeFocus !== "reply" && activeTeacher.practiceQueue?.some(item => item.owner === "导师") &&
                   <div className="flex flex-wrap gap-2 border-t border-(--border-subtle) pt-2">
                     {activeTeacher.practiceQueue.some(item => item.owner === "导师" && item.helpRequested) &&
-                      <p className="w-full text-xs leading-5 text-secondary">新师接班时提出了求助。点对应交接单填写反馈，回访进展会直接交给项目主管。</p>}
+                      <InfoTip content="新师接班时提出了求助。点对应交接单填写反馈，回访进展会直接交给项目主管。" label="接班求助说明" />}
                     {activeTeacher.practiceQueue.filter(item => item.owner === "导师").map(item =>
                       <Link key={item.handoffId ?? item.course} href={practiceHref(activeTeacher.id,item.course,item.handoffId)}
                         onClick={openProfile} className="text-xs font-semibold text-brand underline underline-offset-2">
@@ -1146,19 +1207,19 @@ function MentorDesk() {
                   </div>
                 </SmoothDisclosure>}
               </BentoCard>
-              <section className="min-w-0 space-y-2" aria-label="历次磨课分数进步曲线">
+              <section id="mentor-rehearsal-curve" className="min-w-0 scroll-mt-20 space-y-2" aria-label="历次磨课分数进步曲线">
                 <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <span className="text-xs leading-5 text-secondary">
-                    仅统计磨课记录，线上督课、线下督课、预警与自打卡不计入曲线。
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
-                    <Lock size={13} aria-hidden="true" />仅内部可见，新师不可见
-                  </span>
+                  <InfoTip content="仅统计磨课记录，线上督课、线下督课、预警与自打卡不计入曲线。" label="曲线统计说明" />
+                  <StatusBadge
+                    tone="neutral"
+                    label="仅内部可见"
+                    icon={<Lock className="size-3.5" aria-hidden="true" />}
+                  />
                 </div>
                 <RehearsalTrendChart
                   points={rehearsalSeries}
-                  title="历次磨课分数进步曲线"
-                  description="按日期先后展示当前新师每次磨课的得分率变化，70 分制与 100 分制统一换算为得分率对比。"
+                  title="磨课曲线"
+                  description="仅统计磨课记录，统一换算为得分率。"
                 />
               </section>
               {menteeFocus !== "reply" && (
@@ -1185,10 +1246,10 @@ function MentorDesk() {
                 <div className="sticky top-16 z-10 flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--surface-card) py-2">
                   <div className="min-w-0">
                     <h2 className="flex items-center gap-1.5 text-sm font-bold sm:text-base">
-                      <PlusCircle size={16} className="shrink-0 text-brand" aria-hidden="true"/>备课 / 磨课评课表
+                      <PlusCircle size={16} className="shrink-0 text-brand" aria-hidden="true"/>评课记录
                     </h2>
                     <p className="mt-0.5 truncate text-xs text-secondary">
-                      第 {nextRehearsalNumber} 次磨课记录 · 评课人：{user?.name || "带教导师"} · 磨课教师：{activeTeacher.name}{dirty && " · 尚未保存"}
+                      第 {nextRehearsalNumber} 次 · 评课人 {user?.name || "带教导师"} · {activeTeacher.name}{dirty && " · 未保存"}
                     </p>
                   </div>
                   <button type="submit" disabled={savingQuick} className="btn-primary-glow shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold sm:px-6">
@@ -1217,15 +1278,18 @@ function MentorDesk() {
                     />
                   </div>
                   <div className="space-y-3 rounded-xl border border-(--brand-soft-border) p-3.5">
-                  <p className="flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-secondary">
-                    <span className="inline-flex items-center gap-1 font-semibold text-brand"><Eye size={13} aria-hidden="true"/>新师将在成长页直接看到</span>
-                    {logForm.logType === "磨课记录" && "磨课按演练记录。"}
-                    优势、建议、学习心得或能力观察，至少写一项。
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge
+                      tone="brand"
+                      label="新师可见"
+                      icon={<Eye size={13} aria-hidden="true" />}
+                    />
+                    <InfoTip content="磨课按演练记录。优势、建议、学习心得或能力观察，至少写一项。" label="填写说明" />
+                  </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     {(["strengths","improvements"] as const).map(field => {
                       const positive = field === "strengths";
-                      const title = positive ? "做得好的地方" : "下次可以试试";
+                      const title = positive ? "亮点" : "建议";
                       return <div key={field} className="min-w-0 space-y-1">
                         <label htmlFor={"feedback-"+field} className="block text-sm font-semibold">{title}</label>
                         <textarea id={"feedback-"+field} rows={3} value={logForm[field]}
@@ -1248,7 +1312,7 @@ function MentorDesk() {
                   </div>
                   {logForm.logType === "磨课记录" && (
                     <div className="min-w-0 space-y-1">
-                      <label htmlFor="feedback-study-reflection" className="block text-sm font-semibold">学习心得 / 复盘笔记</label>
+                      <label htmlFor="feedback-study-reflection" className="block text-sm font-semibold">复盘笔记</label>
                       <textarea
                         id="feedback-study-reflection"
                         rows={2}
@@ -1262,8 +1326,9 @@ function MentorDesk() {
                   )}
                   <div className="surface-subtle space-y-2 rounded-xl border border-(--border-subtle) p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-secondary">
-                        课堂维度引导（点选后追加到所选文字末尾）
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
+                        课堂维度
+                        <InfoTip content="点选后追加到所选文字末尾。" label="课堂维度说明" />
                       </span>
                       <div role="group" aria-label="选择追加位置" className="flex flex-wrap gap-1">
                         {(["strengths", "improvements"] as const).map((target) => (
@@ -1271,6 +1336,7 @@ function MentorDesk() {
                             key={target}
                             type="button"
                             aria-pressed={guidanceTarget === target}
+                            aria-label={`追加到${target === "strengths" ? "亮点" : "建议"}`}
                             onClick={() => setGuidanceTarget(target)}
                             className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
                               guidanceTarget === target
@@ -1278,7 +1344,7 @@ function MentorDesk() {
                                 : "border-(--border-subtle) text-secondary hover:bg-(--surface-hover)"
                             }`}
                           >
-                            追加到{target === "strengths" ? "做得好的地方" : "下次可以试试"}
+                            {target === "strengths" ? "亮点" : "建议"}
                           </button>
                         ))}
                       </div>
@@ -1317,7 +1383,7 @@ function MentorDesk() {
                   <ObservationFields role={activeTeacher.classRole} course={logForm.courseLevel}
                     value={logForm.observation} change={observation => setLogForm({...logForm,observation})}/>
                   <div className="grid items-center gap-3 sm:grid-cols-2">
-                    <SelectField label="上次问题的改善情况" value={logForm.prevIssueImproved}
+                    <SelectField label="上次改善" value={logForm.prevIssueImproved}
                       onChange={e => setLogForm({...logForm,prevIssueImproved:e.target.value})}>
                       <option value="">首次记录 / 不适用</option>
                       <option>明显改善</option><option>部分改善</option><option>仍需跟进</option>
@@ -1327,10 +1393,17 @@ function MentorDesk() {
                   </div>
                   </div>
                   <div className="surface-subtle space-y-2 rounded-xl border p-3">
-                    <p className="flex items-center gap-1.5 text-xs text-secondary"><Lock size={13} aria-hidden="true"/>仅内部可见，新师不可见</p>
+                    <StatusBadge
+                      tone="neutral"
+                      label="仅内部可见"
+                      icon={<Lock className="size-3" aria-hidden="true" />}
+                    />
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-secondary">评课评分方式</span>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
+                          评分方式
+                          <InfoTip content="新师只能看到汇总表现。低于 75 分或比上次下降 10 分及以上会提醒主管。已开启群提醒时，建议也会发到群里。" label="评分说明" />
+                        </span>
                         <SegmentedTabs
                           ariaLabel="评课评分方式"
                           size="sm"
@@ -1399,7 +1472,6 @@ function MentorDesk() {
                               <span className="text-muted">已填 {filledRubricCount}/5 项</span>
                             )}
                           </div>
-                          <p className="text-xs leading-5 text-secondary">新师只能看到汇总表现。低于 75 分或比上次下降 10 分及以上会提醒主管。已开启群提醒时，建议也会发到群里。</p>
                         </div>
                       ) : (
                         <div className="space-y-2">
@@ -1407,18 +1479,23 @@ function MentorDesk() {
                             value={logForm.score === "" ? "" : Number(logForm.score)}
                             onChange={v => setLogForm({...logForm,score:v === "" ? "" : String(v)})}
                             quickValues={[80,90,95].map(value => ({label:String(value), value}))}/>
-                          <p className="text-xs leading-5 text-secondary">沿用历史快速录入方式。低于 75 分或比上次下降 10 分及以上会提醒主管。已开启群提醒时，建议也会发到群里。</p>
                         </div>
                       )}
                     </div>
                     <SmoothDisclosure summary={"请团队协助" + (logForm.assistType ? " · " + logForm.assistType : "（选填）")}
                       className="border-t border-(--border-subtle) pt-1" summaryClassName="justify-between py-1.5">
-                      <SelectField label="需要哪类支持？" value={logForm.assistType}
+                      <SelectField
+                        label={
+                          <span className="inline-flex items-center gap-1">
+                            需要支持
+                            <InfoTip content="会提醒项目主管、导师主管、教管经理及总监，涉及人力协助时也会通知人力负责人。开启群提醒后，建议也会发到群里，请勿填写个人隐私。连续两次选“仍需跟进”也会触发提醒。" label="协助说明" />
+                          </span>
+                        }
+                        value={logForm.assistType}
                         onChange={e => setLogForm({...logForm,assistType:e.target.value})}>
                         <option value="">暂不需要</option>
                         {MENTOR_ASSIST_OPTIONS.map(option => <option key={option}>{option}</option>)}
                       </SelectField>
-                      <p className="mt-2 text-xs leading-5 text-secondary">会提醒项目主管、导师主管、教管经理及总监，涉及人力协助时也会通知人力负责人。开启群提醒后，建议也会发到群里，请勿填写个人隐私。连续两次选“仍需跟进”也会触发提醒。</p>
                     </SmoothDisclosure>
                   </div>
                 </fieldset>
@@ -1429,9 +1506,9 @@ function MentorDesk() {
                 <BentoCard as="section" ariaLabel="带教与打卡记录" className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold">
-                      {activeTeacher.name} · {menteeFocus === "reply" ? "待回复留言" : mentorTab === "quick"
-                        ? showAllLogs ? "近期打卡与全部记录" : "近期打卡与最近 5 条记录"
-                        : "全部历史带教与自打卡记录"}
+                      {activeTeacher.name} · {menteeFocus === "reply" ? "待回复" : mentorTab === "quick"
+                        ? showAllLogs ? "全部记录" : "最近 5 条"
+                        : "全部记录"}
                     </h3>
                     {mentorTab === "quick" && menteeFocus !== "reply" && activeTeacher.mentorshipLogs.length > 5 && (
                       <button
@@ -1439,7 +1516,7 @@ function MentorDesk() {
                         onClick={() => setShowAllLogs((current) => !current)}
                         className="text-(--brand-text) hover:underline text-xs font-semibold cursor-pointer"
                       >
-                        {showAllLogs ? "收起历史记录" : `展开全部记录（${activeTeacher.mentorshipLogs.length} 条）`}
+                        {showAllLogs ? "收起" : `展开全部（${activeTeacher.mentorshipLogs.length}）`}
                       </button>
                     )}
                   </div>
@@ -1447,8 +1524,7 @@ function MentorDesk() {
                     <EmptyState
                       illustration="caught-up"
                       compact
-                      title={menteeFocus === "reply" ? "当前没有待回复的新师留言" : "暂无带教与打卡记录"}
-                      description={menteeFocus === "reply" ? "新师打卡留言回复后会自动从这里收起。" : "保存第一条后这里会实时更新。"}
+                      title={menteeFocus === "reply" ? "暂无待回复" : "暂无记录"}
                     />
                   )}
                   <div className="divide-y divide-(--border-subtle)">
@@ -1498,7 +1574,11 @@ function MentorDesk() {
                       </div>
                       {(l.score != null || l.rubricScoresJson || l.assistType || l.autoAlertReason || l.isAlert) &&
                         <div className="surface-subtle flex flex-wrap items-center gap-2 rounded-xl border p-3 text-xs">
-                          <span className="inline-flex items-center gap-1 font-semibold text-secondary"><Lock size={13} aria-hidden="true"/>仅内部可见，新师不可见</span>
+                          <StatusBadge
+                            tone="neutral"
+                            label="仅内部可见"
+                            icon={<Lock className="size-3" aria-hidden="true" />}
+                          />
                           {l.score != null && <strong>评分 {l.score} 分</strong>}
                           {(l.score != null || l.rubricScoresJson) && (
                             <div className="w-full">
@@ -1523,7 +1603,11 @@ function MentorDesk() {
                           )}
                         </div>}
                       <div className="space-y-2 rounded-xl border border-(--brand-soft-border) p-3">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand"><Eye size={13} aria-hidden="true"/>新师将在成长页直接看到</span>
+                      <StatusBadge
+                        tone="brand"
+                        label="新师可见"
+                        icon={<Eye className="size-3" aria-hidden="true" />}
+                      />
                       {l.observation && <p className="text-(--growth-text) break-words">
                         {l.observation.dimension} · {l.observation.setting} · {l.observation.level}　{l.observation.evidence}
                       </p>}
@@ -1587,7 +1671,7 @@ function MentorDesk() {
                         onClick={() => setShowAllLogs((current) => !current)}
                         className="btn-secondary rounded-full px-3 py-1.5 text-xs font-semibold"
                       >
-                        {showAllLogs ? "收起历史记录" : `展开全部记录（共 ${activeTeacher.mentorshipLogs.length} 条）`}
+                        {showAllLogs ? "收起" : `展开全部（${activeTeacher.mentorshipLogs.length}）`}
                       </button>
                     </div>
                   )}
@@ -1620,9 +1704,11 @@ function MentorDesk() {
             )}
             <fieldset disabled={editLogSaving} className="space-y-4">
               <div className="space-y-3 rounded-xl border border-(--brand-soft-border) p-3.5">
-                <p className="inline-flex items-center gap-1 text-xs font-semibold text-brand">
-                  <Eye size={13} aria-hidden="true" /> 新师将在成长页直接看到
-                </p>
+                <StatusBadge
+                  tone="brand"
+                  label="新师可见"
+                  icon={<Eye className="size-3" aria-hidden="true" />}
+                />
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <SelectField
                     label="课型"
@@ -1666,7 +1752,7 @@ function MentorDesk() {
                   />
                 )}
                 <SelectField
-                  label="上次问题的改善情况"
+                  label="上次改善"
                   value={editLogForm.prevIssueImproved}
                   onChange={(e) =>
                     setEditLogForm({ ...editLogForm, prevIssueImproved: e.target.value })
@@ -1678,7 +1764,7 @@ function MentorDesk() {
                   <option value="仍需跟进">仍需跟进</option>
                 </SelectField>
                 <div>
-                  <label className="text-secondary block text-xs font-semibold mb-1">做得好的地方</label>
+                  <label className="text-secondary block text-xs font-semibold mb-1">亮点</label>
                   <textarea
                     rows={2}
                     required={!editLogForm.observation && !editLogForm.improvements.trim()}
@@ -1688,7 +1774,7 @@ function MentorDesk() {
                   />
                 </div>
                 <div>
-                  <label className="text-secondary block text-xs font-semibold mb-1">下次可以试试</label>
+                  <label className="text-secondary block text-xs font-semibold mb-1">建议</label>
                   <textarea
                     rows={2}
                     required={!editLogForm.observation && !editLogForm.strengths.trim()}
@@ -1699,7 +1785,7 @@ function MentorDesk() {
                 </div>
                 {editLogTarget.log.logType === "磨课记录" && (
                   <div>
-                    <label className="text-secondary mb-1 block text-xs font-semibold">学习心得 / 复盘笔记</label>
+                    <label className="text-secondary mb-1 block text-xs font-semibold">复盘笔记</label>
                     <textarea
                       rows={2}
                       maxLength={2000}
@@ -1712,12 +1798,14 @@ function MentorDesk() {
                 )}
               </div>
               <div className="surface-subtle space-y-3 rounded-xl border p-3.5">
-                <p className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
-                  <Lock size={13} aria-hidden="true" /> 仅内部可见，新师不可见
-                </p>
+                <StatusBadge
+                  tone="neutral"
+                  label="仅内部可见"
+                  icon={<Lock className="size-3" aria-hidden="true" />}
+                />
                 {editLogTarget.log.logType !== "新师自打卡" && (
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-secondary">评课评分方式</span>
+                    <span className="text-xs font-semibold text-secondary">评分方式</span>
                     <SegmentedTabs
                       ariaLabel="修订评分方式"
                       size="sm"
@@ -1817,7 +1905,7 @@ function MentorDesk() {
                   />
                 )}
                 <SelectField
-                  label="请团队协助"
+                  label="团队协助"
                   value={editLogForm.assistType}
                   onChange={(e) => setEditLogForm({ ...editLogForm, assistType: e.target.value })}
                 >
@@ -1877,7 +1965,7 @@ function MentorDesk() {
                   setPendingSwitch(null);
                   pendingSwitch.proceed();
                 }}>
-                放弃草稿并切换
+                放弃并切换
               </button>
             </div>
           </div>
@@ -1892,7 +1980,7 @@ function MentorDesk() {
       >
         {deleteLogTarget && (
           <div className="space-y-4">
-            <h2 className="text-lg font-extrabold">确认删除该带教记录？</h2>
+            <h2 className="text-lg font-extrabold">确认删除？</h2>
             <div className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
               即将删除 {deleteLogTarget.teacherName} 的「{deleteLogTarget.log.logType}」
               （{deleteLogTarget.log.logDate} · 提交人：{deleteLogTarget.log.authorName}），删除后将记入操作记录，且不可恢复。
