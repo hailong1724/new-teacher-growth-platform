@@ -27,6 +27,7 @@ import {
   CapabilityInspectionPanel,
   type QualityInspectionRecordView,
 } from "@/components/teachers/CapabilityInspectionPanel";
+import { DossierAutoSummaryStrip } from "@/components/teachers/DossierAutoSummaryStrip";
 import type { CapabilityProfileItem } from "@/components/charts";
 import {
   isNewTeacherOnlyViewer,
@@ -91,7 +92,7 @@ import { primaryLabel, useTrainerRead, type PrimaryContact } from "@/app/preserv
 import { DossierReturn } from "@/components/dashboard/ListVisit";
 import { IssueActivationButton, useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
-import { SegmentedTabs, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
+import { BentoCard, SegmentedTabs, SmoothDisclosure, StatusBadge } from "@/components/ui/Primitives";
 
 const approvalSteps: Record<string, string> = {
   admin_unlock: "重新开放转正审批",
@@ -455,6 +456,10 @@ const GROWTH_INSIGHT_METRIC_META: Record<string, { label: string; unit?: string 
   mentorshipRecordCount: { label: "带教记录", unit: "条" },
   observationCount: { label: "结构化能力观察", unit: "条" },
   conversionAverage: { label: "最近完整月份体验课转化均值", unit: "%" },
+  inspectionCount: { label: "课检记录", unit: "次" },
+  latestInspectionConclusion: { label: "最新课检结论" },
+  topStrengthCapability: { label: "突出优势维度" },
+  topFocusCapability: { label: "优先提升维度" },
 };
 
 type RecordLink = { tab: (typeof TABS)[number]["key"]; anchor: string; label: string; visible: boolean };
@@ -940,6 +945,21 @@ export default function TeacherDossierPage() {
   const ownProfile = hasRole("new_teacher") && user.teacherProfileId === teacher.id;
   const isOwnProfile = isOwnTeacherProfileViewer(user, teacher.id);
   const canViewInternalDossier = !isOwnProfile && !isNewTeacherOnlyViewer(user);
+  const isMentorFocusedViewer =
+    !ownProfile &&
+    hasRole("mentor") &&
+    !hasRole(
+      "director",
+      "teaching_center_mgr",
+      "principal",
+      "hr_lead",
+      "hr_specialist",
+      "training_lead",
+      "training_specialist",
+      "project_manager",
+      "project_supervisor",
+      "mentor_supervisor"
+    );
   const actualArrivalDate =
     [...(teacher.enrollments || [])]
       .reverse()
@@ -1684,6 +1704,89 @@ export default function TeacherDossierPage() {
     }
   };
 
+  const autoSummaryPreservicePoints =
+    currentTerminal?.points ?? teacher.preService?.totalPoints ?? null;
+  const autoSummarySubjectTestScore =
+    currentTerminal?.subjectTestScore ?? teacher.preService?.subjectTestScore ?? null;
+  const autoSummaryFinalDecision =
+    currentTerminal?.conclusion?.decision ??
+    (teacher.currentEntry && teacher.currentEntry !== "待核验" ? teacher.currentEntry : null);
+  const latestMentorLog =
+    [...teacher.mentorshipLogs]
+      .filter((log) => log.logType !== "新师自打卡")
+      .sort((a, b) => String(b.logDate ?? "").localeCompare(String(a.logDate ?? "")))[0] ?? null;
+
+  const teacherDossierReportNode = (
+    <TeacherDossierReport
+      teacher={teacher}
+      extras={evalExtras}
+      showSensitive={showSensitive}
+      canManageTeachers={can("manage_teachers")}
+      canEditExtras={evalExtrasCanEdit}
+      embedded
+      primaryTrainerLine={
+        currentTrainer.data ? (
+          <span className="mt-0.5 block wrap-anywhere text-xs text-secondary">
+            本期培训师：{!primary ? "待安排"
+              : primary.round === (teacher.trainingRound || 1) && primary.cohortId === teacher.cohort?.id
+                ? primaryLabel(primary) : "培训期次有变化，请刷新核对"}
+          </span>
+        ) : undefined
+      }
+      trainerErrorNode={
+        currentTrainer.failed ? (
+          <span role="alert" className="surface-danger-soft mt-1 block rounded-lg p-2 text-xs">
+            本期培训师暂未查到。<button type="button" className="btn-secondary ml-2" onClick={currentTrainer.reload}>重试</button>
+          </span>
+        ) : undefined
+      }
+      onOpenAssessModal={() => {
+        setAssessErr("");
+        setGpiParseNotice("");
+        setShowAssessModal(true);
+      }}
+      onOpenExtrasDrawer={() => setShowEvalExtrasDrawer(true)}
+      onTogglePreOfferCheck={evalExtrasCanEdit ? handleTogglePreOfferCheck : undefined}
+    />
+  );
+
+  const keyDateSectionNode = (
+    <section
+      aria-label="关键时间节点"
+      className="card-surface min-w-0 space-y-3 p-4 sm:p-5"
+    >
+      <div className="min-w-0">
+        <h2 className="text-base font-bold text-(--page-text)">
+          关键时间节点
+        </h2>
+        <p className="mt-1 text-xs leading-5 text-secondary">
+          分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。
+        </p>
+      </div>
+      <dl className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        {keyDateNodes.map((node) => (
+          <div
+            key={node.label}
+            className="surface-subtle min-w-0 rounded-xl border p-3"
+          >
+            <dt className="text-xs font-semibold text-secondary">
+              {node.label}
+            </dt>
+            <dd
+              className={`mt-1 break-words text-sm font-bold tabular-nums ${
+                node.value
+                  ? "text-(--page-text)"
+                  : "text-muted"
+              }`}
+            >
+              {node.value || "待补充"}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+
   return (
     <PageWrapper className="space-y-3 sm:space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -2045,39 +2148,7 @@ export default function TeacherDossierPage() {
         >
           {activeTab === "profile" && (
             <div className="space-y-6">
-              {!ownProfile ? (
-                <TeacherDossierReport
-                  teacher={teacher}
-                  extras={evalExtras}
-                  showSensitive={showSensitive}
-                  canManageTeachers={can("manage_teachers")}
-                  canEditExtras={evalExtrasCanEdit}
-                  embedded
-                  primaryTrainerLine={
-                    currentTrainer.data ? (
-                      <span className="mt-0.5 block wrap-anywhere text-xs text-secondary">
-                        本期培训师：{!primary ? "待安排"
-                          : primary.round === (teacher.trainingRound || 1) && primary.cohortId === teacher.cohort?.id
-                            ? primaryLabel(primary) : "培训期次有变化，请刷新核对"}
-                      </span>
-                    ) : undefined
-                  }
-                  trainerErrorNode={
-                    currentTrainer.failed ? (
-                      <span role="alert" className="surface-danger-soft mt-1 block rounded-lg p-2 text-xs">
-                        本期培训师暂未查到。<button type="button" className="btn-secondary ml-2" onClick={currentTrainer.reload}>重试</button>
-                      </span>
-                    ) : undefined
-                  }
-                  onOpenAssessModal={() => {
-                    setAssessErr("");
-                    setGpiParseNotice("");
-                    setShowAssessModal(true);
-                  }}
-                  onOpenExtrasDrawer={() => setShowEvalExtrasDrawer(true)}
-                  onTogglePreOfferCheck={evalExtrasCanEdit ? handleTogglePreOfferCheck : undefined}
-                />
-              ) : (
+              {ownProfile ? (
                 <>
                   <TeacherGrowthBoard teacher={teacher} audience="teacher" />
                   <section className="report-sheet" aria-label="个人基础信息">
@@ -2135,50 +2206,126 @@ export default function TeacherDossierPage() {
                       </div>
                     </div>
                   </section>
+                  {keyDateSectionNode}
                 </>
-              )}
+              ) : (
+                <>
+                  <DossierAutoSummaryStrip
+                    preservicePoints={autoSummaryPreservicePoints}
+                    subjectTestScore={autoSummarySubjectTestScore}
+                    finalDecision={autoSummaryFinalDecision}
+                    first4WeeksFocus={teacher.preService?.first4WeeksFocus ?? null}
+                    onboardingSummary={teacher.onboardingSummary ?? null}
+                    mentorshipLogs={teacher.mentorshipLogs}
+                    capabilityProfile={teacher.capabilityProfile}
+                    qualityInspectionRecords={teacher.qualityInspectionRecords}
+                  />
 
-              <section
-                aria-label="关键时间节点"
-                className="card-surface min-w-0 space-y-3 p-4 sm:p-5"
-              >
-                <div className="min-w-0">
-                  <h2 className="text-base font-bold text-(--page-text)">
-                    关键时间节点
-                  </h2>
-                  <p className="mt-1 text-xs leading-5 text-secondary">
-                    分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。
-                  </p>
-                </div>
-                <dl className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                  {keyDateNodes.map((node) => (
-                    <div
-                      key={node.label}
-                      className="surface-subtle min-w-0 rounded-xl border p-3"
-                    >
-                      <dt className="text-xs font-semibold text-secondary">
-                        {node.label}
-                      </dt>
-                      <dd
-                        className={`mt-1 break-words text-sm font-bold tabular-nums ${
-                          node.value
-                            ? "text-(--page-text)"
-                            : "text-muted"
-                        }`}
+                  {isMentorFocusedViewer ? (
+                    <>
+                      <BentoCard padding="md" className="min-w-0 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h2 className="text-base font-bold text-(--page-text)">
+                              带教视角速览
+                            </h2>
+                            <p className="mt-1 text-xs leading-5 text-secondary">
+                              先看带教重点与最近一次磨课反馈，再按需展开完整资料。
+                            </p>
+                          </div>
+                          <StatusBadge tone="brand" label="带教优先视图" />
+                        </div>
+                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-3">
+                          <p className="text-xs font-semibold text-secondary">
+                            前 4 周带教重点
+                          </p>
+                          <p className="break-words text-sm leading-relaxed text-(--page-text)">
+                            {teacher.preService?.first4WeeksFocus ||
+                              "暂无特别重点，按常规带教节奏推进"}
+                          </p>
+                        </div>
+                        <div className="surface-subtle min-w-0 space-y-1 rounded-xl border p-3">
+                          <p className="text-xs font-semibold text-secondary">
+                            最近一次磨课 / 带教记录
+                          </p>
+                          {latestMentorLog ? (
+                            <>
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-secondary">
+                                <span className="font-bold tabular-nums text-(--page-text)">
+                                  {latestMentorLog.logDate || "日期待补"}
+                                </span>
+                                {latestMentorLog.courseLevel && (
+                                  <span className="surface-brand-soft inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+                                    {latestMentorLog.courseLevel}
+                                  </span>
+                                )}
+                                {latestMentorLog.logType && (
+                                  <span className="text-muted">{latestMentorLog.logType}</span>
+                                )}
+                              </div>
+                              {latestMentorLog.strengths && (
+                                <p className="break-words text-xs leading-relaxed text-secondary">
+                                  <strong className="text-(--page-text)">亮点：</strong>
+                                  {latestMentorLog.strengths}
+                                </p>
+                              )}
+                              {latestMentorLog.improvements && (
+                                <p className="break-words text-xs leading-relaxed text-secondary">
+                                  <strong className="text-(--page-text)">待改进：</strong>
+                                  {latestMentorLog.improvements}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-xs text-muted">
+                              暂无带教记录，完成首次磨课后来这里查看。
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTab("mentor")}
+                            className="btn-primary-glow px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer"
+                          >
+                            去录入磨课 / 查看带教记录
+                          </button>
+                        </div>
+                      </BentoCard>
+
+                      {canViewInternalDossier && (
+                        <CapabilityInspectionPanel
+                          capabilityProfile={teacher.capabilityProfile}
+                          qualityInspectionRecords={teacher.qualityInspectionRecords}
+                          mentorshipLogs={teacher.mentorshipLogs}
+                        />
+                      )}
+
+                      {keyDateSectionNode}
+
+                      <SmoothDisclosure
+                        summary="展开完整招聘与背景资料（按需查看）"
+                        className="min-w-0"
                       >
-                        {node.value || "待补充"}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
+                        {teacherDossierReportNode}
+                      </SmoothDisclosure>
+                    </>
+                  ) : (
+                    <>
+                      {canViewInternalDossier && (
+                        <CapabilityInspectionPanel
+                          capabilityProfile={teacher.capabilityProfile}
+                          qualityInspectionRecords={teacher.qualityInspectionRecords}
+                          mentorshipLogs={teacher.mentorshipLogs}
+                        />
+                      )}
 
-              {canViewInternalDossier && (
-                <CapabilityInspectionPanel
-                  capabilityProfile={teacher.capabilityProfile}
-                  qualityInspectionRecords={teacher.qualityInspectionRecords}
-                  mentorshipLogs={teacher.mentorshipLogs}
-                />
+                      {keyDateSectionNode}
+
+                      {teacherDossierReportNode}
+                    </>
+                  )}
+                </>
               )}
 
               {/* 离职归档编辑卡（人力主管 / 解锁权限角色可见） */}

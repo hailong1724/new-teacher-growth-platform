@@ -34,8 +34,10 @@ import {
 import { CohortBadge, GroupHeader, ProjectBadge, ProjectCohortTags, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
-import { displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
+import { displayInspectionConclusionLabel, displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
 import type { StageSummary } from "@/lib/teacher-stage-summary";
+import type { CapabilityProfileItem } from "@/components/charts";
+import type { QualityInspectionRecordView } from "@/components/teachers/CapabilityInspectionPanel";
 import { useAuth } from "@/components/AuthContext";
 import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
@@ -79,6 +81,8 @@ interface TeacherRow {
   stageSummary?: StageSummary;
   probationReview?: { status: string } | null;
   matchedTrackingBadges?: Array<{ label: string; severity: "high" | "positive" }>;
+  capabilityProfile?: CapabilityProfileItem[] | null;
+  qualityInspectionRecords?: QualityInspectionRecordView[] | null;
 }
 
 interface CohortOption {
@@ -108,6 +112,65 @@ const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "dan
   常规离职: "neutral",
   试用期未通过: "danger",
 };
+
+type ScoredCapability = CapabilityProfileItem & { avgPct: number; sampleCount: number };
+
+function inspectionConclusionTone(label: string): "success" | "warm" | "danger" | "neutral" {
+  if (label === "通过") return "success";
+  if (label === "待复检") return "warm";
+  if (label === "暂未通过") return "danger";
+  return "neutral";
+}
+
+function latestInspectionSummary(records?: QualityInspectionRecordView[] | null) {
+  const valid = (Array.isArray(records) ? records : [])
+    .filter(
+      (record) =>
+        Boolean(record) &&
+        record.rowStatus !== "absent" &&
+        displayInspectionConclusionLabel(record.conclusion) !== "请假"
+    )
+    .slice()
+    .sort((a, b) =>
+      String(b.inspectionDate ?? "").localeCompare(String(a.inspectionDate ?? ""))
+    );
+  const latestInsp = valid[0] ?? null;
+  const conclusionLabel = latestInsp
+    ? displayInspectionConclusionLabel(latestInsp.conclusion)
+    : "";
+  const isPotentialModel = Boolean(
+    latestInsp &&
+      latestInsp.detailLevel === "full" &&
+      conclusionLabel === "通过" &&
+      typeof latestInsp.scorePct === "number" &&
+      latestInsp.scorePct >= 90
+  );
+  return { latestInsp, conclusionLabel, isPotentialModel };
+}
+
+function capabilityHighlights(profile?: CapabilityProfileItem[] | null) {
+  const items = (Array.isArray(profile) ? profile : []).filter(
+    (item): item is ScoredCapability =>
+      Boolean(item) &&
+      typeof item.sampleCount === "number" &&
+      item.sampleCount > 0 &&
+      typeof item.avgPct === "number" &&
+      Number.isFinite(item.avgPct)
+  );
+  const strength =
+    items
+      .filter((item) => item.avgPct >= 80)
+      .sort((a, b) => b.avgPct - a.avgPct)[0] ?? null;
+  const focus =
+    items
+      .filter((item) => item.avgPct < 80)
+      .sort((a, b) => a.avgPct - b.avgPct)[0] ?? null;
+  return { strength, focus };
+}
+
+function capabilityDisplayName(item: CapabilityProfileItem): string {
+  return item.shortLabel || item.label || item.code || "待评估维度";
+}
 
 const INITIAL_FORM = {
   name: "",
@@ -506,22 +569,28 @@ export default function TeachersRosterPage() {
         setExportErr(auditData?.error || "记录导出审计失败，已取消导出");
         return;
       }
-      const rows = filteredTeachers.map((t) => ({
-        档案编号: t.candidateCode,
-        姓名: t.name,
-        所属项目: t.project,
-        职前批次: t.cohort?.name || "未分批次",
-        当前阶段: t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage),
-        定岗: t.classRole || "-",
-        意向校区: t.targetCampus || "-",
-        带教导师: t.mentorName || "待分配",
-        毕业院校: t.university || "-",
-        学历: t.education || "-",
-        专业: t.major || "-",
-        毕业年份: t.graduationYear || "",
-        职前积分: t.training?.points ?? "",
-        学科功底测: t.training?.subject ?? "",
-      }));
+      const rows = filteredTeachers.map((t) => {
+        const { conclusionLabel } = latestInspectionSummary(t.qualityInspectionRecords);
+        const { focus } = capabilityHighlights(t.capabilityProfile);
+        return {
+          档案编号: t.candidateCode,
+          姓名: t.name,
+          所属项目: t.project,
+          职前批次: t.cohort?.name || "未分批次",
+          当前阶段: t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage),
+          定岗: t.classRole || "-",
+          意向校区: t.targetCampus || "-",
+          带教导师: t.mentorName || "待分配",
+          毕业院校: t.university || "-",
+          学历: t.education || "-",
+          专业: t.major || "-",
+          毕业年份: t.graduationYear || "",
+          职前积分: t.stageSummary?.preservice?.points ?? t.training?.points ?? "",
+          学科功底测: t.training?.subject ?? "",
+          最新课检结论: conclusionLabel || "暂未课检",
+          待提升能力: focus ? capabilityDisplayName(focus) : "—",
+        };
+      });
       await downloadSheetsAsXlsx(`新师档案_${new Date().toISOString().slice(0, 10)}.xlsx`, [
         { name: "新师档案", rows },
       ]);
@@ -571,7 +640,7 @@ export default function TeachersRosterPage() {
                 setParseTip("");
                 setShowAdd(true);
               }}
-              className="btn-primary-glow px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              className="btn-secondary px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4" /> 新建候选人档案
             </button>
@@ -747,16 +816,16 @@ export default function TeachersRosterPage() {
             description="调整筛选条件或新建候选人档案后即可在此查看。"
           />
         ) : (
-        <table className="w-full min-w-[1080px] text-left border-collapse">
+        <table className="w-full min-w-[1240px] text-left border-collapse">
           <thead>
             <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
               <th className="py-3.5 px-5">新师与学历</th>
               <th className="py-3.5 px-4">项目 / 批次 / 校区 / 导师</th>
               <th className="py-3.5 px-4">当前阶段</th>
-              <th className="py-3.5 px-4">职前积分 / 功底测</th>
-              <th className="py-3.5 px-4">职前汇总</th>
+              <th className="py-3.5 px-4">职前与终试</th>
               <th className="py-3.5 px-4">岗前汇总</th>
               <th className="py-3.5 px-4">带教汇总</th>
+              <th className="py-3.5 px-4">课检与 10 维能力</th>
               {showSensitive && <th className="py-3.5 px-4">GPI 与关注提示</th>}
               <th className="py-3.5 px-5 text-right">操作</th>
             </tr>
@@ -805,8 +874,18 @@ export default function TeachersRosterPage() {
                 const preserviceSummary = t.stageSummary?.preservice;
                 const onboardingSummary = t.stageSummary?.onboarding;
                 const mentorshipSummary = t.stageSummary?.mentorship;
-                const isEndedStage = ["短期离职", "常规离职", "试用期淘汰", "职前淘汰"].includes(t.stage);
-                const isOnboardedStage = ["岗前培训中", "项目试用期", "独立阶段"].includes(t.stage);
+                const preservicePoints = preserviceSummary?.points ?? t.training?.points ?? null;
+                const subjectScore = t.training?.subject ?? null;
+                const finalDecision = preserviceSummary?.finalDecision ?? t.training?.entry ?? "待核验";
+                const hasOnboardingData =
+                  Boolean(onboardingSummary) &&
+                  (onboardingSummary?.attendedDays != null || onboardingSummary?.contestAverage != null);
+                const { latestInsp, conclusionLabel, isPotentialModel } = latestInspectionSummary(
+                  t.qualityInspectionRecords
+                );
+                const { strength: topStrength, focus: topFocus } = capabilityHighlights(
+                  t.capabilityProfile
+                );
                 const cleanSchool = t.university && t.university !== "待补录" ? t.university : "";
                 const cleanTag = t.schoolTag && t.schoolTag !== "待补录" ? t.schoolTag : "";
                 const eduParts = [
@@ -866,46 +945,32 @@ export default function TeachersRosterPage() {
                     </td>
 
                     <td className="py-4 px-4 whitespace-nowrap">
-                      {t.stage === "待入营" && !hasAnyTraining ? (
+                      {t.stage === "待入营" && !hasAnyTraining && !preserviceSummary ? (
                         <div className="text-xs text-muted">尚未入营</div>
-                      ) : (isOnboardedStage || isEndedStage) && !hasAnyTraining ? (
-                        <div className="text-xs text-secondary">
-                          {isEndedStage ? "历史记录" : "已入职"}
-                        </div>
                       ) : (
-                        <div className="flex items-center gap-2.5">
-                          <div className="text-xs text-secondary">
-                            <div>本轮记分（可能含预填）：<strong>{pts==null?"待核验":pts+" 分"}</strong></div>
-                            <div>功底测：{subj==null?"待核验":subj+" 分"}</div>
-                            <div>终试资格：{entry ?? "待核验"}</div>
-                          </div>
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="py-4 px-4 whitespace-nowrap">
-                      {preserviceSummary ? (
                         <div className="text-xs text-secondary space-y-0.5">
                           <div>
                             积分：
-                            <strong>
-                              {preserviceSummary.points == null
-                                ? "—"
-                                : `${preserviceSummary.points} 分`}
+                            <strong className="text-(--page-text)">
+                              {preservicePoints == null ? "待补录" : `${preservicePoints} 分`}
+                            </strong>
+                          </div>
+                          <div>
+                            功底测：
+                            <strong className="text-(--page-text)">
+                              {subjectScore == null ? "待补录" : `${subjectScore} 分`}
                             </strong>
                           </div>
                           <div>
                             终试：
-                            <strong>{preserviceSummary.finalDecision ?? "—"}</strong>
+                            <strong className="text-(--page-text)">{finalDecision || "待核验"}</strong>
                           </div>
                         </div>
-                      ) : (
-                        <span className="text-xs text-muted">—</span>
                       )}
                     </td>
 
                     <td className="py-4 px-4 whitespace-nowrap">
-                      {onboardingSummary ? (
+                      {hasOnboardingData && onboardingSummary ? (
                         <div className="text-xs text-secondary space-y-0.5">
                           <div>
                             已签到：
@@ -925,7 +990,7 @@ export default function TeachersRosterPage() {
                           </div>
                         </div>
                       ) : (
-                        <span className="text-xs text-muted">—</span>
+                        <span className="text-xs text-muted">未参营（选配）</span>
                       )}
                     </td>
 
@@ -944,6 +1009,45 @@ export default function TeachersRosterPage() {
                       ) : (
                         <span className="text-xs text-muted">—</span>
                       )}
+                    </td>
+
+                    <td className="py-4 px-4">
+                      <div className="max-w-[220px] min-w-0 space-y-1.5 text-xs">
+                        {latestInsp ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge
+                              tone={inspectionConclusionTone(conclusionLabel)}
+                              label={conclusionLabel}
+                              className="!px-2 !py-0.5 !text-[10px]"
+                            />
+                            {isPotentialModel && (
+                              <span className="surface-warm-soft inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
+                                高潜模范
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-muted">暂未课检</div>
+                        )}
+                        {(topStrength || topFocus) && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {topStrength && (
+                              <span className="surface-growth-soft inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold">
+                                <span className="break-words">
+                                  优势：{capabilityDisplayName(topStrength)}
+                                </span>
+                              </span>
+                            )}
+                            {topFocus && (
+                              <span className="surface-warm-soft inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold">
+                                <span className="break-words">
+                                  待提升：{capabilityDisplayName(topFocus)}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </td>
 
                     {showSensitive && (
