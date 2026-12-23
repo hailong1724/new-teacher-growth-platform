@@ -24,15 +24,6 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -40,6 +31,7 @@ import {
   ClipboardCheck,
   ChevronRight,
   Eye,
+  FileSpreadsheet,
   HeartHandshake,
   Lock,
   MessageSquareReply,
@@ -51,6 +43,15 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { RehearsalTrendChart } from "@/components/charts";
+import { buildPureRehearsalSeries } from "@/lib/rehearsal-series";
+import { CANONICAL_CAPABILITIES } from "@/lib/capability-taxonomy";
+import {
+  MentorRubricForm,
+  type MentorRubricInitial,
+  type MentorRubricResult,
+} from "@/components/mentor/MentorRubricForm";
+import { MentorInspectionFeedbackCard } from "@/components/mentor/MentorInspectionFeedbackCard";
 import { useAuth } from "@/components/AuthContext";
 import {
   MENTOR_ASSIST_OPTIONS,
@@ -97,6 +98,16 @@ interface MentorTeacher {
     courseLevel: string;
     unitTopic?: string;
     rubricScoresJson?: string;
+    sectionScoresJson?: string;
+    scorePct?: number | null;
+    templateVersionId?: string | null;
+    templateVersion?: {
+      id?: string;
+      version?: number;
+      itemsJson?: string;
+      sectionsJson?: string;
+      family?: { name?: string; scene?: string } | null;
+    } | null;
     studyReflection?: string;
     score: number | null;
     strengths: string;
@@ -143,6 +154,7 @@ function mentorTodoCount(t: MentorTeacher): number {
 }
 
 type RubricDraft = Record<RubricKey, number | "">;
+type ScoreMode = "template" | "rubric" | "total";
 
 const emptyRubric: RubricDraft = {
   teachingGoal: "",
@@ -157,9 +169,11 @@ const emptyQuick = {
   logType: "磨课记录",
   courseLevel: "体验课",
   unitTopic: "",
-  scoreMode: "rubric" as "rubric" | "total",
+  scoreMode: "template" as ScoreMode,
   score: "",
   rubric: emptyRubric,
+  rubricTemplate: null as MentorRubricInitial | null,
+  rubricResult: null as MentorRubricResult | null,
   strengths: "",
   improvements: "",
   studyReflection: "",
@@ -177,26 +191,97 @@ function rubricScoresFromDraft(draft: RubricDraft): RubricScores | null {
   return scores;
 }
 
-function LogRubricDetail({ rubricScoresJson }: { rubricScoresJson?: string }) {
-  const scores = parseRubricScoresJson(rubricScoresJson ?? "");
-  if (!scores) return <span className="text-muted">未记录分项</span>;
+const KNOWN_SCORE_LABELS: Record<string, string> = {
+  ...Object.fromEntries(MENTORSHIP_RUBRIC_ITEMS.map((item) => [item.key, item.label])),
+  ...Object.fromEntries(CANONICAL_CAPABILITIES.map((item) => [item.code, item.label])),
+};
+
+const OLD_RUBRIC_MAX: Record<string, number> = Object.fromEntries(
+  MENTORSHIP_RUBRIC_ITEMS.map((item) => [item.key, item.max])
+);
+
+function parseScoreMap(raw?: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!raw || !raw.trim()) return out;
+  const pattern = /"([^"]+)"\s*:\s*(-?\d+(?:\.\d+)?)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw)) !== null) {
+    const value = Number(match[2]);
+    if (Number.isFinite(value)) out[match[1]] = value;
+  }
+  return out;
+}
+
+function parseSectionKeys(raw?: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  const keys: string[] = [];
+  const pattern = /"([^"]+)"\s*:\s*\{/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw)) !== null) {
+    if (!keys.includes(match[1])) keys.push(match[1]);
+  }
+  return keys;
+}
+
+function parseItemLabelMap(raw?: string): Record<string, { label: string; max: number | null }> {
+  const out: Record<string, { label: string; max: number | null }> = {};
+  if (!raw || !raw.trim()) return out;
+  const pattern = /"key"\s*:\s*"([^"]+)"[\s\S]*?"label"\s*:\s*"([^"]+)"[\s\S]*?"max"\s*:\s*(\d+(?:\.\d+)?)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw)) !== null) {
+    const max = Number(match[3]);
+    out[match[1]] = { label: match[2], max: Number.isFinite(max) ? max : null };
+  }
+  return out;
+}
+
+function LogRubricDetail({
+  rubricScoresJson,
+  templateVersion,
+}: {
+  rubricScoresJson?: string;
+  templateVersion?: MentorTeacher["mentorshipLogs"][number]["templateVersion"];
+}) {
+  const parsedFallback = parseRubricScoresJson(rubricScoresJson ?? "");
+  const scoreMap = parseScoreMap(rubricScoresJson);
+  if (Object.keys(scoreMap).length === 0 && parsedFallback) {
+    for (const item of MENTORSHIP_RUBRIC_ITEMS) {
+      scoreMap[item.key] = parsedFallback[item.key];
+    }
+  }
+  const entries = Object.entries(scoreMap);
+  if (entries.length === 0) return <span className="text-muted">未记录分项</span>;
+  const itemMeta = parseItemLabelMap(templateVersion?.itemsJson);
+  const total = Math.round(entries.reduce((sum, [, value]) => sum + value, 0) * 10) / 10;
+  const templateLabel = templateVersion?.family?.name
+    ? `${templateVersion.family.name}${templateVersion.version ? ` · 第 ${templateVersion.version} 版` : ""}`
+    : "";
   return (
     <SmoothDisclosure
-      summary={`展开查看 5 维得分明细 · 合计 ${sumRubricScores(scores)} 分`}
+      summary={`展开查看分项得分明细 · 合计 ${total} 分`}
       summaryClassName="py-1 !text-xs text-brand"
     >
+      {templateLabel && (
+        <p className="mt-1 text-[11px] text-secondary">评分模板：{templateLabel}</p>
+      )}
       <dl className="mt-1.5 grid grid-cols-1 gap-1 sm:grid-cols-2">
-        {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
-          <div
-            key={item.key}
-            className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) px-2 py-1"
-          >
-            <dt className="text-secondary">{item.label}</dt>
-            <dd className="font-bold tabular-nums">
-              {scores[item.key]} / {item.max}
-            </dd>
-          </div>
-        ))}
+        {entries.map(([key, value]) => {
+          const meta = itemMeta[key];
+          const label = meta?.label ?? KNOWN_SCORE_LABELS[key] ?? key;
+          const max = meta?.max ?? OLD_RUBRIC_MAX[key] ?? null;
+          return (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-2 rounded-lg border border-(--border-subtle) px-2 py-1"
+            >
+              <dt className="min-w-0 break-words text-secondary">{label}</dt>
+              <dd className="shrink-0 font-bold tabular-nums">
+                {value}
+                {max !== null ? ` / ${max}` : ""}
+              </dd>
+            </div>
+          );
+        })}
       </dl>
     </SmoothDisclosure>
   );
@@ -245,6 +330,7 @@ function MentorDesk() {
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [mentorTab, setMentorTab] = useState<"quick" | "plan">("quick");
   const [editVersion, setEditVersion] = useState(0);
+  const [rubricFormEpoch, setRubricFormEpoch] = useState(0);
   const quickSending = useRef(false);
   const pendingQuickAttempts = useRef(new Map<string, string>());
   const [savingQuick, setSavingQuick] = useState(false);
@@ -277,9 +363,11 @@ function MentorDesk() {
     courseLevel: "体验课",
     unitTopic: "",
     studyReflection: "",
-    scoreMode: "total" as "rubric" | "total",
+    scoreMode: "total" as ScoreMode,
     score: "",
     rubric: emptyRubric as RubricDraft,
+    rubricTemplate: null as MentorRubricInitial | null,
+    rubricResult: null as MentorRubricResult | null,
     strengths: "",
     improvements: "",
     prevIssueImproved: "",
@@ -353,7 +441,13 @@ function MentorDesk() {
       return { owner, form: changed };
     });
   };
-  const dirty = (Object.keys(emptyQuick) as (keyof typeof emptyQuick)[]).some(k => logForm[k] !== emptyQuick[k]);
+  const dirty =
+    (Object.keys(emptyQuick) as (keyof typeof emptyQuick)[])
+      .filter((key) => key !== "rubricResult" && key !== "rubricTemplate")
+      .some((key) => logForm[key] !== emptyQuick[key]) ||
+    Object.values(logForm.rubricTemplate?.itemScores ?? {}).some(
+      (value) => typeof value === "number" && Number.isFinite(value)
+    );
   const logRubricScores = rubricScoresFromDraft(logForm.rubric);
   const filledRubricCount = MENTORSHIP_RUBRIC_ITEMS.filter(item => logForm.rubric[item.key] !== "").length;
   const logRubricTotal = logRubricScores ? sumRubricScores(logRubricScores) : null;
@@ -465,16 +559,7 @@ function MentorDesk() {
   const displayLogs = menteeFocus === "reply" && activeTeacher
     ? activeLogs.filter(l => canReply(activeTeacher, l) && !l.mentorReply)
     : mentorTab === "quick" && !showAllLogs ? activeLogs.slice(0, 5) : activeLogs;
-  const scorePoints = activeLogs
-    .filter((log) => log.logType !== "新师自打卡" && typeof log.score === "number" && Number.isFinite(log.score))
-    .map((log) => ({
-      id: log.id,
-      date: log.logDate,
-      score: log.score as number,
-      courseLevel: log.courseLevel,
-      createdAt: log.createdAt || "",
-    }))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const rehearsalSeries = buildPureRehearsalSeries(activeLogs);
   const nextRehearsalNumber = activeLogs.filter((log) => log.logType === "磨课记录").length + 1;
 
   // 课堂维度引导只向所选文本框末尾追加短语，不覆盖已有输入，也不进入提交字段。
@@ -558,14 +643,26 @@ function MentorDesk() {
           interactionMgmt: parsedRubric.interactionMgmt,
         }
       : emptyRubric;
+    const isTemplateBound = Boolean(l.templateVersionId);
+    const templateScores = isTemplateBound ? parseScoreMap(l.rubricScoresJson) : {};
+    const sectionKeys = isTemplateBound ? parseSectionKeys(l.sectionScoresJson) : [];
+    const templateInitial: MentorRubricInitial | null = isTemplateBound
+      ? {
+          templateVersionId: l.templateVersionId,
+          enabledSectionKeys: sectionKeys.length > 0 ? sectionKeys : [],
+          itemScores: templateScores,
+        }
+      : null;
     setEditLogForm({
       observation: l.observation ?? null,
       courseLevel: l.courseLevel || "体验课",
       unitTopic: l.unitTopic || "",
       studyReflection: l.studyReflection || "",
-      scoreMode: parsedRubric ? "rubric" : "total",
+      scoreMode: isTemplateBound ? "template" : parsedRubric ? "rubric" : l.score != null ? "total" : "template",
       score: l.score != null ? String(l.score) : "",
       rubric: rubricDraft,
+      rubricTemplate: templateInitial,
+      rubricResult: null,
       strengths: l.strengths || "",
       improvements: l.improvements || "",
       prevIssueImproved: l.prevIssueImproved || "",
@@ -582,11 +679,40 @@ function MentorDesk() {
     const isSelfCheckin = editLogTarget.log.logType === "新师自打卡";
     let scorePayload: string | number = editLogForm.score;
     let rubricPayload: RubricScores | null | undefined = undefined;
+    let templatePayload:
+      | {
+          templateVersionId: string;
+          itemScores: Record<string, number>;
+          enabledSectionKeys: string[];
+        }
+      | undefined = undefined;
     if (!isSelfCheckin) {
-      if (editLogForm.scoreMode === "rubric") {
+      if (editLogForm.scoreMode === "template") {
+        const result = editLogForm.rubricResult;
+        if (!result || result.loading) {
+          setEditLogErr("评分模板正在读取，请稍候再保存。");
+          return;
+        }
+        if (!result.templateVersionId) {
+          setEditLogErr("请先选择评分模板。");
+          return;
+        }
+        if (!result.complete) {
+          setEditLogErr(
+            result.error ||
+              `请完整填写评分模板中的评分项（当前已填 ${result.filledCount}/${result.requiredCount} 项）。`
+          );
+          return;
+        }
+        templatePayload = {
+          templateVersionId: result.templateVersionId,
+          itemScores: result.itemScores,
+          enabledSectionKeys: result.enabledSectionKeys,
+        };
+      } else if (editLogForm.scoreMode === "rubric") {
         const filled = MENTORSHIP_RUBRIC_ITEMS.filter((item) => editLogForm.rubric[item.key] !== "").length;
         if (filled > 0 && filled < MENTORSHIP_RUBRIC_ITEMS.length) {
-          setEditLogErr(`请补齐 5 项分项评分（当前已填 ${filled}/5 项），或切换回「仅填总分」。`);
+          setEditLogErr(`请补齐 5 项分项评分（当前已填 ${filled}/5 项），或切换到其他评分方式。`);
           return;
         }
         const parsed = rubricScoresFromDraft(editLogForm.rubric);
@@ -606,6 +732,12 @@ function MentorDesk() {
         rubricPayload = null;
       }
     }
+    const studyReflection =
+      editLogTarget.log.logType === "磨课记录" ? editLogForm.studyReflection.trim() : "";
+    if (studyReflection.length > 2000) {
+      setEditLogErr("学习心得与复盘笔记不能超过 2000 字。");
+      return;
+    }
     setEditLogSaving(true);
     try {
       const res = await fetch("/api/mentorship", {
@@ -617,8 +749,15 @@ function MentorDesk() {
           id: editLogTarget.log.id,
           courseLevel: editLogForm.courseLevel,
           unitTopic: editLogForm.unitTopic,
-          studyReflection: editLogForm.studyReflection,
-          score: isSelfCheckin ? undefined : scorePayload,
+          studyReflection,
+          score: isSelfCheckin ? undefined : templatePayload ? undefined : scorePayload,
+          ...(templatePayload
+            ? {
+                templateVersionId: templatePayload.templateVersionId,
+                itemScores: templatePayload.itemScores,
+                enabledSectionKeys: templatePayload.enabledSectionKeys,
+              }
+            : {}),
           ...(rubricPayload !== undefined ? { rubricScores: rubricPayload } : {}),
           strengths: editLogForm.strengths,
           improvements: editLogForm.improvements,
@@ -670,9 +809,33 @@ function MentorDesk() {
       return;
     }
     if (quickSending.current || replySaving) return;
+    const templateResult = logForm.scoreMode === "template" ? logForm.rubricResult : null;
+    if (logForm.scoreMode === "template") {
+      if (!templateResult || templateResult.loading) {
+        setErr("评分模板正在读取，请稍候再保存。");
+        return;
+      }
+      if (!templateResult.templateVersionId) {
+        setErr("请先选择评分模板。");
+        return;
+      }
+      if (!templateResult.complete) {
+        setErr(
+          templateResult.error ||
+            `请完整填写评分模板中的评分项（当前已填 ${templateResult.filledCount}/${templateResult.requiredCount} 项）。`
+        );
+        return;
+      }
+    }
+    const studyReflection =
+      logForm.logType === "磨课记录" ? logForm.studyReflection.trim() : "";
+    if (studyReflection.length > 2000) {
+      setErr("学习心得与复盘笔记不能超过 2000 字。");
+      return;
+    }
     const rubricDraftScores = rubricScoresFromDraft(logForm.rubric);
     if (logForm.scoreMode === "rubric" && filledRubricCount > 0 && !rubricDraftScores) {
-      setErr("请完整填写 5 项分项评分，或切换到「仅填总分」。");
+      setErr("请完整填写 5 项分项评分，或切换到其他评分方式。");
       return;
     }
     if (logForm.scoreMode === "rubric" && rubricDraftScores) {
@@ -692,17 +855,23 @@ function MentorDesk() {
       logType: logForm.logType,
       courseLevel: logForm.courseLevel,
       unitTopic: logForm.unitTopic,
-      studyReflection: logForm.studyReflection,
+      studyReflection,
       strengths: logForm.strengths,
       improvements: logForm.improvements,
       prevIssueImproved: logForm.prevIssueImproved,
       scenarioSimulated: logForm.scenarioSimulated,
       assistType: logForm.assistType,
-      ...(logForm.scoreMode === "rubric"
-        ? rubricDraftScores
-          ? { rubricScores: rubricDraftScores }
-          : {}
-        : { score: logForm.score }),
+      ...(logForm.scoreMode === "template" && templateResult
+        ? {
+            templateVersionId: templateResult.templateVersionId,
+            itemScores: templateResult.itemScores,
+            enabledSectionKeys: templateResult.enabledSectionKeys,
+          }
+        : logForm.scoreMode === "rubric"
+          ? rubricDraftScores
+            ? { rubricScores: rubricDraftScores }
+            : {}
+          : { score: logForm.score }),
     };
     const payload = JSON.stringify(requestBody);
     try {
@@ -728,6 +897,7 @@ function MentorDesk() {
         window.dispatchEvent(new Event("work-items-changed"));
         setToast(`已保存 ${activeTeacher?.name} 的「${logForm.logType}」`);
         setDraft(prev => prev?.owner === targetId && prev.form === logForm ? null : prev);
+        setRubricFormEpoch((epoch) => epoch + 1);
         load();
       } else if (res.status >= 500) {
         setErr("还没有收到保存确认，草稿仍在。请保持原内容再点一次保存，不会重复记入。");
@@ -760,9 +930,18 @@ function MentorDesk() {
             <HeartHandshake className="size-6 text-brand" aria-hidden="true"/>我的带教工作台
             {loaded && <span className="text-sm font-medium text-secondary">{teachers.length} 人</span>}
           </h1>
-          <p className="mt-1 text-sm text-secondary">选一位新师写反馈，或点待办筛选需要帮助的人。</p>
+          <p className="mt-1 text-sm text-secondary">选一位新师写反馈或点待办筛选，右侧可记录磨课与查看课检摘要。</p>
         </div>
-        <div className="flex max-w-full gap-2">
+        <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
+          {(can("import_rehearsal_delegate") || can("import_data")) && (
+            <Link
+              href="/settings/import"
+              className="btn-secondary inline-flex items-center gap-1 text-xs font-semibold"
+            >
+              <FileSpreadsheet className="size-3.5" aria-hidden="true" />
+              导入批磨课互评表
+            </Link>
+          )}
           {projects.length > 1 && <SelectField aria-label="按项目筛选带教新师" wrapperClassName="min-w-0"
             value={project} onChange={e => filterTeachers(e.target.value, stageGroup)}>
             <option value="">全部项目</option>
@@ -967,66 +1146,28 @@ function MentorDesk() {
                   </div>
                 </SmoothDisclosure>}
               </BentoCard>
-              <BentoCard as="section" ariaLabel="历次磨课分数进步曲线" className="min-w-0 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-bold">历次磨课分数进步曲线</h2>
-                    <p className="mt-0.5 text-xs leading-5 text-secondary">
-                      按日期先后展示当前新师带教记录中的有效评分。
-                    </p>
-                  </div>
+              <section className="min-w-0 space-y-2" aria-label="历次磨课分数进步曲线">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <span className="text-xs leading-5 text-secondary">
+                    仅统计磨课记录，线上督课、线下督课、预警与自打卡不计入曲线。
+                  </span>
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
                     <Lock size={13} aria-hidden="true" />仅内部可见，新师不可见
                   </span>
                 </div>
-                {scorePoints.length < 2 ? (
-                  <p className="surface-subtle rounded-xl border border-(--border-subtle) p-3 text-xs text-secondary">
-                    至少记录 2 次评分后，这里会展示进步曲线
-                  </p>
-                ) : (
-                  <div className="h-56 w-full min-w-0">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={scorePoints} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
-                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-                        <XAxis
-                          dataKey="date"
-                          tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
-                          tickLine={false}
-                          axisLine={{ stroke: "var(--chart-grid)" }}
-                        />
-                        <YAxis
-                          domain={[0, 100]}
-                          tick={{ fontSize: 11, fill: "var(--text-secondary)" }}
-                          tickLine={false}
-                          axisLine={false}
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            background: "var(--surface-card)",
-                            border: "1px solid var(--border-subtle)",
-                            borderRadius: "0.65rem",
-                            boxShadow: "var(--card-shadow)",
-                            color: "var(--page-text)",
-                            fontSize: "12px",
-                          }}
-                          labelStyle={{ color: "var(--text-secondary)", fontWeight: 600 }}
-                          itemStyle={{ color: "var(--brand-text)" }}
-                          formatter={(value) => [`${value} 分`, "评分"]}
-                        />
-                        <Line
-                          type="monotone"
-                          dataKey="score"
-                          name="评分"
-                          stroke="var(--chart-primary)"
-                          strokeWidth={2.5}
-                          dot={{ r: 4, fill: "var(--chart-primary)", stroke: "var(--surface-card)", strokeWidth: 2 }}
-                          activeDot={{ r: 6 }}
-                        />
-                      </LineChart>
-                    </ResponsiveContainer>
-                  </div>
-                )}
-              </BentoCard>
+                <RehearsalTrendChart
+                  points={rehearsalSeries}
+                  title="历次磨课分数进步曲线"
+                  description="按日期先后展示当前新师每次磨课的得分率变化，70 分制与 100 分制统一换算为得分率对比。"
+                />
+              </section>
+              {menteeFocus !== "reply" && (
+                <MentorInspectionFeedbackCard
+                  teacherId={activeTeacher.id}
+                  teacherName={activeTeacher.name}
+                  refreshKey={`${activeTeacher.id}:${editVersion}`}
+                />
+              )}
             <div className="min-w-0 space-y-3">
               {menteeFocus !== "reply" && mentorTab === "plan" && (
                 <GrowthPlan key={activeTeacher.id} teacherId={activeTeacher.id} stage={activeTeacher.stage}
@@ -1105,18 +1246,20 @@ function MentorDesk() {
                       </div>;
                     })}
                   </div>
-                  <div className="min-w-0 space-y-1">
-                    <label htmlFor="feedback-study-reflection" className="block text-sm font-semibold">学习心得 / 复盘笔记</label>
-                    <textarea
-                      id="feedback-study-reflection"
-                      rows={2}
-                      maxLength={800}
-                      value={logForm.studyReflection}
-                      onChange={e => setLogForm({...logForm, studyReflection: e.target.value})}
-                      placeholder="记录新师这次备课与磨课后的收获、反思和下一步练习计划。"
-                      className="input-refined block w-full scroll-mt-24 px-3 py-2 text-base sm:text-sm"
-                    />
-                  </div>
+                  {logForm.logType === "磨课记录" && (
+                    <div className="min-w-0 space-y-1">
+                      <label htmlFor="feedback-study-reflection" className="block text-sm font-semibold">学习心得 / 复盘笔记</label>
+                      <textarea
+                        id="feedback-study-reflection"
+                        rows={2}
+                        maxLength={2000}
+                        value={logForm.studyReflection}
+                        onChange={e => setLogForm({...logForm, studyReflection: e.target.value})}
+                        placeholder="记录新师这次备课与磨课后的收获、反思和下一步练习计划（最多 2000 字）。"
+                        className="input-refined block w-full scroll-mt-24 px-3 py-2 text-base sm:text-sm"
+                      />
+                    </div>
+                  )}
                   <div className="surface-subtle space-y-2 rounded-xl border border-(--border-subtle) p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-secondary">
@@ -1194,12 +1337,37 @@ function MentorDesk() {
                           value={logForm.scoreMode}
                           onChange={(mode) => setLogForm({...logForm, scoreMode: mode})}
                           options={[
-                            { value: "rubric", label: "分项评分（5 项 × 20 分）" },
+                            { value: "template", label: "评分模板（T1 / T3）" },
+                            { value: "rubric", label: "旧版分项（5 项 × 20 分）" },
                             { value: "total", label: "仅填总分" },
                           ]}
                         />
                       </div>
-                      {logForm.scoreMode === "rubric" ? (
+                      {logForm.scoreMode === "template" ? (
+                        <MentorRubricForm
+                          key={`${owner}:${rubricFormEpoch}`}
+                          value={logForm.rubricTemplate}
+                          teacherProject={activeTeacher.project}
+                          preferredFamilyCode={
+                            logForm.logType === "磨课记录" ? "rehearsal_t1_v1" : "inspection_t3_v1"
+                          }
+                          disabled={savingQuick}
+                          compact
+                          onChange={(result) =>
+                            setLogForm((prev) => ({
+                              ...prev,
+                              rubricResult: result,
+                              rubricTemplate: result.templateVersionId
+                                ? {
+                                    templateVersionId: result.templateVersionId,
+                                    enabledSectionKeys: result.enabledSectionKeys,
+                                    itemScores: result.itemScores,
+                                  }
+                                : prev.rubricTemplate,
+                            }))
+                          }
+                        />
+                      ) : logForm.scoreMode === "rubric" ? (
                         <div className="space-y-3">
                           <div className="grid gap-3 sm:grid-cols-2">
                             {MENTORSHIP_RUBRIC_ITEMS.map((item) => (
@@ -1334,7 +1502,7 @@ function MentorDesk() {
                           {l.score != null && <strong>评分 {l.score} 分</strong>}
                           {(l.score != null || l.rubricScoresJson) && (
                             <div className="w-full">
-                              <LogRubricDetail rubricScoresJson={l.rubricScoresJson} />
+                              <LogRubricDetail rubricScoresJson={l.rubricScoresJson} templateVersion={l.templateVersion} />
                             </div>
                           )}
                           {l.assistType && (
@@ -1529,14 +1697,15 @@ function MentorDesk() {
                     className="input-refined w-full px-3 py-2 text-xs"
                   />
                 </div>
-                {editLogTarget.log.logType !== "新师自打卡" && (
+                {editLogTarget.log.logType === "磨课记录" && (
                   <div>
                     <label className="text-secondary mb-1 block text-xs font-semibold">学习心得 / 复盘笔记</label>
                     <textarea
                       rows={2}
-                      maxLength={800}
+                      maxLength={2000}
                       value={editLogForm.studyReflection}
                       onChange={(e) => setEditLogForm({ ...editLogForm, studyReflection: e.target.value })}
+                      placeholder="仅磨课记录可填写学习心得，最多 2000 字。"
                       className="input-refined w-full px-3 py-2 text-xs"
                     />
                   </div>
@@ -1554,14 +1723,45 @@ function MentorDesk() {
                       size="sm"
                       value={editLogForm.scoreMode}
                       onChange={(mode) => setEditLogForm({ ...editLogForm, scoreMode: mode })}
-                      options={[
-                        { value: "rubric", label: "分项评分（5 项 × 20 分）" },
-                        { value: "total", label: "仅填总分" },
-                      ]}
+                      options={
+                        editLogTarget.log.templateVersionId
+                          ? [{ value: "template", label: "评分模板（T1 / T3）" }]
+                          : [
+                              { value: "template", label: "评分模板（T1 / T3）" },
+                              { value: "rubric", label: "旧版分项（5 项 × 20 分）" },
+                              { value: "total", label: "仅填总分" },
+                            ]
+                      }
                     />
                   </div>
                 )}
-                {editLogTarget.log.logType !== "新师自打卡" && editLogForm.scoreMode === "rubric" ? (() => {
+                {editLogTarget.log.logType !== "新师自打卡" && editLogForm.scoreMode === "template" ? (
+                  <MentorRubricForm
+                    key={editLogTarget.log.id}
+                    value={editLogForm.rubricTemplate}
+                    teacherProject={activeTeacher?.project ?? ""}
+                    preferredFamilyCode={
+                      editLogTarget.log.logType === "磨课记录"
+                        ? "rehearsal_t1_v1"
+                        : "inspection_t3_v1"
+                    }
+                    disabled={editLogSaving}
+                    compact
+                    onChange={(result) =>
+                      setEditLogForm((prev) => ({
+                        ...prev,
+                        rubricResult: result,
+                        rubricTemplate: result.templateVersionId
+                          ? {
+                              templateVersionId: result.templateVersionId,
+                              enabledSectionKeys: result.enabledSectionKeys,
+                              itemScores: result.itemScores,
+                            }
+                          : prev.rubricTemplate,
+                      }))
+                    }
+                  />
+                ) : editLogTarget.log.logType !== "新师自打卡" && editLogForm.scoreMode === "rubric" ? (() => {
                   const filledCount = MENTORSHIP_RUBRIC_ITEMS.filter((item) => editLogForm.rubric[item.key] !== "").length;
                   const parsedEditRubric = rubricScoresFromDraft(editLogForm.rubric);
                   const editTotal = parsedEditRubric ? sumRubricScores(parsedEditRubric) : null;
@@ -1673,6 +1873,7 @@ function MentorDesk() {
                 onClick={() => {
                   if (quickSending.current || replySaving) return;
                   setDraft(null);
+                  setRubricFormEpoch((epoch) => epoch + 1);
                   setPendingSwitch(null);
                   pendingSwitch.proceed();
                 }}>
