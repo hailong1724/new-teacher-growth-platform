@@ -22,6 +22,10 @@ import {
   StatusBadge,
 } from "@/components/ui/Primitives";
 import {
+  FilterToolbar,
+  StandardListPage,
+} from "@/components/ui/StandardListPage";
+import {
   InspectionSessionDrawer,
   type InspectionSession,
 } from "@/components/inspections/InspectionSessionDrawer";
@@ -32,7 +36,6 @@ import {
 } from "@/components/inspections/InspectionScoreModal";
 import {
   displayInspectionConclusionLabel,
-  displayInspectionRowStatusLabel,
   displayRubricSceneLabel,
 } from "@/lib/ui-copy";
 import type {
@@ -215,6 +218,9 @@ export default function InspectionsPage() {
   });
 
   const [toast, setToast] = useState("");
+  const [query, setQuery] = useState("");
+  const [sceneFilter, setSceneFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const load = () => {
     if (!user) return;
@@ -313,6 +319,35 @@ export default function InspectionsPage() {
     [sessions, selectedSessionId]
   );
 
+  const statusOptions = useMemo(
+    () => Array.from(new Set(sessions.map((session) => session.status || "已导入"))),
+    [sessions]
+  );
+  const visibleSessions = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return sessions.filter((session) => {
+      if (sceneFilter !== "all" && (session.scene || "inspection") !== sceneFilter) return false;
+      if (statusFilter !== "all" && (session.status || "已导入") !== statusFilter) return false;
+      if (!needle) return true;
+      return [session.title, session.campus, session.venue, session.inspectionDate]
+        .some((value) => (value || "").toLowerCase().includes(needle));
+    });
+  }, [sessions, query, sceneFilter, statusFilter]);
+  const visibleSummaries = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return summaries.filter((item) => {
+      if (sceneFilter !== "all" && (item.scene || "inspection") !== sceneFilter) return false;
+      if (!needle) return true;
+      return [item.teacherName, item.sessionTitle, item.project, item.mentorSummaryFeedback]
+        .some((value) => (value || "").toLowerCase().includes(needle));
+    });
+  }, [summaries, query, sceneFilter]);
+  const resetFilters = () => {
+    setQuery("");
+    setSceneFilter("all");
+    setStatusFilter("all");
+  };
+
   const sceneTemplates = useMemo(
     () => templates.filter((template) => template.scene === newForm.scene),
     [templates, newForm.scene]
@@ -391,68 +426,104 @@ export default function InspectionsPage() {
   }
 
   return (
-    <PageWrapper className="space-y-4 sm:space-y-5 text-(--page-text)">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="flex items-center gap-2 text-xl font-extrabold tracking-tight sm:text-2xl">
-            <ClipboardCheck className="size-6 shrink-0 text-brand" aria-hidden="true" />
-            课检中心
-            {!loading && viewMode === "detail" && (
-              <span className="text-sm font-medium text-secondary">{sessions.length} 场</span>
+    <StandardListPage
+      bare
+      className="text-(--page-text)"
+      header={{
+        title: "课检中心",
+        icon: <ClipboardCheck className="size-5 shrink-0 text-brand" aria-hidden="true" />,
+        count: !loading && viewMode === "detail" ? visibleSessions.length : undefined,
+        infoTip: "综合课检与家长会课检均在此汇总；点开场次可补充结论并推送导师反馈。带教导师仅看到已推送的反馈摘要，仅内部可见，新师不可见。",
+        actions: (
+          <>
+            {canImportLink && (
+              <Link
+                href="/settings/import"
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 px-3 text-xs font-semibold"
+              >
+                <FileSpreadsheet className="size-3.5" aria-hidden="true" />
+                导入
+              </Link>
             )}
-          </h1>
-          <p className="mt-1 text-sm text-secondary">
-            查看各场课检结果、补充结论并推送导师反馈，也可导入课检表格。
-          </p>
-        </div>
-        <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
-          {canImportLink && (
-            <Link
-              href="/settings/import"
-              className="btn-secondary inline-flex items-center gap-1.5 text-xs font-semibold"
+            {canCreateSession && (
+              <button
+                type="button"
+                onClick={openNewSession}
+                className="btn-primary-glow inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
+              >
+                <PlusCircle className="size-3.5" aria-hidden="true" />
+                新建场次
+              </button>
+            )}
+          </>
+        ),
+      }}
+      alerts={
+        <>
+          {toast && (
+            <p
+              role="status"
+              className="surface-growth-soft flex items-center gap-2 rounded-xl border p-3 text-sm"
             >
-              <FileSpreadsheet className="size-3.5" aria-hidden="true" />
-              导入课检表格
-            </Link>
+              <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+              {toast}
+            </p>
           )}
-          {canCreateSession && (
-            <button
-              type="button"
-              onClick={openNewSession}
-              className="btn-primary-glow inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold"
+          {loadError && (
+            <div
+              role="alert"
+              className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm"
             >
-              <PlusCircle className="size-4" aria-hidden="true" />
-              新建在线课检场次
-            </button>
+              <span className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                {loadError}
+              </span>
+              <button type="button" onClick={load} className="btn-secondary inline-flex items-center gap-1 text-xs font-semibold">
+                <RefreshCw className="size-3.5" aria-hidden="true" />重试
+              </button>
+            </div>
           )}
-        </div>
-      </header>
-
-      {toast && (
-        <p
-          role="status"
-          className="surface-growth-soft flex items-center gap-2 rounded-xl border p-3 text-sm"
+        </>
+      }
+      toolbar={!loading && !loadError ? (
+        <FilterToolbar
+          onReset={resetFilters}
+          resetActive={query.trim() !== "" || sceneFilter !== "all" || (viewMode === "detail" && statusFilter !== "all")}
         >
-          <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
-          {toast}
-        </p>
-      )}
-
-      {loadError && (
-        <div
-          role="alert"
-          className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm"
-        >
-          <span className="flex items-start gap-1.5">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            {loadError}
-          </span>
-          <button type="button" onClick={load} className="btn-secondary inline-flex items-center gap-1 text-xs font-semibold">
-            <RefreshCw className="size-3.5" aria-hidden="true" />重试
-          </button>
-        </div>
-      )}
-
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="搜索课检场次"
+            placeholder="搜索标题 / 校区 / 场地"
+            className="input-refined h-8 w-full min-w-[180px] !py-0 text-xs sm:max-w-xs"
+          />
+          <select
+            aria-label="按场景筛选"
+            value={sceneFilter}
+            onChange={(e) => setSceneFilter(e.target.value)}
+            className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+          >
+            <option value="all">全部场景</option>
+            <option value="inspection">{displayRubricSceneLabel("inspection")}</option>
+            <option value="parent_meeting">{displayRubricSceneLabel("parent_meeting")}</option>
+          </select>
+          {viewMode === "detail" && (
+            <select
+              aria-label="按场次状态筛选"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+            >
+              <option value="all">全部状态</option>
+              {statusOptions.map((status) => (
+                <option key={status} value={status}>{status}</option>
+              ))}
+            </select>
+          )}
+        </FilterToolbar>
+      ) : undefined}
+    >
       {loading ? (
         <BentoCard as="section" ariaLabel="正在加载课检信息">
           <p role="status" className="py-10 text-center text-sm text-secondary">
@@ -462,29 +533,23 @@ export default function InspectionsPage() {
       ) : viewMode === "mentor_summary" ? (
         <section className="min-w-0 space-y-3" aria-label="已推送的课检反馈摘要">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold">已推送到本人带教工作台的课检反馈摘要</h2>
-              <p className="mt-0.5 text-xs leading-5 text-secondary">
-                只展示已推送给当前带教导师的摘要；未推送记录与原始逐条评分不会出现，新师也看不到这些内部反馈。
-              </p>
-            </div>
+            <h2 className="text-sm font-bold">课检反馈摘要</h2>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-secondary">
               <Lock className="size-3.5" aria-hidden="true" />
               仅内部可见，新师不可见
             </span>
           </div>
 
-          {summaries.length === 0 ? (
+          {visibleSummaries.length === 0 ? (
             <BentoCard as="section" ariaLabel="暂无已推送课检反馈">
               <EmptyState
                 illustration="caught-up"
-                title="暂时没有已推送的课检反馈摘要"
-                description="课检结果推送后，带教导师会在这里看到对应新师的课检结论与带教建议。"
+                title="暂无反馈"
               />
             </BentoCard>
           ) : (
-            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-              {summaries.map((item) => (
+            <div className="grid min-w-0 gap-2.5 lg:grid-cols-2">
+              {visibleSummaries.map((item) => (
                 <BentoCard
                   key={`${item.sessionId}:${item.teacherId}`}
                   padding="sm"
@@ -525,36 +590,17 @@ export default function InspectionsPage() {
           )}
         </section>
       ) : (
-        <section className="min-w-0 space-y-3" aria-label="课检场次列表">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold">课检场次</h2>
-              <p className="mt-0.5 text-xs leading-5 text-secondary">
-                点开场次可查看分项均分、按教师聚合结果，并补充结论或一键推送导师反馈。
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              {(["scored", "partial_scored", "comment_only", "absent"] as const).map((status) => (
-                <StatusBadge
-                  key={status}
-                  tone="neutral"
-                  label={displayInspectionRowStatusLabel(status)}
-                />
-              ))}
-            </div>
-          </div>
-
-          {sessions.length === 0 ? (
+        <section className="min-w-0 space-y-2.5" aria-label="课检场次列表">
+          {visibleSessions.length === 0 ? (
             <BentoCard as="section" ariaLabel="暂无课检场次">
               <EmptyState
                 illustration="garden"
-                title="还没有课检场次"
-                description="可以导入课检表格，或新建在线课检场次后逐条录入评委评分。"
+                title="暂无场次"
               />
             </BentoCard>
           ) : (
-            <ul className="grid min-w-0 gap-3 lg:grid-cols-2">
-              {sessions.map((session) => {
+            <ul className="grid min-w-0 gap-2.5 lg:grid-cols-2">
+              {visibleSessions.map((session) => {
                 const records = session.records ?? [];
                 const teacherCount =
                   session.teacherFeedback?.length ?? new Set(records.map((record) => record.teacherId)).size;
@@ -575,11 +621,11 @@ export default function InspectionsPage() {
                           setSelectedSessionId(session.id);
                           setDrawerOpen(true);
                         }}
-                        className="block w-full min-w-0 space-y-2.5 text-left"
+                        className="block w-full min-w-0 space-y-2 text-left"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <h3 className="break-words text-base font-bold text-(--page-text)">
+                            <h3 className="break-words text-sm font-bold text-(--page-text)">
                               {session.title}
                             </h3>
                             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-secondary">
@@ -624,7 +670,7 @@ export default function InspectionsPage() {
                         </div>
 
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand">
-                          查看本场详情与导师反馈 →
+                          查看详情 →
                         </span>
                       </button>
                     </BentoCard>
@@ -681,10 +727,7 @@ export default function InspectionsPage() {
         {newOpen && (
           <form onSubmit={handleCreateSession} className="space-y-4">
             <div>
-              <h2 className="text-base font-extrabold text-(--page-text)">新建在线课检场次</h2>
-              <p className="mt-1 text-xs leading-5 text-secondary">
-                先建场次并选择评分模板，随后可点开场次逐条添加评委评分，或之后导入课检表格合并。
-              </p>
+              <h2 className="text-base font-extrabold text-(--page-text)">新建课检场次</h2>
             </div>
             {newError && (
               <p
@@ -830,6 +873,6 @@ export default function InspectionsPage() {
           </form>
         )}
       </ModalPortal>
-    </PageWrapper>
+    </StandardListPage>
   );
 }
