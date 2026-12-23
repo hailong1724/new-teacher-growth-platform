@@ -4,6 +4,8 @@ import { isSelfTeacherProfile } from "@/lib/self-teacher-profile";
 import { formalTarget, FormalConflict } from "@/lib/formal-mentorship";
 import { mentorshipDay } from "@/lib/mentorship-day";
 import { parseRubricScoresJson, sumRubricScores, validateRubricScores } from "@/lib/mentorship-rubric";
+import { hydrateTemplateVersionFromRow } from "@/lib/rubric-template";
+import { isScoreBelowAlertThreshold, scoreTemplateItems } from "@/lib/rubric-scoring";
 import { createHash } from "node:crypto";
 import { growthAccess } from "@/lib/growth";
 import { courses, parseObservation } from "@/lib/practice";
@@ -19,6 +21,27 @@ import {
 } from "@/lib/auth";
 import { ROLES } from "@/lib/domain";
 import { notifyBusinessEvent, sendWebhookNotification } from "@/lib/notifications";
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function clampPct(value: number): number {
+  return Math.max(0, Math.min(100, round1(value)));
+}
+
+function parseEnabledSectionKeys(
+  raw: unknown
+): { ok: true; value: string[] | undefined } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) {
+    return { ok: false, error: "启用的评分分块格式不正确。" };
+  }
+  return {
+    ok: true,
+    value: raw.map((item) => String(item).trim()).filter(Boolean),
+  };
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -139,10 +162,26 @@ export async function POST(req: NextRequest) {
     if (unitTopic.length > 120) {
       return NextResponse.json({ error: "单元课型不能超过 120 字" }, { status: 400 });
     }
-    const studyReflection = String(body.studyReflection ?? "").trim();
-    if (studyReflection.length > 800) {
-      return NextResponse.json({ error: "学习心得与复盘笔记不能超过 800 字" }, { status: 400 });
+    const logType =
+      typeof body.logType === "string" && body.logType.trim()
+        ? body.logType.trim()
+        : "磨课记录";
+    if (body.studyReflection !== undefined && body.studyReflection !== null &&
+        typeof body.studyReflection !== "string") {
+      return NextResponse.json({ error: "学习心得与复盘笔记须为文本" }, { status: 400 });
     }
+    const studyReflection =
+      typeof body.studyReflection === "string" ? body.studyReflection.trim() : "";
+    if (studyReflection.length > 2000) {
+      return NextResponse.json({ error: "学习心得与复盘笔记不能超过 2000 字" }, { status: 400 });
+    }
+    if (studyReflection && logType !== "磨课记录") {
+      return NextResponse.json({ error: "仅磨课记录可填写学习心得与复盘笔记" }, { status: 400 });
+    }
+    if (body.isHistoricalImport !== undefined && typeof body.isHistoricalImport !== "boolean") {
+      return NextResponse.json({ error: "历史补录标记格式不正确" }, { status: 400 });
+    }
+    const isHistoricalImport = body.isHistoricalImport === true;
     let numericScore =
       body.score !== undefined && body.score !== "" && body.score !== null
         ? (typeof body.score === "number" || (typeof body.score === "string" && body.score.trim()) ? Number(body.score) : NaN)
@@ -153,10 +192,62 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json({ error: "评分须为 0-100 之间的数字" }, { status: 400 });
     }
-    const rubric = validateRubricScores(body.rubricScores, numericScore);
-    if (!rubric.ok) return NextResponse.json({ error: rubric.error }, { status: 400 });
-    if (rubric.scores && rubric.total !== null) numericScore = rubric.total;
-    const rubricScoresJson = rubric.json;
+    let rubricScoresJson = "";
+    let sectionScoresJson = "";
+    let templateVersionId: string | null = null;
+    let scorePct: number | null = null;
+    let templateAlert = false;
+    let templateAlertReason = "";
+    const templateVersionIdInput =
+      body.templateVersionId !== undefined && body.templateVersionId !== null
+        ? String(body.templateVersionId).trim()
+        : "";
+    if (templateVersionIdInput) {
+      if (body.rubricScores !== undefined && body.rubricScores !== null) {
+        return NextResponse.json(
+          { error: "不能同时提交模板分项评分与旧版 5 维分项评分。" },
+          { status: 400 }
+        );
+      }
+      const templateRow = await prisma.rubricTemplateVersion.findUnique({
+        where: { id: templateVersionIdInput },
+        include: { family: true },
+      });
+      if (!templateRow) {
+        return NextResponse.json({ error: "评分模板版本不存在" }, { status: 404 });
+      }
+      if (!templateRow.isPublished) {
+        return NextResponse.json({ error: "评分模板版本尚未发布" }, { status: 400 });
+      }
+      const hydrated = hydrateTemplateVersionFromRow(templateRow);
+      if (!hydrated) {
+        return NextResponse.json({ error: "评分模板内容不完整，无法评分" }, { status: 400 });
+      }
+      const enabled = parseEnabledSectionKeys(body.enabledSectionKeys);
+      if (!enabled.ok) return NextResponse.json({ error: enabled.error }, { status: 400 });
+      const scored = scoreTemplateItems(hydrated, body.itemScores, enabled.value);
+      if (!scored.ok) return NextResponse.json({ error: scored.error }, { status: 400 });
+      templateVersionId = templateRow.id;
+      numericScore = scored.computed.totalScore;
+      scorePct = scored.computed.scorePct;
+      sectionScoresJson = scored.sectionScoresJson;
+      rubricScoresJson = scored.itemScoresJson;
+      templateAlert = scored.computed.isAlert;
+      if (templateAlert) {
+        templateAlertReason = `评分低于模板预警线（${hydrated.alertThresholdPct}%）`;
+      }
+    } else {
+      if (body.itemScores !== undefined && body.itemScores !== null) {
+        return NextResponse.json({ error: "使用分项评分前请先选择评分模板。" }, { status: 400 });
+      }
+      const rubric = validateRubricScores(body.rubricScores, numericScore);
+      if (!rubric.ok) return NextResponse.json({ error: rubric.error }, { status: 400 });
+      if (rubric.scores && rubric.total !== null) numericScore = rubric.total;
+      rubricScoresJson = rubric.json;
+      scorePct = numericScore !== null && !Number.isNaN(numericScore)
+        ? clampPct(numericScore)
+        : null;
+    }
 
     // Stable only for this authenticated author, teacher and exact quick-save attempt.
     const attempt = req.headers.get("X-Mentorship-Attempt");
@@ -187,7 +278,9 @@ export async function POST(req: NextRequest) {
     ) {
       autoReasons.push("连续2次待改进问题仍需跟进");
     }
-    if (numericScore !== null && !Number.isNaN(numericScore) && numericScore < 75) {
+    if (templateVersionId) {
+      if (templateAlert && templateAlertReason) autoReasons.push(templateAlertReason);
+    } else if (numericScore !== null && !Number.isNaN(numericScore) && numericScore < 75) {
       autoReasons.push("督课/磨课评分低于75分");
     }
     if (
@@ -212,10 +305,14 @@ export async function POST(req: NextRequest) {
         ...(attemptId ? { id: attemptId } : {}),
         teacherId,
         observation: observation ? { create: { ...observation, project: teacher.project, classRole: teacher.classRole } } : undefined,
-        logType: body.logType || "磨课记录",
+        logType,
         courseLevel: body.courseLevel || "体验课",
         unitTopic,
         rubricScoresJson,
+        sectionScoresJson,
+        templateVersionId,
+        scorePct,
+        isHistoricalImport,
         studyReflection,
         score: numericScore,
         strengths: body.strengths || "",
@@ -269,6 +366,7 @@ export async function POST(req: NextRequest) {
           `触发原因：${reasonTags.join("；") || "需重点关注"}`,
           `带教反馈：${log.improvements || "请直接在企微或平台查看跟进"}`,
         ],
+        skipWebhook: isHistoricalImport,
       });
     }
 
@@ -428,6 +526,7 @@ export async function PATCH(req: NextRequest) {
           : existing.score;
       if (
         numericScore !== null &&
+        (body.score !== undefined || !existing.templateVersionId) &&
         (!Number.isFinite(numericScore) || numericScore < 0 || numericScore > 100)
       ) {
         return NextResponse.json({ error: "评分须为 0-100 之间的数字" }, { status: 400 });
@@ -437,15 +536,84 @@ export async function PATCH(req: NextRequest) {
       if (unitTopic.length > 120) {
         return NextResponse.json({ error: "单元课型不能超过 120 字" }, { status: 400 });
       }
+      if (body.studyReflection !== undefined && body.studyReflection !== null &&
+          typeof body.studyReflection !== "string") {
+        return NextResponse.json({ error: "学习心得与复盘笔记须为文本" }, { status: 400 });
+      }
       const studyReflection =
         body.studyReflection !== undefined
-          ? String(body.studyReflection ?? "").trim()
+          ? typeof body.studyReflection === "string"
+            ? body.studyReflection.trim()
+            : ""
           : (existing.studyReflection ?? "");
-      if (studyReflection.length > 800) {
-        return NextResponse.json({ error: "学习心得与复盘笔记不能超过 800 字" }, { status: 400 });
+      if (studyReflection.length > 2000) {
+        return NextResponse.json({ error: "学习心得与复盘笔记不能超过 2000 字" }, { status: 400 });
       }
+      if (studyReflection && logType !== "磨课记录") {
+        return NextResponse.json({ error: "仅磨课记录可填写学习心得与复盘笔记" }, { status: 400 });
+      }
+      if (body.isHistoricalImport !== undefined && typeof body.isHistoricalImport !== "boolean") {
+        return NextResponse.json({ error: "历史补录标记格式不正确" }, { status: 400 });
+      }
+      const isHistoricalImport =
+        body.isHistoricalImport !== undefined
+          ? Boolean(body.isHistoricalImport)
+          : existing.isHistoricalImport;
+      let templateVersionId: string | null = existing.templateVersionId ?? null;
+      let sectionScoresJson = existing.sectionScoresJson ?? "";
+      let scorePct: number | null = existing.scorePct ?? null;
       let rubricScoresJson = existing.rubricScoresJson ?? "";
-      if (body.rubricScores !== undefined) {
+      let templateAlert = false;
+      let templateAlertReason = "";
+      const templateVersionIdInput =
+        body.templateVersionId !== undefined && body.templateVersionId !== null
+          ? String(body.templateVersionId).trim()
+          : "";
+      const hasTemplateInput =
+        body.templateVersionId !== undefined ||
+        body.itemScores !== undefined ||
+        body.enabledSectionKeys !== undefined;
+      if (hasTemplateInput) {
+        const targetTemplateId = templateVersionIdInput || existing.templateVersionId || "";
+        if (!targetTemplateId) {
+          return NextResponse.json({ error: "使用分项评分前请先选择评分模板。" }, { status: 400 });
+        }
+        if (body.rubricScores !== undefined && body.rubricScores !== null) {
+          return NextResponse.json(
+            { error: "不能同时提交模板分项评分与旧版 5 维分项评分。" },
+            { status: 400 }
+          );
+        }
+        const templateRow = await prisma.rubricTemplateVersion.findUnique({
+          where: { id: targetTemplateId },
+          include: { family: true },
+        });
+        if (!templateRow) {
+          return NextResponse.json({ error: "评分模板版本不存在" }, { status: 404 });
+        }
+        if (!templateRow.isPublished) {
+          return NextResponse.json({ error: "评分模板版本尚未发布" }, { status: 400 });
+        }
+        const hydrated = hydrateTemplateVersionFromRow(templateRow);
+        if (!hydrated) {
+          return NextResponse.json({ error: "评分模板内容不完整，无法评分" }, { status: 400 });
+        }
+        const enabled = parseEnabledSectionKeys(body.enabledSectionKeys);
+        if (!enabled.ok) return NextResponse.json({ error: enabled.error }, { status: 400 });
+        const scored = scoreTemplateItems(hydrated, body.itemScores, enabled.value);
+        if (!scored.ok) return NextResponse.json({ error: scored.error }, { status: 400 });
+        templateVersionId = templateRow.id;
+        numericScore = scored.computed.totalScore;
+        scorePct = scored.computed.scorePct;
+        sectionScoresJson = scored.sectionScoresJson;
+        rubricScoresJson = scored.itemScoresJson;
+        templateAlert = scored.computed.isAlert;
+        if (templateAlert) {
+          templateAlertReason = `评分低于模板预警线（${hydrated.alertThresholdPct}%）`;
+        }
+      } else if (body.rubricScores !== undefined) {
+        templateVersionId = null;
+        sectionScoresJson = "";
         const rubric = validateRubricScores(
           body.rubricScores,
           body.score !== undefined ? numericScore : undefined
@@ -457,16 +625,40 @@ export async function PATCH(req: NextRequest) {
         } else {
           rubricScoresJson = "";
         }
+        scorePct = numericScore === null ? null : clampPct(numericScore);
       } else {
-        const existingRubric = parseRubricScoresJson(rubricScoresJson);
-        if (existingRubric && body.score !== undefined) {
-          const existingTotal = sumRubricScores(existingRubric);
-          if (numericScore === null || Math.abs(numericScore - existingTotal) > 0.01) {
+        if (templateVersionId) {
+          if (body.score !== undefined) {
             return NextResponse.json(
-              { error: "这条记录已保存 5 项分项评分，请通过分项评分调整总分，或先清空分项。" },
+              { error: "这条记录已使用评分模板，请通过分项评分调整总分。" },
               { status: 400 }
             );
           }
+          const templateRow = await prisma.rubricTemplateVersion.findUnique({
+            where: { id: templateVersionId },
+            include: { family: true },
+          });
+          if (templateRow) {
+            const hydrated = hydrateTemplateVersionFromRow(templateRow);
+            if (hydrated) {
+              templateAlert = isScoreBelowAlertThreshold(hydrated, scorePct);
+              if (templateAlert) {
+                templateAlertReason = `评分低于模板预警线（${hydrated.alertThresholdPct}%）`;
+              }
+            }
+          }
+        } else {
+          const existingRubric = parseRubricScoresJson(rubricScoresJson);
+          if (existingRubric && body.score !== undefined) {
+            const existingTotal = sumRubricScores(existingRubric);
+            if (numericScore === null || Math.abs(numericScore - existingTotal) > 0.01) {
+              return NextResponse.json(
+                { error: "这条记录已保存 5 项分项评分，请通过分项评分调整总分，或先清空分项。" },
+                { status: 400 }
+              );
+            }
+          }
+          scorePct = numericScore === null ? null : clampPct(numericScore);
         }
       }
       const strengths =
@@ -494,6 +686,9 @@ export async function PATCH(req: NextRequest) {
         logType !== existing.logType ||
         (numericScore ?? null) !== (existing.score ?? null) ||
         rubricScoresJson !== (existing.rubricScoresJson ?? "") ||
+        (templateVersionId ?? null) !== (existing.templateVersionId ?? null) ||
+        sectionScoresJson !== (existing.sectionScoresJson ?? "") ||
+        isHistoricalImport !== existing.isHistoricalImport ||
         unitTopic !== (existing.unitTopic ?? "") ||
         studyReflection !== (existing.studyReflection ?? "") ||
         prevIssueImproved !== existing.prevIssueImproved ||
@@ -538,7 +733,9 @@ export async function PATCH(req: NextRequest) {
       ) {
         autoReasons.push("连续2次待改进问题仍需跟进");
       }
-      if (numericScore !== null && numericScore < 75) {
+      if (templateVersionId) {
+        if (templateAlert && templateAlertReason) autoReasons.push(templateAlertReason);
+      } else if (numericScore !== null && numericScore < 75) {
         autoReasons.push("督课/磨课评分低于75分");
       }
       if (
@@ -572,6 +769,10 @@ export async function PATCH(req: NextRequest) {
             courseLevel,
             unitTopic,
             rubricScoresJson,
+            sectionScoresJson,
+            templateVersionId,
+            scorePct,
+            isHistoricalImport,
             studyReflection,
             score: numericScore,
             strengths,
@@ -615,6 +816,7 @@ export async function PATCH(req: NextRequest) {
             { role: "mentor_supervisor" },
             { role: "teaching_center_mgr" },
           ],
+          skipWebhook: isHistoricalImport,
         });
       }
 
