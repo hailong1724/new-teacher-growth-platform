@@ -537,6 +537,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isSettingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
   const [settingsOpen, setSettingsOpen] = useState(isSettingsActive);
+  const [secondaryOpen, setSecondaryOpen] = useState(false);
   const [moduleFlags, setModuleFlags] = useState<ModuleFlags>({ ...DEFAULT_MODULE_FLAGS });
   const [configProjects, setConfigProjects] = useState<string[]>([...PROJECTS]);
   const [configLoadedFor, setConfigLoadedFor] = useState<string | null>(null);
@@ -740,6 +741,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     userRoles,
     ROLE_PRIMARY_NAV
   );
+  const isSecondaryActive = secondaryNav.some((item) => item.href === activeHref);
+  const secondaryExpanded = secondaryOpen || isSecondaryActive;
 
   if (pathname === "/login") {
     return <>{children}</>;
@@ -896,58 +899,82 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className="mt-2 pt-2 border-t space-y-0.5"
             style={{ borderColor: "var(--sidebar-border)" }}
           >
-            <div
-              className="px-3.5 pb-1 text-[11px] font-bold tracking-wide"
+            <button
+              type="button"
+              onClick={() => setSecondaryOpen((prev) => !prev)}
+              aria-expanded={secondaryExpanded}
+              className="w-full flex items-center justify-between px-3.5 py-1.5 rounded-lg text-[11px] font-bold tracking-wide cursor-pointer hover:bg-(--sidebar-item-hover-bg)"
               style={{ color: "var(--sidebar-sub)" }}
             >
-              关联协查
-            </div>
-            {secondaryNav.map((item) => {
-              const Icon = item.icon;
-              const active = item.href === activeHref;
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => setMobileOpen(false)}
-                  className={`relative flex items-center justify-between px-3.5 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
-                    active ? "sidebar-nav-active" : "sidebar-nav-item"
+              <span>关联协查</span>
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <span>{secondaryNav.length}</span>
+                <ChevronDown
+                  className={`size-3.5 motion-safe:transition-transform ${
+                    secondaryExpanded ? "rotate-180" : ""
                   }`}
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+            <AnimatePresence initial={false}>
+              {secondaryExpanded && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: "auto", opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.18, ease: "easeInOut" }}
+                  className="overflow-hidden space-y-0.5"
                 >
-                  {active && (
-                    <motion.div
-                      layoutId={reduce ? undefined : "sidebar-active-pill"}
-                      transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                      className="absolute inset-0 rounded-xl sidebar-active-pill"
-                    />
-                  )}
-                  <div className="relative z-10 flex items-center gap-3 min-w-0">
-                    <div
-                      className="w-7 h-7 rounded-lg flex items-center justify-center motion-safe:transition-colors"
-                      style={{
-                        background: active
-                          ? "var(--sidebar-active-icon-bg)"
-                          : "var(--sidebar-icon-bg)",
-                        color: active
-                          ? "var(--sidebar-active-icon-color)"
-                          : "var(--sidebar-icon-color)",
-                      }}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0 opacity-90" />
-                    </div>
-                    <span className="truncate font-medium text-[13px]">
-                      {item.label}
-                    </span>
-                  </div>
-                  <ChevronRight
-                    className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
-                      active ? "opacity-80" : "opacity-0 group-hover:opacity-60"
-                    }`}
-                  />
-                </Link>
-              );
-            })}
+                  {secondaryNav.map((item) => {
+                    const Icon = item.icon;
+                    const active = item.href === activeHref;
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setMobileOpen(false)}
+                        className={`relative flex items-center justify-between px-3.5 py-2 rounded-xl text-sm motion-safe:transition-colors group ${
+                          active ? "sidebar-nav-active" : "sidebar-nav-item"
+                        }`}
+                      >
+                        {active && (
+                          <motion.div
+                            layoutId={reduce ? undefined : "sidebar-active-pill"}
+                            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                            className="absolute inset-0 rounded-xl sidebar-active-pill"
+                          />
+                        )}
+                        <div className="relative z-10 flex items-center gap-3 min-w-0">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center motion-safe:transition-colors"
+                            style={{
+                              background: active
+                                ? "var(--sidebar-active-icon-bg)"
+                                : "var(--sidebar-icon-bg)",
+                              color: active
+                                ? "var(--sidebar-active-icon-color)"
+                                : "var(--sidebar-icon-color)",
+                            }}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                          </div>
+                          <span className="truncate font-medium text-[13px]">
+                            {item.label}
+                          </span>
+                        </div>
+                        <ChevronRight
+                          className={`relative z-10 w-3 h-3 motion-safe:transition-transform ${
+                            active ? "opacity-80" : "opacity-0 group-hover:opacity-60"
+                          }`}
+                        />
+                      </Link>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
@@ -1050,15 +1077,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           )}
                           <div className="relative z-10 flex items-center gap-2.5 min-w-0">
                             <SubIcon className="w-3.5 h-3.5 shrink-0 opacity-90" />
-                            <span className="min-w-0">
-                              <span className="block truncate font-semibold text-[13px]">
-                                {sub.label}
-                              </span>
-                              {sub.hint && (
-                                <span className="mt-0.5 block truncate text-[10px] font-medium opacity-70">
-                                  {sub.hint}
-                                </span>
-                              )}
+                            <span className="block truncate font-semibold text-[13px]">
+                              {sub.label}
                             </span>
                           </div>
                           <ChevronRight

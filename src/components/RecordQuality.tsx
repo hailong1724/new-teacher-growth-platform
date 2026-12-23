@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { UsersRound } from "lucide-react";
 import { useAuth } from "./AuthContext";
 import { BentoCard } from "./ui/Primitives";
+import { InfoTip } from "./ui/Primitives";
 import { ModalPortal } from "./ui/MotionPrimitives";
 import { displayStageLabel } from "@/lib/ui-copy";
 import { decisions, type ArchiveRow, type Decision, type Match, type QualityData } from "@/lib/record-quality";
@@ -59,7 +60,7 @@ function Review({data, close, reload}:{data:QualityData; close:()=>void; reload:
   </ModalPortal>;
 }
 
-export function RecordQuality({project, roster=false, revision=0}:{project:string; roster?:boolean; revision?:number}) {
+export function RecordQuality({project, roster=false, revision=0, compact=false}:{project:string; roster?:boolean; revision?:number; compact?:boolean}) {
   const {user, can, hasRole} = useAuth();
   const hr = roster && can("manage_teachers") && hasRole("hr_lead","hr_specialist");
   const allowed = hr || can("view_analytics");
@@ -106,6 +107,65 @@ export function RecordQuality({project, roster=false, revision=0}:{project:strin
   const detailsOpen = hr && open;
   const detailsReady = detailsResult?.key === detailsKey;
   const detailsData = detailsReady ? detailsResult?.data : undefined;
+
+  if (compact) {
+    return <>
+      {summaryLoading && !data ? (
+        <span role="status" className="surface-subtle inline-flex min-h-6 items-center rounded-full border px-2 py-0.5 text-[11px] text-secondary">
+          核对中…
+        </span>
+      ) : !data ? (
+        <span role="alert" className="surface-danger-soft inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold">
+          档案核对失败
+          <button type="button" className="underline cursor-pointer" onClick={reloadSummary}>重试</button>
+        </span>
+      ) : (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span className="surface-subtle inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold text-secondary tabular-nums">
+            <span className="text-(--page-text)">{data.current} 份</span>
+            <InfoTip
+              label="档案统计说明"
+              align="left"
+              content={
+                <p>
+                  按项目（{label}）统计，不随批次与日期筛选变化。待入职 {data.pending} 份中，{data.verified} 份已核对，{data.review} 份待核实。入职人数按实际到岗记录计算。
+                </p>
+              }
+            />
+          </span>
+          {hr && (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className="btn-secondary inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold cursor-pointer"
+            >
+              <UsersRound className="size-3" aria-hidden="true" />
+              人员核对
+            </button>
+          )}
+        </span>
+      )}
+      {detailsOpen && (detailsData ? (
+        <Review data={detailsData} close={()=>setOpen(false)} reload={reloadDetails}/>
+      ) : (
+        <ModalPortal open onClose={()=>setOpen(false)} maxWidth="max-w-3xl">
+          <div className="min-h-[160px] flex flex-col items-center justify-center gap-3 text-sm text-secondary">
+            {!detailsReady ? (
+              <p role="status">正在加载人员核对…</p>
+            ) : (
+              <div className="surface-danger-soft rounded-xl p-4 text-xs text-center space-y-2" role="alert">
+                <p>人员核对信息暂时不可用。</p>
+                <div className="flex items-center justify-center gap-3">
+                  <button type="button" className="underline font-semibold cursor-pointer" onClick={reloadDetails}>重试</button>
+                  <button type="button" className="underline cursor-pointer" onClick={()=>setOpen(false)}>关闭</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </ModalPortal>
+      ))}
+    </>;
+  }
 
   return <>
     {summaryLoading && !data ? (

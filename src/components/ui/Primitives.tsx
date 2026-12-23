@@ -169,7 +169,7 @@ export function InfoTip({ content, label, triggerText, className = "", align = "
 
   return (
     <>
-      <button ref={trigger} type="button" aria-label={label || "查看口径说明"}
+      <button ref={trigger} type="button" aria-label={label || "查看说明"}
         aria-expanded={open} aria-controls={open ? id : undefined} aria-describedby={open ? id : undefined}
         onClick={() => setOpen((shown) => !shown)}
         className={`text-brand inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded-md text-xs hover:underline ${className}`}>
@@ -286,11 +286,11 @@ export function EmptyState({
 }: EmptyStateProps) {
   const Illustration = illustrations[illustration];
   return (
-    <div className={`flex flex-col items-center text-center ${compact ? "gap-1 p-3" : "gap-2 p-8"} ${className}`}>
-      <Illustration className={compact ? "w-16" : "w-32"} />
-      <p className={`font-semibold ${compact ? "text-xs" : "text-base"}`}>{title}</p>
-      {description && <p className="text-secondary max-w-sm text-sm">{description}</p>}
-      {action && <div className="mt-2">{action}</div>}
+    <div className={`flex flex-col items-center text-center ${compact ? "gap-1 p-3" : "gap-1.5 p-5"} ${className}`}>
+      <Illustration className={compact ? "w-14" : "w-24"} />
+      <p className={`font-semibold ${compact ? "text-xs" : "text-sm"}`}>{title}</p>
+      {description && <p className="text-secondary max-w-sm text-xs">{description}</p>}
+      {action && <div className="mt-1.5">{action}</div>}
     </div>
   );
 }
