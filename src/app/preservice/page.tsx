@@ -4,7 +4,7 @@ import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
 
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PeriodPicker, PeriodSearch, PeriodTabs } from "./CohortFilter";
+import { PeriodSearch, PeriodTabs } from "./CohortFilter";
 import { batchChanges, findPeriods, reflectionScope, rulesLocked, type PeriodStatus } from "./cohort-filter";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import {
@@ -17,7 +17,7 @@ import {
 import { CohortStatusDialog } from "./CohortStatusDialog";
 import { TrainerAssignments, type Roster } from "./TrainerAssignments";
 import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
-import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, GroupHeader, ProjectBadge, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
 import { displayStageLabel } from "@/lib/ui-copy";
 import Link from "next/link";
@@ -52,7 +52,7 @@ import { useProjectScope } from "@/components/ProjectScopeContext";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import { downloadSheetsAsXlsx } from "@/lib/excel-download";
-import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
@@ -64,6 +64,13 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
+import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
+import {
+  CompactScopeInline,
+  FilterToolbar,
+  StandardListPage,
+  TablePaginationFooter,
+} from "@/components/ui/StandardListPage";
 import {
   DEFAULT_STANDARD_TEMPLATE_ITEMS,
   PRESERVICE_FOCUS_TAGS,
@@ -262,46 +269,6 @@ const ENROLLMENT_STATUS_OPTIONS: ReadonlyArray<{
   { value: "active", label: "在训中" },
   { value: "dropped", label: "未通过" },
 ];
-
-function Pager({
-  page,
-  pages,
-  total,
-  unit,
-  onPrev,
-  onNext,
-}: {
-  page: number;
-  pages: number;
-  total: number;
-  unit: string;
-  onPrev: () => void;
-  onNext: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <button
-        type="button"
-        className="btn-secondary disabled:cursor-not-allowed disabled:opacity-40"
-        disabled={page <= 1}
-        onClick={onPrev}
-      >
-        上一页
-      </button>
-      <span className="text-secondary tabular-nums">
-        第 {page} / {pages} 页 · 共 {total} {unit}
-      </span>
-      <button
-        type="button"
-        className="btn-secondary disabled:cursor-not-allowed disabled:opacity-40"
-        disabled={page >= pages}
-        onClick={onNext}
-      >
-        下一页
-      </button>
-    </div>
-  );
-}
 
 /** 心得审阅暖心话术：一键填入回复草稿，帮助培训师快速给出有温度的回应 */
 const REFLECTION_REPLY_STARTERS = [
@@ -2013,178 +1980,186 @@ function PreServiceDesk() {
   }project=${encodeURIComponent(project === "全部" ? "全部" : project)}`;
 
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-extrabold tracking-tight">
-            职前训练营工作台
-          </h1>
-          <p className="basis-full text-sm text-secondary">{activeTab === "manage"
-            ? "查找进行中或往期培训班，新建期次、核对学员或复制调整培养方案。"
-            : activeTab === "inbox"
-              ? "及时点评学员每日心得并审批请假，回应内容提交后新师可见。"
-              : activeTab === "enrollment"
-                ? "勾选左侧待入营或二培学员安排入营，并在右侧办理调期、撤回或恢复在训。"
-                : activeTab === "final_exam"
-                  ? "查看本批次终试资格、评分进度与分组结论，点按钮进入完整评委打分台。"
-                  : "按项目和职前批次查找学员，在全班快录表里填分或点右侧按钮录入详细评价。"}</p>
-          {activeTab !== "manage" && activeCohort && (
+    <StandardListPage
+      bare
+      className="space-y-3"
+      header={{
+        title: "职前培训",
+        infoTip:
+          activeTab === "manage"
+            ? "新建与归档培训期次，维护职前培养方案模板。"
+            : "按项目与批次筛选当前范围，切换标签查看成绩录入、学员分班、终试考核与心得审批。",
+        meta:
+          activeTab !== "manage" && activeCohort ? (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
                 tone={isNoThresholdMode ? "success" : "brand"}
-                label={
-                  isNoThresholdMode
-                    ? "精简直通版 · 免积分门槛"
-                    : `门槛：${activeCohort.pointsThreshold} 分`
-                }
+                label={isNoThresholdMode ? "免门槛" : `门槛 ${activeCohort.pointsThreshold} 分`}
               />
               <InfoTip
                 label="达标条件说明"
                 content={
                   isNoThresholdMode
-                    ? "该期次绑定「直通免门槛」方案：无需积分达标，可直接参试抽签。"
+                    ? "该期次绑定免门槛方案，学员无需积分达标即可直接参试抽签。"
                     : `学员动态考核积分 ≥ ${activeCohort.pointsThreshold} 分即达标；未达标者可由有特批权限的管理者特批参试。`
                 }
               />
             </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {canImportCandidates && activeTab !== "manage" && (
-            <button
-              type="button"
-              onClick={() => setImportOpen(true)}
-              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              导入新师名单
-            </button>
-          )}
-          {canExport && activeTab === "scoring" && filteredRows.length > 0 && (
-            <button
-              type="button"
-              onClick={handleExportScores}
-              disabled={exporting}
-              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              {exporting ? "导出中..." : "导出本期成绩表 (.xlsx)"}
-            </button>
-          )}
-          {canScore && activeTab === "scoring" && (
-            <button
-              type="button"
-              onClick={handleSaveAll}
-              disabled={saving || dirtyIds.size === 0}
-              className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 ${
-                dirtyIds.size > 0 && !saving
-                  ? "btn-primary-glow cursor-pointer"
-                  : "btn-secondary opacity-50 cursor-not-allowed"
-              }`}
-            >
-              <Save className="w-4 h-4" aria-hidden="true" />
-              {saving ? "保存中..." : `保存已改评分（${dirtyIds.size} 人）`}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <BentoCard padding="sm" className="space-y-3" ariaLabel="职前培训总览">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-extrabold text-(--page-text)">职前培训总览</h2>
-          <span className="text-[11px] text-muted">按当前可见范围自动汇总</span>
-        </div>
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <BentoCard padding="sm" tone="brand">
-            <div className="text-[11px] font-semibold text-secondary">总批次数</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums">{totalBatches}</div>
-            <p className="text-[11px] text-secondary">当前可见的职前批次总数</p>
-          </BentoCard>
-          <BentoCard padding="sm">
-            <div className="text-[11px] font-semibold text-secondary">累计参训学员数</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums">{totalParticipants}</div>
-            <p className="text-[11px] leading-relaxed text-secondary">{participantNote}</p>
-          </BentoCard>
-          <BentoCard padding="sm" tone="growth">
-            <div className="text-[11px] font-semibold text-secondary">完成职前培训人数</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums">
-              {completedPreserviceCount == null ? "—" : completedPreserviceCount}
-            </div>
-            <p className="text-[11px] leading-relaxed text-secondary">
-              已进入录用审批、待入职、岗前、试用、独立阶段或本轮完成
-            </p>
-          </BentoCard>
-          <BentoCard padding="sm" tone="subtle">
-            <div className="text-[11px] font-semibold text-secondary">当前在训人数</div>
-            <div className="mt-1 text-xl font-extrabold tabular-nums">
-              {activePreserviceCount}
-            </div>
-            <p className="text-[11px] text-secondary">当前处于职前培训中的学员</p>
-          </BentoCard>
-        </div>
-      </BentoCard>
-
-      {activeTab !== "manage" && <>
-      <ScopeFilterBar
-        projects={projects} projectCounts={projectCounts} projectValue={project} onProjectChange={(value) => { setSelectedPendingIds([]); setProject(value); }}
-        cohorts={cohorts} cohortValue={cohortId} onCohortChange={setCohortId}
-        cohortSelector={
-          <PeriodPicker
-            periods={cohorts}
-            selected={cohortId}
-            onSelect={setCohortId}
-            projectFilter={ownScope ? ownScope.project : undefined}
-          />
-        }
-        groupBy={activeTab === "scoring" ? groupBy : undefined} onGroupByChange={setGroupBy}
-        onResetAll={() => { setSelectedPendingIds([]); resetScope(); }}
+          ) : undefined,
+        actions: (
+          <>
+            {canImportCandidates && activeTab !== "manage" && (
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                导入
+              </button>
+            )}
+            {canExport && activeTab === "scoring" && filteredRows.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportScores}
+                disabled={exporting}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {exporting ? "导出中…" : "导出"}
+              </button>
+            )}
+            {canScore && activeTab === "scoring" && (
+              <button
+                type="button"
+                onClick={handleSaveAll}
+                disabled={saving || dirtyIds.size === 0}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                  dirtyIds.size > 0 && !saving
+                    ? "btn-primary-glow cursor-pointer"
+                    : "btn-secondary opacity-50 cursor-not-allowed"
+                }`}
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                {saving ? "保存中…" : `保存评分${dirtyIds.size > 0 ? `（${dirtyIds.size}）` : ""}`}
+              </button>
+            )}
+          </>
+        ),
+      }}
+      tabs={
+        <SegmentedTabs
+          id="preservice-tabs"
+          size="sm"
+          ariaLabel="职前培训模块"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            {
+              value: "scoring",
+              label: "成绩录入",
+              badge: filteredRows.length,
+              icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              value: "enrollment",
+              label: "学员分班",
+              badge: pendingPool.length,
+              icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              value: "final_exam",
+              label: "终试考核",
+              badge: finalExamEligibleCount || undefined,
+              icon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              value: "inbox",
+              label: "心得与请假",
+              badge: pendingReviews,
+              icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+            {
+              value: "manage",
+              label: "班期与模板管理",
+              badge: cohorts.length,
+              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
+            },
+          ]}
+        />
+      }
+      toolbar={
+        activeTab !== "manage" ? (
+          <FilterToolbar
+            onReset={() => {
+              setSelectedPendingIds([]);
+              resetScope();
+            }}
+            resetActive={project !== "全部" || cohortId !== "全部"}
+            moreFilters={
+              activeTab === "scoring" ? (
+                <label className="block space-y-1">
+                  <span className="text-xs font-semibold text-secondary">分组方式</span>
+                  <select
+                    aria-label="分组方式"
+                    value={groupBy}
+                    onChange={(e) => setGroupBy(e.target.value as typeof groupBy)}
+                    className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                  >
+                    <option value="none">不分组</option>
+                    <option value="project">按项目</option>
+                    <option value="cohort">按批次</option>
+                  </select>
+                </label>
+              ) : undefined
+            }
+            moreFiltersActiveCount={activeTab === "scoring" && groupBy !== "none" ? 1 : 0}
+          >
+            <CompactScopeInline
+              projects={projects}
+              projectValue={project}
+              onProjectChange={(value) => {
+                setSelectedPendingIds([]);
+                setProject(value);
+              }}
+              cohorts={cohorts}
+              cohortValue={cohortId}
+              onCohortChange={setCohortId}
+            />
+          </FilterToolbar>
+        ) : undefined
+      }
+    >
+      <CompactStatStrip
+        ariaLabel="职前培训总览"
+        items={[
+          { key: "batches", label: "总批次", value: totalBatches, tone: "brand" },
+          { key: "participants", label: "累计参培", value: totalParticipants, infoTip: participantNote },
+          {
+            key: "completed",
+            label: "累计出池",
+            value: completedPreserviceCount == null ? "—" : completedPreserviceCount,
+            tone: "success",
+            infoTip: "已进入录用审批、待入职、岗前、试用、独立阶段或本轮完成",
+          },
+          { key: "active", label: "本期在营", value: activePreserviceCount, infoTip: "当前处于职前培训中的学员" },
+        ]}
       />
 
-      {pendingGroups.size > 0 && <div className="surface-warm-soft rounded-xl border p-3 text-xs">
-        <strong>{showMine ? "我负责 · " : ""}已结营仍待处理（跨期）</strong>
-        <div className="mt-2 flex flex-wrap gap-2 max-h-32 overflow-auto">
-          {[...pendingGroups].map(([key,{first,count}]) =>
-            <button type="button" key={key} className="btn-secondary max-w-full text-left wrap-anywhere"
-              disabled={!!savingReview} onClick={() => inspectPending(first)}>
-              {first.cohortName} · {first.project} · {first.kind} {count} 份，查看原单 →
-            </button>)}
+      {activeTab !== "manage" && pendingGroups.size > 0 && (
+        <div className="surface-warm-soft rounded-xl border p-3 text-xs">
+          <strong>{showMine ? "我负责 · " : ""}已结营仍待处理（跨期）</strong>
+          <div className="mt-2 flex flex-wrap gap-2 max-h-32 overflow-auto">
+            {[...pendingGroups].map(([key, { first, count }]) =>
+              <button type="button" key={key} className="btn-secondary max-w-full text-left wrap-anywhere"
+                disabled={!!savingReview} onClick={() => inspectPending(first)}>
+                {first.cohortName} · {first.project} · {first.kind} {count} 份，查看原单 →
+              </button>)}
+          </div>
         </div>
-      </div>}
+      )}
 
-      {/* KPI tiles */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <BentoCard padding="sm">
-          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" /> 在训学员
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{activeInCampCount}</div>
-          <p className="text-xs text-secondary">
-            {droppedInCampCount > 0 ? `另有已结束未通过 ${droppedInCampCount} 人` : "当前范围均在训中"}
-          </p>
-        </BentoCard>
-        <BentoCard padding="sm" tone="growth">
-          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> 积分达标
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{passedCount}</div>
-          <p className="text-xs text-secondary">另有免门槛 {waivedCount} 人，特批不作达标。</p>
-        </BentoCard>
-        <BentoCard padding="sm" tone="warm">
-          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <Hourglass className="w-3.5 h-3.5" aria-hidden="true" /> 近期待审心得/请假
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{pendingReviews}</div>
-        </BentoCard>
-        <BentoCard padding="sm" tone="subtle">
-          <div className="text-[11px] font-semibold text-secondary flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5" aria-hidden="true" /> 培训期次
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums">{cohorts.length}</div>
-        </BentoCard>
-      </div>
-
-      {activeTab === "scoring" && readiness.totalInCamp > 0 && (
+      {activeTab !== "manage" && activeTab === "scoring" && readiness.totalInCamp > 0 && (
         <div className="card-surface flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary tabular-nums">
             <span>在训 {readiness.totalInCamp} 人</span>
@@ -2203,48 +2178,6 @@ function PreServiceDesk() {
           </Link>
         </div>
       )}
-
-      </>}
-
-      {/* 4 Main Tabs */}
-      <SegmentedTabs
-        id="preservice-tabs"
-        ariaLabel="职前训练营模块"
-        value={activeTab}
-        onChange={setActiveTab}
-        options={[
-          {
-            value: "scoring",
-            label: "成绩录入",
-            badge: filteredRows.length,
-            icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
-          },
-          {
-            value: "enrollment",
-            label: "学员分班",
-            badge: pendingPool.length,
-            icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
-          },
-          {
-            value: "final_exam",
-            label: "终试考核",
-            badge: finalExamEligibleCount || undefined,
-            icon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
-          },
-          {
-            value: "inbox",
-            label: "心得与请假",
-            badge: pendingReviews,
-            icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />,
-          },
-          {
-            value: "manage",
-            label: "班期与模板管理",
-            badge: cohorts.length,
-            icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
-          },
-        ]}
-      />
 
       {msg && (
         <div role="status" className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
@@ -2275,25 +2208,8 @@ function PreServiceDesk() {
       {/* TAB 1: 成绩录入实操驾驶舱 */}
       {activeTab === "scoring" && (
         <div className="space-y-3">
-          <BentoCard padding="sm" className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="relative min-w-0 flex-1 sm:max-w-xs">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={scoringSearch}
-                  onChange={(e) => {
-                    setScoringSearch(e.target.value);
-                    setScoringPage(1);
-                  }}
-                  placeholder="搜索姓名 / 编号"
-                  aria-label="搜索学员姓名或编号"
-                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
-                />
-              </div>
+          <FilterToolbar
+            right={
               <SegmentedTabs<"grid" | "summary">
                 size="sm"
                 ariaLabel="成绩录入视图切换"
@@ -2306,6 +2222,24 @@ function PreServiceDesk() {
                   { value: "grid", label: "全班快录表" },
                   { value: "summary", label: "摘要总览" },
                 ]}
+              />
+            }
+          >
+            <div className="relative min-w-0 flex-1 sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={scoringSearch}
+                onChange={(e) => {
+                  setScoringSearch(e.target.value);
+                  setScoringPage(1);
+                }}
+                placeholder="搜索姓名 / 编号"
+                aria-label="搜索学员姓名或编号"
+                className="input-refined h-8 w-full py-1 pl-8 pr-3 text-xs"
               />
             </div>
             <div
@@ -2322,7 +2256,7 @@ function PreServiceDesk() {
                     setScoringFilter(opt.value);
                     setScoringPage(1);
                   }}
-                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition-all ${
+                  className={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-semibold transition-all ${
                     scoringFilter === opt.value
                       ? "border-(--brand-color) bg-(--brand-soft) text-brand ring-1 ring-(--brand-color)/30"
                       : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
@@ -2332,7 +2266,7 @@ function PreServiceDesk() {
                 </button>
               ))}
             </div>
-          </BentoCard>
+          </FilterToolbar>
 
           {scoringView === "grid" && canScore && (
             <BentoCard padding="sm" className="space-y-2">
@@ -2372,9 +2306,8 @@ function PreServiceDesk() {
                   className="surface-brand-soft border border-(--brand-soft-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                  批量填满分（本页 {fillIds.length} 人）
+                  批量满分（{fillIds.length}）
                 </button>
-                <span className="text-xs text-secondary">仅填写本页勾选的进行中期次，已结营记录请逐人核对。{showMultiTemplateHint && "请先选择同一评分模板的期次。"}</span>
                 {dirtyIds.size > 0 && (
                   <>
                     <button
@@ -2384,7 +2317,7 @@ function PreServiceDesk() {
                       className="btn-primary-glow px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <Save className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                      保存已改评分（{dirtyIds.size} 人）
+                      保存评分（{dirtyIds.size}）
                     </button>
                     <button
                       type="button"
@@ -2418,20 +2351,15 @@ function PreServiceDesk() {
 
           {scoringView === "summary" ? (
         <div className="card-surface">
-          {cohortId === "全部" && (
-            <div className="surface-brand-soft px-4 py-2.5 border-b border-(--brand-soft-border) text-xs">
-              提示：当前处于「全部期次」汇总视图，按默认标准列展示；选择具体期次（如「精简直通班」）可切换为该期次专属模板维度。
-            </div>
-          )}
           <table className="w-full table-fixed text-left text-xs border-collapse max-lg:block">
             <thead className="max-lg:sr-only">
               <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                <th className="py-3 px-3 w-[17%]">学员</th>
-                <th className="py-3 px-3 w-[16%]">积分 / 门槛</th>
-                <th className="py-3 px-3 w-[10%]">功底测</th>
-                <th className="py-3 px-3 w-[23%]">带教重点摘要</th>
-                <th className="py-3 px-3 w-[20%]">阶段观察</th>
-                <th className="py-3 px-3 w-[14%]">操作</th>
+                <th className="py-2.5 px-3 w-[17%]">学员</th>
+                <th className="py-2.5 px-3 w-[16%]">积分</th>
+                <th className="py-2.5 px-3 w-[10%]">功底测</th>
+                <th className="py-2.5 px-3 w-[23%]">带教摘要</th>
+                <th className="py-2.5 px-3 w-[20%]">观察</th>
+                <th className="py-2.5 px-3 w-[14%]">操作</th>
               </tr>
             </thead>
             <tbody className="max-lg:block max-lg:[&>tr]:block max-lg:[&>tr>td]:block divide-y divide-(--border-subtle)">
@@ -2440,8 +2368,7 @@ function PreServiceDesk() {
                   <td colSpan={6}>
                     <EmptyState
                       illustration="garden"
-                      title="当前筛选下暂无在营学员"
-                      description="可调整筛选条件，或前往「学员分班」安排入营。"
+                      title="暂无学员"
                     />
                   </td>
                 </tr>
@@ -2468,7 +2395,7 @@ function PreServiceDesk() {
                           : 100;
                       return (
                         <tr key={r.teacherId} className="hover:bg-(--surface-hover)/60 align-top max-lg:!grid max-lg:grid-cols-2 max-lg:[&>td]:min-w-0 max-lg:[&>td]:py-2">
-                          <td className="py-3 px-3 max-lg:col-span-2">
+                          <td className="py-2.5 px-3 max-lg:col-span-2">
                             <Link
                               href={`/teachers/${r.teacherId}?tab=preservice`}
                               className="font-bold hover:text-brand hover:underline"
@@ -2489,7 +2416,7 @@ function PreServiceDesk() {
                             )}
                           </td>
 
-                          <td className="py-3 px-3">
+                          <td className="py-2.5 px-3">
                             <div className="mb-1 text-muted lg:hidden">积分 / 门槛</div>
                             <StatusBadge
                               tone={direct || !r.currentScores ? "neutral" : passed ? "success" : r.specialExamOverride ? "brand" : "danger"}
@@ -2518,14 +2445,14 @@ function PreServiceDesk() {
                             </div>}
                           </td>
 
-                          <td className="py-3 px-3">
+                          <td className="py-2.5 px-3">
                             <div className="mb-1 text-muted lg:hidden">功底测</div>
                             <span className="inline-flex items-center rounded-lg border border-(--border-subtle) surface-subtle px-2 py-1 font-bold tabular-nums whitespace-nowrap">
                               {r.subjectTestScore !== "" ? `${r.subjectTestScore} 分` : "待录"}
                             </span>
                           </td>
 
-                          <td className="py-3 px-3">
+                          <td className="py-2.5 px-3">
                             <div className="mb-1 text-muted lg:hidden">带教重点摘要</div>
                             <div className="flex flex-wrap gap-1">
                               {r.focusTags.slice(0, 2).map((tag) => (
@@ -2547,7 +2474,7 @@ function PreServiceDesk() {
                             </div>
                           </td>
 
-                          <td className="py-3 px-3">
+                          <td className="py-2.5 px-3">
                             <div className="mb-1 text-muted lg:hidden">阶段观察</div>
                             <StatusBadge
                               tone={
@@ -2566,7 +2493,7 @@ function PreServiceDesk() {
                             </div>
                           </td>
 
-                          <td className="py-3 px-3 space-y-1.5 max-lg:col-span-2">
+                          <td className="py-2.5 px-3 space-y-1.5 max-lg:col-span-2">
                             <button
                               type="button"
                               onClick={() => setDrawerId(r.teacherId)}
@@ -2592,16 +2519,13 @@ function PreServiceDesk() {
             </tbody>
           </table>
           {scoringRows.length > 0 && (
-            <div className="border-t border-(--border-subtle) px-4 py-3">
-              <Pager
-                page={scoringSafePage}
-                pages={scoringTotalPages}
-                total={scoringRows.length}
-                unit="人"
-                onPrev={() => setScoringPage(Math.max(1, scoringSafePage - 1))}
-                onNext={() => setScoringPage(Math.min(scoringTotalPages, scoringSafePage + 1))}
-              />
-            </div>
+            <TablePaginationFooter
+              total={scoringRows.length}
+              page={scoringSafePage}
+              pageSize={SCORING_PAGE_SIZE}
+              onPageChange={setScoringPage}
+              unitLabel="人"
+            />
           )}
         </div>
           ) : (
@@ -2610,19 +2534,19 @@ function PreServiceDesk() {
                 <table className="w-full min-w-max text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                      <th className="py-3 px-2 w-10">选</th>
-                      <th className="py-3 px-3 min-w-[190px]">学员</th>
+                      <th className="py-2.5 px-2 w-10">选择</th>
+                      <th className="py-2.5 px-3 min-w-[190px]">学员</th>
                       {activeTemplateItems.map((item) => (
-                        <th key={item.code} className="py-3 px-2 text-center whitespace-nowrap">
+                        <th key={item.code} className="py-2.5 px-2 text-center whitespace-nowrap">
                           <span className="block">{item.label}</span>
                           <span className="block text-[10px] font-normal text-muted">
                             满分 {item.maxScore}
                           </span>
                         </th>
                       ))}
-                      <th className="py-3 px-2 text-center whitespace-nowrap">功底测</th>
-                      <th className="py-3 px-2 whitespace-nowrap">积分与资格</th>
-                      <th className="py-3 px-2 whitespace-nowrap">操作</th>
+                      <th className="py-2.5 px-2 text-center whitespace-nowrap">功底测</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">资格</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-(--border-subtle)">
@@ -2631,8 +2555,7 @@ function PreServiceDesk() {
                         <td colSpan={activeTemplateItems.length + 5}>
                           <EmptyState
                             illustration="garden"
-                            title="当前筛选下暂无学员"
-                            description="可调整搜索或筛选条件，或前往「学员分班」安排入营。"
+                            title="暂无学员"
                           />
                         </td>
                       </tr>
@@ -2841,18 +2764,13 @@ function PreServiceDesk() {
                 </table>
               </div>
               {scoringRows.length > 0 && (
-                <div className="border-t border-(--border-subtle) px-4 py-3">
-                  <Pager
-                    page={scoringSafePage}
-                    pages={scoringTotalPages}
-                    total={scoringRows.length}
-                    unit="人"
-                    onPrev={() => setScoringPage(Math.max(1, scoringSafePage - 1))}
-                    onNext={() =>
-                      setScoringPage(Math.min(scoringTotalPages, scoringSafePage + 1))
-                    }
-                  />
-                </div>
+                <TablePaginationFooter
+                  total={scoringRows.length}
+                  page={scoringSafePage}
+                  pageSize={SCORING_PAGE_SIZE}
+                  onPageChange={setScoringPage}
+                  unitLabel="人"
+                />
               )}
             </div>
           )}
@@ -3247,8 +3165,7 @@ function PreServiceDesk() {
               <EmptyState
                 compact
                 illustration="caught-up"
-                title="当前范围暂无具备终试资格的学员"
-                description="可先在成绩录入中核对积分与报名，或切换项目与批次后再查看。"
+                title="暂无考生"
               />
             </BentoCard>
           ) : (
@@ -3471,12 +3388,7 @@ function PreServiceDesk() {
                 <EmptyState
                   compact
                   illustration="caught-up"
-                  title={pendingQuery ? "没有匹配的待入营候选人" : "暂无待入营候选人"}
-                  description={
-                    pendingQuery
-                      ? "可更换姓名或项目关键词后重试。"
-                      : "招聘流程转入待入营阶段后会出现在这里。"
-                  }
+                  title={pendingQuery ? "无匹配候选" : "暂无待入营"}
                 />
               ) : (
                 pendingWaitFiltered.map((p) => (
@@ -3557,14 +3469,12 @@ function PreServiceDesk() {
             {filteredRows.length === 0 ? (
               <EmptyState
                 illustration="garden"
-                title="当前期次暂无学员"
-                description="从左侧待入营池选择学员批量入营后，将在这里调度。"
+                title="暂无学员"
               />
             ) : enrollmentFiltered.length === 0 ? (
               <EmptyState
                 illustration="garden"
-                title="没有符合筛选的学员"
-                description="可调整姓名搜索或状态筛选后重试。"
+                title="无匹配学员"
               />
             ) : (
               <>
@@ -3677,19 +3587,12 @@ function PreServiceDesk() {
                   </div>
                 ))}
               </div>
-              <Pager
-                page={enrollmentSafePage}
-                pages={enrollmentTotalPages}
+              <TablePaginationFooter
                 total={enrollmentFiltered.length}
-                unit="人"
-                onPrev={() =>
-                  setEnrollmentPage(Math.max(1, enrollmentSafePage - 1))
-                }
-                onNext={() =>
-                  setEnrollmentPage(
-                    Math.min(enrollmentTotalPages, enrollmentSafePage + 1)
-                  )
-                }
+                page={enrollmentSafePage}
+                pageSize={ENROLLMENT_PAGE_SIZE}
+                onPageChange={setEnrollmentPage}
+                unitLabel="人"
               />
               </>
             )}
@@ -3700,11 +3603,6 @@ function PreServiceDesk() {
       {/* TAB 3: 心得与请假在线审阅 */}
       {activeTab === "inbox" && (
         <div className="space-y-4">
-          <p className="text-xs leading-5 text-secondary">
-            {cohortId === "全部" || showMine || !(canScore || canException)
-              ? "及时回应学员的每日心得和请假需求，让新师从职前第一天感受到团队的温度。"
-              : "本期已关联报名的待点评心得和待审请假排在前面，之后是近期记录。"}
-          </p>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <BentoCard className="space-y-3">
             {trainer && (
@@ -3773,7 +3671,6 @@ function PreServiceDesk() {
                   <button type="button" className="text-brand py-1 font-semibold hover:underline"
                     onClick={() => setPersonalScope({project: "全部", cohortId: "全部"})}>查看我负责的全部在训期次</button>
                 )}
-                <p>列表只统计在训学员。本人负责的已结营未办可从批次筛选下方打开，协助处理请切换到「项目近期心得」。</p>
               </div>
             )}
             {showMine && mine.failed ? (
@@ -3784,15 +3681,8 @@ function PreServiceDesk() {
               <EmptyState
                 illustration="caught-up"
                 title={!showMine
-                  ? (submissions.length > 0 ? "没有符合筛选的心得" : "暂无培训心得记录")
-                  : mine.data?.assignedCount ? "当前范围内暂无待点评心得" : "当前范围内还没有分配给你的新师"}
-                description={!showMine
-                  ? (submissions.length > 0 ? "可清空姓名搜索或关闭「仅看待处理」。"
-                    : "学员在职前训练营提交心得后，将在这里等待审阅。")
-                  : recentPendingSubmissionCount > 0
-                    ? `当前「项目近期心得」有 ${recentPendingSubmissionCount} 份待点评，可切换查看协助处理。`
-                    : mine.data?.assignedCount ? "你负责的新师提交新心得后，会出现在这里。"
-                    : "可切换期次和项目，或联系师训主管核对安排。"}
+                  ? (submissions.length > 0 ? "无匹配心得" : "暂无心得")
+                  : mine.data?.assignedCount ? "暂无待点评" : "暂无学员"}
                 action={
                   showMine && mine.data && mine.data.total === 0 && recentPendingSubmissionCount > 0 ? (
                     <button
@@ -3800,7 +3690,7 @@ function PreServiceDesk() {
                       onClick={() => setInboxView("recent")}
                       className="btn-primary-glow px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
                     >
-                      切换到项目近期心得（{recentPendingSubmissionCount} 份待点评）
+                      切到项目心得（{recentPendingSubmissionCount}）
                     </button>
                   ) : undefined
                 }
@@ -3884,22 +3774,22 @@ function PreServiceDesk() {
               </div>
             )}
             {showMine && mine.data && minePages > 1 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <button className="btn-secondary" type="button" disabled={minePage <= 1 || !!savingReview}
-                  onClick={() => setMinePage(minePage - 1)}>上一页</button>
-                <span>第 {minePage} / {minePages} 页</span>
-                <button className="btn-secondary" type="button" disabled={minePage >= minePages || !!savingReview}
-                  onClick={() => setMinePage(minePage + 1)}>下一页</button>
-              </div>
+              <TablePaginationFooter
+                total={mine.data.total}
+                page={minePage}
+                pageSize={mine.data.pageSize}
+                onPageChange={setMinePage}
+                loading={!!savingReview}
+                unitLabel="份"
+              />
             )}
             {!showMine && recentFilteredSubmissions.length > 0 && (
-              <Pager
-                page={recentSafePage}
-                pages={recentTotalPages}
+              <TablePaginationFooter
                 total={recentFilteredSubmissions.length}
-                unit="份"
-                onPrev={() => setRecentPage(Math.max(1, recentSafePage - 1))}
-                onNext={() => setRecentPage(Math.min(recentTotalPages, recentSafePage + 1))}
+                page={recentSafePage}
+                pageSize={INBOX_PAGE_SIZE}
+                onPageChange={setRecentPage}
+                unitLabel="份"
               />
             )}
           </BentoCard>
@@ -3951,10 +3841,7 @@ function PreServiceDesk() {
             {filteredLeaveRequests.length === 0 ? (
               <EmptyState
                 illustration="caught-up"
-                title={leaveRequests.length > 0 ? "没有符合筛选的请假申请" : "暂无请假申请"}
-                description={leaveRequests.length > 0
-                  ? "可清空姓名搜索或关闭「仅看待处理」。"
-                  : "学员提交请假申请后，将在这里等待审批。"}
+                title={leaveRequests.length > 0 ? "无匹配申请" : "暂无请假"}
               />
             ) : (
               <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
@@ -4048,13 +3935,12 @@ function PreServiceDesk() {
               </div>
             )}
             {filteredLeaveRequests.length > 0 && (
-              <Pager
-                page={leaveSafePage}
-                pages={leaveTotalPages}
+              <TablePaginationFooter
                 total={filteredLeaveRequests.length}
-                unit="条"
-                onPrev={() => setLeavePage(Math.max(1, leaveSafePage - 1))}
-                onNext={() => setLeavePage(Math.min(leaveTotalPages, leaveSafePage + 1))}
+                page={leaveSafePage}
+                pageSize={INBOX_PAGE_SIZE}
+                onPageChange={setLeavePage}
+                unitLabel="条"
               />
             )}
           </BentoCard>
@@ -4763,6 +4649,6 @@ function PreServiceDesk() {
           onImported={() => load(cohortId)}
         />
       )}
-    </PageWrapper>
+    </StandardListPage>
   );
 }

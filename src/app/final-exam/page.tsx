@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { CohortBadge, GroupHeader, ProjectBadge, ScopeFilterBar, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, GroupHeader, ProjectBadge, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { groupByProject } from "@/lib/project-cohort";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { examExportMatches, examExportSnapshot } from "@/lib/exam-export";
@@ -31,8 +31,13 @@ import { DecisionGroup, useDecisionGroups } from "@/components/FinalDecisionOwne
 import { canAssignTrainer } from "@/lib/preservice-trainer";
 import { permitsProject } from "@/lib/role-projects";
 import { useAuth } from "@/components/AuthContext";
-import { PageWrapper, ModalPortal } from "@/components/ui/MotionPrimitives";
-import { BentoCard } from "@/components/ui/Primitives";
+import { ModalPortal } from "@/components/ui/MotionPrimitives";
+import { BentoCard, InfoTip, StatusBadge } from "@/components/ui/Primitives";
+import {
+  CompactScopeInline,
+  FilterToolbar,
+  StandardListPage,
+} from "@/components/ui/StandardListPage";
 
 interface CohortItem {
   id: string;
@@ -756,75 +761,60 @@ export default function FinalExamPage() {
   };
 
   return (
-    <PageWrapper className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-extrabold text-(--page-text) tracking-tight">
-            终试抽签与评委打分
-          </h1>
-          <p className="basis-full text-sm text-secondary">选择职前批次和考核组，点击候选人填写评分。导出只包含当前筛选名单。选定考核组后只给该组抽签，但锁定会覆盖整个批次。</p>
-          <select
-            value={groupFilter}
-            onChange={(e) => setGroupFilter(e.target.value)}
-            className="input-refined px-3 py-1.5 text-xs font-semibold"
-          >
-            <option value="全部组别">全部考核组别</option>
-            {drawGroups.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {examImportKinds.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowImportModal(true)}
-              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" /> 导入抽签 / 评委表
-            </button>
-          )}
-          {canExport && (
-            <button
-              type="button"
-              onClick={handleExportExamSummary}
-              disabled={exporting || !queue.length || !currentCohort}
-              className="btn-secondary px-3.5 py-2 rounded-xl text-xs font-semibold disabled:opacity-50"
-            >
-              <Download className="w-3.5 h-3.5" /> {exporting ? "正在确认导出…" : `导出当前名单（${queue.length} 人）.xlsx`}
-            </button>
-          )}
-          {exportError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{exportError}</p>}
-          {drawSnapshotError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{drawSnapshotError}</p>}
-          {editableDraw && !canManageDraw && <p className="text-xs text-secondary">你可以微调自己负责的学员；整期抽签和重置由负责本期的同事操作。</p>}
-          {drawStatus?.status === "已结营" && <p className="text-xs text-secondary">本期已结营，只可以查看抽签结果。</p>}
-          {drawStatus?.drawLocked ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="surface-subtle inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold text-secondary">
-                <Lock className="w-3.5 h-3.5" />
-                抽签已锁定（{drawStatus.drawLockedAt?.replace("T", " ").slice(0, 16) || "已完成"}）
-              </div>
-              {canResetDraw && canManageDraw && selectedDrawContext && (
-                <button
-                  type="button"
-                  disabled={drawBusy}
-                  onClick={() => {
-                    setResetContext(selectedDrawContext);
-                    setResetReason("");
-                    setDrawModalError("");
-                    setDrawDraftStale(false);
-                  }}
-                  className="surface-warm-soft px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> 重置抽签
-                </button>
-              )}
-            </div>
-          ) : (
-            canManageDraw && selectedDrawContext && (
+    <StandardListPage
+      bare
+      className="space-y-3"
+      header={{
+        title: "终试考核",
+        infoTip:
+          "选择职前批次和考核组后点击候选人填写评分，导出仅含当前筛选名单。选定考核组时只给该组抽签，锁定会覆盖整个批次。已结营仅可查看结果；非管理角色可微调本人负责学员，整期抽签与重置由本期负责人操作。",
+        meta: drawStatus?.drawLocked ? (
+          <span className="inline-flex items-center gap-1.5">
+            <StatusBadge tone="success" label="抽签已锁定" className="whitespace-nowrap" />
+            {drawStatus.drawLockedAt && (
+              <span className="text-[11px] tabular-nums text-muted">
+                {drawStatus.drawLockedAt.replace("T", " ").slice(0, 16)}
+              </span>
+            )}
+          </span>
+        ) : undefined,
+        actions: (
+          <>
+            {examImportKinds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowImportModal(true)}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" /> 导入
+              </button>
+            )}
+            {canExport && (
+              <button
+                type="button"
+                onClick={handleExportExamSummary}
+                disabled={exporting || !queue.length || !currentCohort}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" /> {exporting ? "导出中…" : "导出"}
+              </button>
+            )}
+            {drawStatus?.drawLocked && canResetDraw && canManageDraw && selectedDrawContext && (
+              <button
+                type="button"
+                disabled={drawBusy}
+                onClick={() => {
+                  setResetContext(selectedDrawContext);
+                  setResetReason("");
+                  setDrawModalError("");
+                  setDrawDraftStale(false);
+                }}
+                className="surface-warm-soft inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> 重置抽签
+              </button>
+            )}
+            {!drawStatus?.drawLocked && canManageDraw && selectedDrawContext && (
               <button
                 type="button"
                 disabled={drawBusy}
@@ -833,39 +823,69 @@ export default function FinalExamPage() {
                   setDrawDraftStale(false);
                   setShowDrawConfirm(true);
                 }}
-                className="btn-primary-glow px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="btn-primary-glow inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
               >
-                <Shuffle className="w-4 h-4" /> 执行本期抽签并锁定
+                <Shuffle className="w-3.5 h-3.5" /> 执行抽签
               </button>
-            )
+            )}
+          </>
+        ),
+      }}
+      alerts={
+        <>
+          {exportError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{exportError}</p>}
+          {drawSnapshotError && <p role="alert" className="surface-danger-soft rounded-xl border px-3 py-2 text-xs">{drawSnapshotError}</p>}
+          {message && (
+            <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
+              {message}
+            </div>
           )}
-        </div>
-      </div>
-
-      <ScopeFilterBar
-        projects={projects} projectValue={projectFilter} onProjectChange={setProjectFilter} projectCounts={projectCounts}
-        cohorts={cohorts} cohortValue={cohortId} allCohortValue="" allCohortLabel="请选择职前批次"
-        onCohortChange={(id) => setCohortId(id || defaultId)}
-        groupBy={groupBy} onGroupByChange={setGroupBy} allowCohortGroup={false}
-        onResetAll={projectFilter === "全部" ? undefined : () => setProjectFilter("全部")}
-      />
-
-      {message && (
-        <div className="surface-growth-soft p-3 rounded-xl border text-xs font-semibold">
-          {message}
-        </div>
-      )}
-      {error && (
-        <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
-          {error}
-        </div>
-      )}
-
-      {advancedGovernance && gateState?.error && <div role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
-        {gateState.error} <button type="button" className="underline" onClick={refresh}>重新读取</button>
-      </div>}
-      {advancedGovernance && canManageDecision && gate?.storageReady === false &&
-        <p className="surface-warm-soft p-3 rounded-xl text-xs">升级完成前暂不能指定初判培训师，原初判方式不变。</p>}
+          {error && (
+            <div role="alert" className="surface-danger-soft p-3 rounded-xl border text-xs font-semibold">
+              {error}
+            </div>
+          )}
+          {advancedGovernance && gateState?.error && <div role="alert" className="surface-danger-soft p-3 rounded-xl text-xs">
+            {gateState.error} <button type="button" className="underline" onClick={refresh}>重新读取</button>
+          </div>}
+          {advancedGovernance && canManageDecision && gate?.storageReady === false &&
+            <p className="surface-warm-soft p-3 rounded-xl text-xs">升级完成前暂不能指定初判培训师，原初判方式不变。</p>}
+        </>
+      }
+      toolbar={
+        <FilterToolbar
+          onReset={projectFilter === "全部" ? undefined : () => setProjectFilter("全部")}
+          resetActive={projectFilter !== "全部"}
+        >
+          <CompactScopeInline
+            projects={projects}
+            projectValue={projectFilter}
+            onProjectChange={setProjectFilter}
+            allCohortValue=""
+            allCohortLabel="请选择职前批次"
+            cohorts={cohorts}
+            cohortValue={cohortId}
+            onCohortChange={(id) => setCohortId(id || defaultId)}
+            groupBy={groupBy}
+            onGroupByChange={setGroupBy}
+            allowCohortGroup={false}
+          />
+          <select
+            aria-label="筛选考核组"
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="select-refined h-8 !w-auto min-w-[6.5rem] !px-2.5 !py-0 text-xs font-semibold"
+          >
+            <option value="全部组别">全部考核组别</option>
+            {drawGroups.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+        </FilterToolbar>
+      }
+    >
       {advancedGovernance && gate?.canManage && gateGroups.length > 0 && (
         <details className="card-surface p-4 text-sm space-y-3 min-w-0">
           <summary className="font-semibold cursor-pointer">
@@ -873,8 +893,12 @@ export default function FinalExamPage() {
             {gateGroups.some(g => g.enabled && g.rows.some(r => !r.ownerId)) &&
               <span className="ml-2 text-xs surface-warm-soft px-2 py-1 rounded-xl">有人待安排</span>}
           </summary>
-          <p className="text-xs text-secondary">
-            仅内部可见，新师不可见。这里安排谁来综合评定，不改变主带培训师。通过后仍需总监、人力和校长审批。
+          <p className="flex items-center gap-1 text-xs text-secondary">
+            仅内部可见，新师不可见
+            <InfoTip
+              label="初判安排说明"
+              content="这里安排综合评定人，不改变主带培训师；通过后仍需总监、人力和校长审批。"
+            />
           </p>
           {gateGroups.map(g => <DecisionGroup key={JSON.stringify([user?.id,g.cohortId,g.project,g.round,revision])}
             group={g} cohort={currentCohort?.name ?? "本期"} onSaved={note => {
@@ -882,11 +906,6 @@ export default function FinalExamPage() {
             }} />)}
         </details>
       )}
-
-      {/* Plain-language workflow strip */}
-      <div className="surface-subtle rounded-xl border px-4 py-2.5 text-xs font-medium text-secondary leading-relaxed">
-        终试流程：1. 锁定抽签出场顺序 → 2. 评委独立从内容/形式/状态三维度打分并留下鼓励与建议 → 3. 汇总评语，可在本页下方完成培训师初判或前往「录用审批」流转后续审批。
-      </div>
 
       {transferQueue.length > 0 && (
         <BentoCard tone="warm" padding="sm" className="space-y-2.5">
@@ -1196,9 +1215,8 @@ export default function FinalExamPage() {
         {/* Right: Judge Form + Multi-Judge Summary & Final Decision */}
         <div className="lg:col-span-2 min-w-0 space-y-5 pb-20 md:pb-0">
           {!selectedTeacher && queue.length > 0 && (
-            <div className="card-surface p-8 text-center text-sm text-secondary space-y-2">
-              <p className="font-semibold text-(--page-text)">没有符合当前搜索或筛选条件的候选人</p>
-              <p className="text-xs">可清空搜索词或切换评分筛选条件。</p>
+            <div className="card-surface p-8 text-center text-sm text-secondary">
+              <p className="font-semibold text-(--page-text)">无匹配候选人</p>
             </div>
           )}
           {canJudge && selectedTeacher && (
@@ -1396,9 +1414,10 @@ export default function FinalExamPage() {
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-(--border-subtle) bg-(--surface-card) px-2.5 py-1 text-[11px] font-bold text-(--page-text)">
                   <Eye className="w-3.5 h-3.5 text-brand" /> 新师可见 · 鼓励与成长建议
                 </span>
-                <span className="text-[11px] font-medium leading-relaxed">
-                  本期本轮的终试由培训师正式确认通过且没有跨项目转岗后，这两项文字会显示在新师的「我的成长」。请写具体的肯定和练习建议，不要填写分数、录用意见或内部备注。
-                </span>
+                <InfoTip
+                  label="填写说明"
+                  content="本期本轮终试由培训师确认通过且无跨项目转岗后，两项文字显示在新师「我的成长」。请写具体肯定与练习建议，不填分数、录用意见或内部备注。"
+                />
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                 <div>
@@ -1884,6 +1903,6 @@ export default function FinalExamPage() {
         allowedKinds={examImportKinds}
         onImported={refresh}
       />
-    </PageWrapper>
+    </StandardListPage>
   );
 }
