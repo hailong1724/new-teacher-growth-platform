@@ -41,10 +41,13 @@ import { ensureNewTeacherAccount } from "@/lib/teacher-account";
 import {
   buildPublicGrowthForTeacher,
   buildStaffGrowthExtras,
+  isOwnTeacherProfileViewer,
   isNewTeacherOnlyViewer,
+  resolveRubricDefaultBinding,
+  resolveRubricPublicMode,
+  resolveTeacherCourseLevel,
   sanitizeTeacherProfileForNewTeacher,
 } from "@/lib/teacher-growth-board";
-import type { RubricPublicMode } from "@/lib/rubric-template";
 
 export async function GET(req: NextRequest) {
   try {
@@ -58,6 +61,7 @@ export async function GET(req: NextRequest) {
     const project = searchParams.get("project");
     const cohortId = searchParams.get("cohortId");
     const q = searchParams.get("q");
+    const requestedCourseLevel = (searchParams.get("courseLevel") || "").trim();
 
     const onlyNewTeacherViewer = isNewTeacherOnlyViewer(user);
     const canViewQualityDetail = userHasPermission(user, "view_quality_inspection_detail");
@@ -172,12 +176,6 @@ export async function GET(req: NextRequest) {
       : [];
 
     const isOnlyNewTeacher = onlyNewTeacherViewer;
-    const rehearsalTemplateFor = (project: string) => {
-      const match =
-        rehearsalBindings.find((b) => b.project === project) ??
-        rehearsalBindings.find((b) => b.project === "");
-      return match?.templateVersion ?? null;
-    };
     const today = businessDate();
     const projectView = userHasRole(user, ...PROJECT_LEAD_ROLES) && userHasPermission(user, "view_analytics");
     const mentorIds = [...new Set(teachers.flatMap(t => t.mentorId && (t.handoffReceipts.length || t.practiceEvents.some(e => e.owner === "导师")) ? [t.mentorId] : []))];
@@ -187,8 +185,19 @@ export async function GET(req: NextRequest) {
     const self = ownTeacherId && teachers.find(t => t.id === ownTeacherId);
     const selfCheckin = self ? await selfCheckinState(prisma,self) : undefined;
     const sanitized = teachers.map((t) => {
-      const rehearsalTemplate = rehearsalTemplateFor(t.project);
-      const publicMode = (rehearsalTemplate?.publicMode ?? undefined) as RubricPublicMode | undefined;
+      const isOwnProfile = isOwnTeacherProfileViewer(user, t.id);
+      const courseLevel = requestedCourseLevel || resolveTeacherCourseLevel(t);
+      const rehearsalTemplate =
+        resolveRubricDefaultBinding(rehearsalBindings, {
+          scene: "rehearsal",
+          project: t.project,
+          courseLevel,
+        })?.templateVersion ?? null;
+      const publicMode = resolveRubricPublicMode(rehearsalBindings, {
+        scene: "rehearsal",
+        project: t.project,
+        courseLevel,
+      });
       const publicGrowth = buildPublicGrowthForTeacher({
         mentorshipLogs: t.mentorshipLogs as never,
         qualityInspectionRecords: t.qualityInspectionRecords as never,
@@ -197,6 +206,7 @@ export async function GET(req: NextRequest) {
       });
       const canSeeCommuteCampuses =
         ownTeacherId === t.id ||
+        isOwnProfile ||
         canMentorTeacher(user, t) ||
         canSuperviseTeacherProject(user, t) ||
         userHasRole(
@@ -222,7 +232,7 @@ export async function GET(req: NextRequest) {
       const mentorScores = t.mentorshipLogs
         .map((l) => l.score)
         .filter((s): s is number => typeof s === "number");
-      const radarMentorAvg = mentorScores.length >= (ownTeacherId === t.id ? 2 : 1)
+      const radarMentorAvg = mentorScores.length >= (ownTeacherId === t.id || isOwnProfile ? 2 : 1)
         ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
         : null;
 
@@ -232,7 +242,8 @@ export async function GET(req: NextRequest) {
         recipient.ownTeacherId !== t.id && recipient.projects.includes(t.project));
       const access = growthAccess(user, t);
       const pendingReason = pendingOnboarding(t) ? offerReviewReason(t, t.admissionApprovals) : undefined;
-      const safeLogs = isOnlyNewTeacher
+      const hideForTeacherView = isOnlyNewTeacher || isOwnProfile;
+      const safeLogs = hideForTeacherView
         ? t.mentorshipLogs.map((l) => ({
             ...l,
             observation: undefined,
@@ -264,7 +275,7 @@ export async function GET(req: NextRequest) {
           onboardWeeks: dynamicWeeks,
           mentorshipLogs: safeLogs,
           finalExams,
-          ...(isOnlyNewTeacher ? {} : { radarMentorAvg }),
+          ...(hideForTeacherView ? {} : { radarMentorAvg }),
           blindReviewLocked,
         } as unknown as Record<string, unknown>,
         user.roles,
@@ -274,11 +285,11 @@ export async function GET(req: NextRequest) {
         ...base,
         id: t.id,
         growthEvidence: growthEvidence({ ...t, handoffReceipts }, today),
-        formalRecordReason: t.id !== ownTeacherId && t.mentorId && t.mentorId === user.mentorProfileId
+        formalRecordReason: !isOwnProfile && t.id !== ownTeacherId && t.mentorId && t.mentorId === user.mentorProfileId
           ? (mentor?.userId === user.id && mentor.projects.includes(t.project)
             ? formalAttendanceReason(t, today, today) : "请联系导师主管核对本项目的带教分工。") : undefined,
-        bookingBlocked: t.id !== ownTeacherId && pendingReason ? true : undefined,
-        offerReviewReason: t.id !== ownTeacherId && userHasPermission(user, "manage_teachers") ? pendingReason : undefined,
+        bookingBlocked: !isOwnProfile && t.id !== ownTeacherId && pendingReason ? true : undefined,
+        offerReviewReason: !isOwnProfile && t.id !== ownTeacherId && userHasPermission(user, "manage_teachers") ? pendingReason : undefined,
         ...(t.id === ownTeacherId ? {selfCheckin} : {}),
         examEntry: { ...examEntry(t), hasCurrentScore },
         ...(t.id===ownTeacherId ? {learningScores:{points:training.points,subject:training.subject}} : {training}),
@@ -296,14 +307,13 @@ export async function GET(req: NextRequest) {
           : [],
         ...(!selfProfile && stageSummary ? { stageSummary } : {}),
       });
-      if (isOnlyNewTeacher) {
+      if (hideForTeacherView) {
         return sanitizeTeacherProfileForNewTeacher(view as Record<string, unknown>, {
           publicMode,
           templateVersion: rehearsalTemplate as never,
           publicGrowth,
         });
       }
-      const isOwnProfile = ownTeacherId === t.id;
       const staffExtras = !isOwnProfile
         ? buildStaffGrowthExtras(
             {

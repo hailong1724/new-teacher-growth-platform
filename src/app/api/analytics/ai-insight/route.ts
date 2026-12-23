@@ -157,6 +157,9 @@ export async function POST(req: NextRequest) {
             stage: true,
             project: true,
             cohortId: true,
+            education: true,
+            schoolTag: true,
+            channel: true,
             createdAt: true,
             onboardDate: true,
             churnRecord: {
@@ -297,16 +300,19 @@ export async function POST(req: NextRequest) {
         const total = population.length;
         const rows = Array.from(buckets.entries())
           .map(([label, bucket]) => {
-            const allowed = checkDualSideSample(bucket.count, total);
+            // 双边保护按各指标实际分母判断（组内人数 / 已入职人数），而不是只看全量建档人数。
+            const startedAllowed = checkDualSideSample(bucket.started, bucket.count);
+            const regularizedAllowed = checkDualSideSample(bucket.regularized, bucket.count);
+            const allowed = startedAllowed || regularizedAllowed;
             return {
               label,
               count: bucket.count,
               allowed,
               suppressed: !allowed,
-              startedRate: allowed
+              startedRate: startedAllowed
                 ? Number(((bucket.started / bucket.count) * 100).toFixed(1))
                 : null,
-              regularizedRate: allowed
+              regularizedRate: regularizedAllowed
                 ? Number(((bucket.regularized / bucket.count) * 100).toFixed(1))
                 : null,
             };

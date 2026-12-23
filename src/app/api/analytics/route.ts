@@ -1,4 +1,4 @@
-import { reportedMonths } from "@/lib/month-report";
+import { monthState, reportedMonths } from "@/lib/month-report";
 import { isAnsweredClosure } from "@/lib/support-ticket";
 import { complaintStatus, monthBefore } from "@/lib/quality";
 import { validDeparture } from "@/lib/departure";
@@ -28,14 +28,14 @@ import {
   parseStringListJson,
 } from "@/lib/domain";
 import {
-  checkDualSideSample,
+  dualSideAverage,
+  dualSideRate,
   resolveAnalyticsPopulation,
 } from "@/lib/analytics-population";
 import {
   ANALYTICS_DIMENSIONS,
   admissionCounts,
   hasGpiData,
-  MIN_GROUP_SIZE,
   summarizeExam,
   meanConversion,
   COHORT_SCOPES,
@@ -160,7 +160,7 @@ export async function GET(req: NextRequest) {
       return true;
     };
 
-    const calcRegDaysList = (list: typeof allTeachers): number | null => {
+    const calcRegDaysStats = (list: typeof allTeachers): { avg: number | null; sample: number } => {
       const days = list
         .filter((t) => t.stage === "独立阶段")
         .map((t) =>
@@ -170,9 +170,29 @@ export async function GET(req: NextRequest) {
           )
         )
         .filter((d): d is number => d !== null);
-      return days.length
-        ? Math.round(days.reduce((a, b) => a + b, 0) / days.length)
-        : null;
+      return {
+        avg: days.length
+          ? Math.round(days.reduce((a, b) => a + b, 0) / days.length)
+          : null,
+        sample: days.length,
+      };
+    };
+    const conversionSampleSize = (list: typeof allTeachers): number => {
+      let count = 0;
+      for (const teacher of list) {
+        const latestClosed = (Array.isArray(teacher.teachingMetrics)
+          ? teacher.teachingMetrics
+          : []
+        ).find((month) => monthState(month.period, today) === "closed");
+        if (
+          latestClosed &&
+          typeof latestClosed.trialConversionRate === "number" &&
+          Number.isFinite(latestClosed.trialConversionRate)
+        ) {
+          count += 1;
+        }
+      }
+      return count;
     };
 
     // Step A: 统一分析人群过滤（项目隔离前先按时间/期次筛选全事业线基准）
@@ -186,18 +206,35 @@ export async function GET(req: NextRequest) {
     const orgOnboardedPool = orgTimeFiltered.filter(isStarted);
     const orgPassedCount = admissionCounts(orgTimeFiltered, today).confirmed;
     const orgRegCount = orgOnboardedPool.filter((t) => t.stage === "独立阶段").length;
+    const orgShortChurn = retentionAt(orgOnboardedPool, shortChurnDays, today);
+    const orgRegDays = calcRegDaysStats(orgTimeFiltered);
     const orgBenchmarks = {
       orgTotal: orgTimeFiltered.length,
       orgOnboarded: orgOnboardedPool.length,
-      orgPassRate: orgTimeFiltered.length
-        ? Math.round((orgPassedCount / orgTimeFiltered.length) * 100)
-        : null,
-      orgRegRate: orgOnboardedPool.length
-        ? Math.round((orgRegCount / orgOnboardedPool.length) * 100)
-        : null,
-      orgShortChurnRate: retentionAt(orgOnboardedPool, shortChurnDays, today).lossRate,
-      orgAvgConversion: meanConversion(orgTimeFiltered),
-      orgAvgDaysToRegularize: calcRegDaysList(orgTimeFiltered),
+      orgPassRate: dualSideRate(
+        orgPassedCount,
+        orgTimeFiltered.length,
+        orgTimeFiltered.length
+          ? Math.round((orgPassedCount / orgTimeFiltered.length) * 100)
+          : null
+      ),
+      orgRegRate: dualSideRate(
+        orgRegCount,
+        orgOnboardedPool.length,
+        orgOnboardedPool.length
+          ? Math.round((orgRegCount / orgOnboardedPool.length) * 100)
+          : null
+      ),
+      orgShortChurnRate: dualSideRate(
+        orgShortChurn.left,
+        orgShortChurn.sample,
+        orgShortChurn.lossRate
+      ),
+      orgAvgConversion: dualSideAverage(
+        conversionSampleSize(orgTimeFiltered),
+        meanConversion(orgTimeFiltered)
+      ),
+      orgAvgDaysToRegularize: dualSideAverage(orgRegDays.sample, orgRegDays.avg),
     };
 
     // Step B: 项目经理/项目主管分级数据隔离与筛选器过滤
@@ -296,7 +333,11 @@ export async function GET(req: NextRequest) {
     // 2. 动态多维探索、自动异常发现、GPI 深度归因与已固化指标评估
     const onboardedPool = teachers.filter(isStarted);
     const observation = retentionAt(onboardedPool, shortChurnDays, today);
-    const overallTrueShortRate = observation.lossRate;
+    const overallTrueShortRate = dualSideRate(
+      observation.left,
+      observation.sample,
+      observation.lossRate
+    );
     const visibleDimension = (key:string) => showSensitiveGpi || !key.startsWith("gpi_");
     const pivotResult = computePivotTable(analysisPool, visibleDimension(dim1) ? dim1 : "project",
       visibleDimension(dim2) ? dim2 : "", scope, pointsThreshold);
@@ -353,17 +394,29 @@ export async function GET(req: NextRequest) {
       const regularized = pOnboarded.filter((t) => t.stage === "独立阶段").length;
       const pChurns = churns.filter((c) => c.project.trim() === proj.trim());
       const pShort = pChurns.filter((c) => c.tenureDays <= shortChurnDays).length;
+      const pRegDays = calcRegDaysStats(pTeachers);
       return {
         project: proj,
         total: pTeachers.length,
         admissions: offers,
         onboarded: pOnboarded.length,
-        passRate: pTeachers.length ? Math.round((offers.confirmed / pTeachers.length) * 100) : null,
+        passRate: dualSideRate(
+          offers.confirmed,
+          pTeachers.length,
+          pTeachers.length ? Math.round((offers.confirmed / pTeachers.length) * 100) : null
+        ),
         regularized,
-        regRate: pOnboarded.length ? Math.round((regularized / pOnboarded.length) * 100) : null,
+        regRate: dualSideRate(
+          regularized,
+          pOnboarded.length,
+          pOnboarded.length ? Math.round((regularized / pOnboarded.length) * 100) : null
+        ),
         shortChurnCount: pShort,
-        avgConversion: meanConversion(pTeachers),
-        avgDaysToRegularize: calcRegDaysList(pTeachers),
+        avgConversion: dualSideAverage(
+          conversionSampleSize(pTeachers),
+          meanConversion(pTeachers)
+        ),
+        avgDaysToRegularize: dualSideAverage(pRegDays.sample, pRegDays.avg),
       };
     });
 
@@ -384,10 +437,15 @@ export async function GET(req: NextRequest) {
           onboarded: onboardedList.length,
           regularized,
           shortChurn,
-          effectiveRegRate: subset.length
-            ? Math.round((regularized / subset.length) * 100)
-            : 0,
-          avgConversion: meanConversion(subset),
+          effectiveRegRate: dualSideRate(
+            regularized,
+            subset.length,
+            subset.length ? Math.round((regularized / subset.length) * 100) : null
+          ),
+          avgConversion: dualSideAverage(
+            conversionSampleSize(subset),
+            meanConversion(subset)
+          ),
         };
       })
       .sort((a, b) => b.total - a.total);
@@ -436,7 +494,11 @@ export async function GET(req: NextRequest) {
           regularized: cReg,
           shortChurn: campusWindow.left,
           sample: campusWindow.sample,
-          shortChurnRate: campusWindow.lossRate,
+          shortChurnRate: dualSideRate(
+            campusWindow.left,
+            campusWindow.sample,
+            campusWindow.lossRate
+          ),
         };
       })
       .sort((a, b) => b.total - a.total);
@@ -456,7 +518,8 @@ export async function GET(req: NextRequest) {
       dimensionOptions[dim.key] = Array.from(values).sort((a, b) => a.localeCompare(b, "zh-CN"));
     }
 
-    const avgDaysToRegularize = calcRegDaysList(teachers);
+    const regDaysStats = calcRegDaysStats(teachers);
+    const avgDaysToRegularize = dualSideAverage(regDaysStats.sample, regDaysStats.avg);
 
     const alertTotal = alertLogs.length;
     const alertResolved = alertLogs.filter((l) => l.alertStatus === "已解除").length;
@@ -470,15 +533,23 @@ export async function GET(req: NextRequest) {
     const interventionClosure = {
       alertTotal,
       alertResolved,
-      alertClosureRate: alertTotal ? Math.round((alertResolved / alertTotal) * 100) : null,
+      alertClosureRate: dualSideRate(
+        alertResolved,
+        alertTotal,
+        alertTotal ? Math.round((alertResolved / alertTotal) * 100) : null
+      ),
       ticketTotal,
       ticketHandled,
       ticketResolved,
       ticketClosureRate:
         ticketTotal !== null
-          ? ticketTotal > 0
-            ? Math.round(((ticketResolved || 0) / ticketTotal) * 100)
-            : null
+          ? dualSideRate(
+              ticketResolved || 0,
+              ticketTotal,
+              ticketTotal > 0
+                ? Math.round(((ticketResolved || 0) / ticketTotal) * 100)
+                : null
+            )
           : null,
     };
 
@@ -566,7 +637,11 @@ export async function GET(req: NextRequest) {
     const dynamicInsights: string[] = [];
     dynamicInsights.push(
       `【入职留存】已入职 ${onboardedPool.length} 人，${observation.pending} 人观察中，${observation.unknown} 人离职日期待核实。` +
-      (observation.sample ? `已满 ${shortChurnDays} 天观察期的 ${observation.sample} 人中，${observation.left} 人在期内离开，短离率 ${overallTrueShortRate}%。` : "暂无可统计的短离率。") +
+      (overallTrueShortRate !== null
+        ? `已满 ${shortChurnDays} 天观察期的 ${observation.sample} 人中，${observation.left} 人在期内离开，短离率 ${overallTrueShortRate}%。`
+        : observation.sample
+          ? "观察期人数较少，暂不展示短离率。"
+          : "暂无可统计的短离率。") +
       (avgDaysToRegularize !== null ? `当前独立阶段人员平均转正周期 ${avgDaysToRegularize} 天。` : "")
     );
     // 多维扫描结果只在探索区展示，未经复核不写入经营结论。
@@ -612,12 +687,16 @@ export async function GET(req: NextRequest) {
         unlinkedChurnRecords: churns.filter(c => !c.teacherId).length,
         invalidChurnRecords: scopedChurns.length - churns.length,
         shortChurnTotal,
-        shortShareWithinChurn: churns.length
-          ? Math.round((shortChurnTotal / churns.length) * 100)
-          : 0,
-        ungradShortShare: shortChurnTotal
-          ? Math.round((ungradShortTotal / shortChurnTotal) * 100)
-          : 0,
+        shortShareWithinChurn: dualSideRate(
+          shortChurnTotal,
+          churns.length,
+          churns.length ? Math.round((shortChurnTotal / churns.length) * 100) : null
+        ),
+        ungradShortShare: dualSideRate(
+          ungradShortTotal,
+          shortChurnTotal,
+          shortChurnTotal ? Math.round((ungradShortTotal / shortChurnTotal) * 100) : null
+        ),
         shortChurnDays,
         pointsThreshold,
         sampleSizeWarning: closedLoopCount < 100,
@@ -645,9 +724,7 @@ export async function GET(req: NextRequest) {
         isProjectScoped,
         scopedProjects,
       },
-      orgBenchmarks: !isProjectScoped ||
-        checkDualSideSample(teachers.length, orgTimeFiltered.length)
-          ? orgBenchmarks : null,
+      orgBenchmarks,
       channelPerformance,
       complaintHighlights,
       campusSummary,

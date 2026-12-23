@@ -502,10 +502,9 @@ export function summarizeMetricRatesSplit(
         // 无机会样本，不参与分母与均值。
         continue;
       } else if (explicitRate !== null) {
+        // 只有纯百分比、没有原始分子分母时，只参与教师平均口径，绝不为加权率虚构 base=1。
         const clamped = Math.max(0, Math.min(100, explicitRate));
         metricTeacherRates.get(def.key)!.push(clamped);
-        metricWeightedFraction.set(def.key, metricWeightedFraction.get(def.key)! + clamped / 100);
-        metricWeightedDenominator.set(def.key, metricWeightedDenominator.get(def.key)! + 1);
       }
     }
 
@@ -825,7 +824,8 @@ export function summarizeQualityAndRenewal(
     for (const record of qualityRecordsFor(teacher)) {
       if (!record || typeof record !== "object") continue;
       const status = typeof record.rowStatus === "string" ? record.rowStatus.trim() : "";
-      if (status === "absent") continue;
+      // 课检均分严格只统计完整打分的 scored 记录；partial_scored / comment_only / absent 一律排除。
+      if (status !== "" && status !== "scored") continue;
       const scorePct = normalizeQualityScorePct(record);
       if (scorePct === null) continue;
       const template = resolveRecordTemplate(record);

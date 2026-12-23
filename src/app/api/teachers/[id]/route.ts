@@ -58,13 +58,16 @@ import {
 import {
   buildPublicGrowthForTeacher,
   buildStaffGrowthExtras,
+  isOwnTeacherProfileViewer,
   isNewTeacherOnlyViewer,
+  resolveRubricDefaultBinding,
+  resolveRubricPublicMode,
+  resolveTeacherCourseLevel,
   sanitizeTeacherProfileForNewTeacher,
 } from "@/lib/teacher-growth-board";
-import type { RubricPublicMode } from "@/lib/rubric-template";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -141,11 +144,20 @@ export async function GET(
     }
 
     const self = isSelfTeacherProfile(user, teacher);
+    const isOwnProfile = isOwnTeacherProfileViewer(user, teacher.id);
+    const requestedCourseLevel = (req.nextUrl.searchParams.get("courseLevel") || "").trim();
+    const courseLevel = requestedCourseLevel || resolveTeacherCourseLevel(teacher);
     const rehearsalTemplate =
-      rehearsalBindings.find((b) => b.project === teacher.project)?.templateVersion ??
-      rehearsalBindings.find((b) => b.project === "")?.templateVersion ??
-      null;
-    const publicMode = (rehearsalTemplate?.publicMode ?? undefined) as RubricPublicMode | undefined;
+      resolveRubricDefaultBinding(rehearsalBindings, {
+        scene: "rehearsal",
+        project: teacher.project,
+        courseLevel,
+      })?.templateVersion ?? null;
+    const publicMode = resolveRubricPublicMode(rehearsalBindings, {
+      scene: "rehearsal",
+      project: teacher.project,
+      courseLevel,
+    });
     const publicGrowth = buildPublicGrowthForTeacher({
       mentorshipLogs: teacher.mentorshipLogs as never,
       qualityInspectionRecords: teacher.qualityInspectionRecords as never,
@@ -154,11 +166,12 @@ export async function GET(
     });
     const rawMonths = teacher.teachingMetrics;
     teacher.teachingMetrics = reportedMonths(rawMonths, businessDate());
-    let pendingMonthReports = !self && permitsProject(user, "manage_metrics", teacher.project) &&
+    let pendingMonthReports = !isOwnProfile && !self && permitsProject(user, "manage_metrics", teacher.project) &&
       (!getScopedProjects(user) || getScopedProjects(user)?.includes(teacher.project))
       ? rawMonths.filter(m=>!teacher.teachingMetrics.includes(m)) : undefined;
     const canSeeCommuteCampuses =
       self ||
+      isOwnProfile ||
       canMentorTeacher(user, teacher) ||
       canSuperviseTeacherProject(user, teacher) ||
       userHasRole(
@@ -186,7 +199,7 @@ export async function GET(
         }));
       }
     }
-    const showSensitive = !self && userHasPermission(user, "view_sensitive_gpi");
+    const showSensitive = !isOwnProfile && !self && userHasPermission(user, "view_sensitive_gpi");
     const [savedRules, dossierInteraction] = await Promise.all([
       showSensitive ? prisma.savedAnalyticsMetric.findMany({ where: { scope: "official" }, orderBy: { createdAt: "desc" } }) : [],
       readDossierInteraction(user, teacher),
@@ -203,12 +216,12 @@ export async function GET(
       });
     }
 
-    const offerReason = !self && userHasPermission(user, "manage_teachers") && pendingOnboarding(teacher)
+    const offerReason = !isOwnProfile && !self && userHasPermission(user, "manage_teachers") && pendingOnboarding(teacher)
       ? offerReviewReason(teacher, teacher.admissionApprovals) : undefined;
     const eligible = offerReason === "" && canRecordOfferWithdrawal(user) && hasPendingOffer(teacher);
     const withdrawalBlock = eligible ? (await withdrawalEvidence(prisma, teacher.id)).reason : undefined;
     const canWithdrawOffer = eligible && !withdrawalBlock;
-    const withdrawal = !self && teacher.stage === OFFER_WITHDRAWN && canRecordOfferWithdrawal(user)
+    const withdrawal = !isOwnProfile && !self && teacher.stage === OFFER_WITHDRAWN && canRecordOfferWithdrawal(user)
       ? await prisma.sensitiveAuditLog.findFirst({
           where: { action: OFFER_WITHDRAWAL_AUDIT, targetId: id, targetType: "teacher" },
           orderBy: { createdAt: "desc" }, select: { createdAt: true, operatorName: true, detail: true },
@@ -223,7 +236,7 @@ export async function GET(
     const mentorScores = teacher.mentorshipLogs
       .map((l) => l.score)
       .filter((s): s is number => typeof s === "number");
-    const radarMentorAvg = mentorScores.length >= (self ? 2 : 1)
+    const radarMentorAvg = mentorScores.length >= (self || isOwnProfile ? 2 : 1)
       ? Math.round(mentorScores.reduce((a, b) => a + b, 0) / mentorScores.length)
       : null;
 
@@ -246,7 +259,7 @@ export async function GET(
 
     const canSeePrivateTickets = userHasPermission(user, "handle_support_tickets");
     // 匿名工单严禁在个人档案下透出，防止通过页面/接口反向识别提交者身份
-    const ownTickets = self;
+    const ownTickets = self || isOwnProfile;
     const visibleTickets = ownTickets
       ? teacher.supportTickets.map(teacherTicketView)
       : canSeePrivateTickets
@@ -295,7 +308,7 @@ export async function GET(
     } = teacher;
     const recipient = handoffReceipts.length ? await onlineMentor(prisma,teacher) : null;
     const { finalExams, blindReviewLocked } = reviewFor(user, teacher);
-    const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && canAccessTeacher(user, { id, project: teacher.project }) &&
+    const canSeeTerminalSummary = !blindReviewLocked && !ownTickets && !isOwnProfile && canAccessTeacher(user, { id, project: teacher.project }) &&
       (userHasRole(user, "training_lead", "training_specialist", "teaching_center_mgr", "director", "principal") ||
         (userHasRole(user, "trainer", "project_manager", "project_supervisor") &&
           (getScopedProjects(user) === null || getScopedProjects(user)!.includes(teacher.project))));
@@ -322,7 +335,7 @@ export async function GET(
           onboardWeeks: dynamicWeeks,
           mentorshipLogs: safeLogs,
           supportTickets: visibleTickets,
-          ...(isOnlyNewTeacher ? {} : { radarMentorAvg }),
+          ...(isOnlyNewTeacher || isOwnProfile ? {} : { radarMentorAvg }),
         } as unknown as Record<string, unknown>,
         user.roles,
         user.permissions
@@ -348,7 +361,7 @@ export async function GET(
     });
 
     let responseTeacher: Record<string, unknown>;
-    if (isOnlyNewTeacher) {
+    if (isOnlyNewTeacher || isOwnProfile) {
       responseTeacher = sanitizeTeacherProfileForNewTeacher(
         baseTeacherView as Record<string, unknown>,
         {

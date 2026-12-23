@@ -178,12 +178,12 @@ export type TeacherGrowthBoardData = {
 };
 
 export type GrowthQualityInspectionRecordView = {
-  id: string;
-  teacherId: string;
-  sessionId: string;
+  id?: string;
+  teacherId?: string;
+  sessionId?: string;
   inspectionDate: string;
-  scorePct: number | null;
-  totalScore: number | null;
+  scorePct?: number | null;
+  totalScore?: number | null;
   effectiveMaxScore?: number | null;
   classroomScore?: number | null;
   classroomMax?: number | null;
@@ -208,6 +208,13 @@ export type GrowthQualityInspectionRecordView = {
 export type GrowthBoardOptions = {
   includeQualityInspectionDetail?: boolean;
   includePushedQualitySummary?: boolean;
+};
+
+export type RubricDefaultBindingLike = {
+  scene?: string | null;
+  project?: string | null;
+  courseLevel?: string | null;
+  templateVersion?: GrowthRubricVersionLike | null;
 };
 
 type RubricLevel = "优秀" | "合格" | "不合格";
@@ -291,6 +298,12 @@ function buildExamDimension(
 
 function finiteNumber(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function qualityFeedbackPushed(record: GrowthQualityInspectionRecordInput): boolean {
+  const value = record.feedbackPushedAt;
+  if (typeof value === "string") return value.trim().length > 0;
+  return Boolean(value);
 }
 
 function buildClassroomDimension(
@@ -613,6 +626,74 @@ export function isNewTeacherOnlyViewer(viewer: ViewerLike | null | undefined): b
   return !NEW_TEACHER_INTERNAL_PERMISSIONS.some((perm) => permissions.has(perm));
 }
 
+/**
+ * 只要访问的是本人档案（无论是否兼任导师/分析等内部角色），一律强制走 A1 脱敏白名单。
+ */
+export function isOwnTeacherProfileViewer(
+  viewer: { teacherProfileId?: string | null } | null | undefined,
+  teacherId: string | null | undefined
+): boolean {
+  return Boolean(viewer?.teacherProfileId && teacherId && viewer.teacherProfileId === teacherId);
+}
+
+/**
+ * 按 (scene, project, courseLevel) 精确匹配默认绑定，逐级回退到空课型与全项目默认；
+ * 没有匹配绑定则返回 null（由调用方默认关闭展示）。
+ */
+export function resolveRubricDefaultBinding<T extends RubricDefaultBindingLike>(
+  bindings: readonly T[],
+  query: { scene: string; project?: string | null; courseLevel?: string | null }
+): T | null {
+  const scene = String(query.scene ?? "").trim();
+  const project = String(query.project ?? "").trim();
+  const courseLevel = String(query.courseLevel ?? "").trim();
+  const candidates: Array<{ project: string; courseLevel: string }> = [];
+  const push = (p: string, c: string) => {
+    if (!candidates.some((item) => item.project === p && item.courseLevel === c)) {
+      candidates.push({ project: p, courseLevel: c });
+    }
+  };
+  push(project, courseLevel);
+  if (courseLevel) push(project, "");
+  if (project) {
+    if (courseLevel) push("", courseLevel);
+    push("", "");
+  }
+  const list = Array.isArray(bindings) ? bindings : [];
+  for (const candidate of candidates) {
+    const match = list.find(
+      (binding) =>
+        String(binding?.scene ?? "").trim() === scene &&
+        String(binding?.project ?? "").trim() === candidate.project &&
+        String(binding?.courseLevel ?? "").trim() === candidate.courseLevel
+    );
+    if (match) return match;
+  }
+  return null;
+}
+
+export function resolveRubricPublicMode(
+  bindings: readonly RubricDefaultBindingLike[],
+  query: { scene: string; project?: string | null; courseLevel?: string | null }
+): RubricPublicMode {
+  const mode = resolveRubricDefaultBinding(bindings, query)?.templateVersion?.publicMode;
+  return mode === "band_and_focus" || mode === "band_only" || mode === "disabled"
+    ? mode
+    : "disabled";
+}
+
+/** 教师档案未单独存课型，按最近一条带教/磨课记录的课型参与绑定匹配。 */
+export function resolveTeacherCourseLevel(
+  teacher: { mentorshipLogs?: ReadonlyArray<{ courseLevel?: string | null }> | null } | null | undefined
+): string {
+  const logs = Array.isArray(teacher?.mentorshipLogs) ? teacher!.mentorshipLogs : [];
+  for (const log of logs) {
+    const value = typeof log?.courseLevel === "string" ? log.courseLevel.trim() : "";
+    if (value) return value;
+  }
+  return "";
+}
+
 function parseRubricItems(raw: string | null | undefined): Array<{
   key: string;
   max: number;
@@ -713,11 +794,13 @@ function samplesFromScoreMap(
  * 从磨课日志与课检记录中抽取 10 维能力映射样本（内部画像与新师端亮点/聚焦维度共用）。
  */
 export function buildCapabilitySamplesFromGrowthInput(
-  input: Pick<TeacherGrowthBoardInput, "mentorshipLogs" | "qualityInspectionRecords" | "capabilitySamples">
+  input: Pick<TeacherGrowthBoardInput, "mentorshipLogs" | "qualityInspectionRecords" | "capabilitySamples">,
+  options: { includeQualityInspectionDetail?: boolean } = {}
 ): CapabilityObservationSample[] {
   if (input.capabilitySamples?.length) {
     return [...input.capabilitySamples];
   }
+  const includeUnpushedQualityInspections = options.includeQualityInspectionDetail ?? true;
   const samples: CapabilityObservationSample[] = [];
   for (const log of input.mentorshipLogs ?? []) {
     const scoreMap = parseScoreMapJson(log.rubricScoresJson);
@@ -737,6 +820,8 @@ export function buildCapabilitySamplesFromGrowthInput(
   }
   for (const record of input.qualityInspectionRecords ?? []) {
     if (!record || typeof record !== "object") continue;
+    // 无课检明细权限的查看者（如纯导师）：未推送课检绝不参与能力画像聚合。
+    if (!includeUnpushedQualityInspections && !qualityFeedbackPushed(record)) continue;
     const scoreMap = parseScoreMapJson(record.itemScoresJson);
     if (!Object.keys(scoreMap).length) continue;
     const version = record.templateVersion ?? record.session?.templateVersion ?? null;
@@ -815,7 +900,10 @@ export function buildPublicGrowthForTeacher(
   >
 ): PublicRehearsalGrowthDTO {
   const fullInput = input as TeacherGrowthBoardInput;
-  const samples = buildCapabilitySamplesFromGrowthInput(fullInput);
+  // 新师端只看已推送的课检反馈，未推送记录不得影响公开亮点/聚焦维度。
+  const samples = buildCapabilitySamplesFromGrowthInput(fullInput, {
+    includeQualityInspectionDetail: false,
+  });
   const logs = (input.mentorshipLogs ?? []).map((log, index) => ({
     id: log.id ?? `log-${index}`,
     logType: log.logType ?? "",
@@ -864,9 +952,23 @@ export function buildStaffQualityInspectionViews(
   const views: GrowthQualityInspectionRecordView[] = [];
   for (const record of input.qualityInspectionRecords ?? []) {
     if (!record || typeof record !== "object") continue;
-    const pushedAt = typeof record.feedbackPushedAt === "string" ? record.feedbackPushedAt : null;
+    const pushedAt = qualityFeedbackPushed(record)
+      ? String(record.feedbackPushedAt ?? "").trim()
+      : null;
     const canUsePushed = includePushed && Boolean(pushedAt);
     if (!includeDetail && !canUsePushed) continue;
+    if (!includeDetail) {
+      // 纯导师仅看已推送摘要：剥离记录 id 与任何裸分/分项明细。
+      views.push({
+        inspectionDate: String(record.session?.inspectionDate ?? "").slice(0, 10),
+        conclusion: String(record.conclusion ?? ""),
+        rowStatus: String(record.rowStatus ?? ""),
+        mentorSummaryFeedback: String(record.mentorSummaryFeedback ?? ""),
+        feedbackPushedAt: pushedAt,
+        detailLevel: "pushed_summary",
+      });
+      continue;
+    }
     const base: GrowthQualityInspectionRecordView = {
       id: String(record.id ?? ""),
       teacherId: String(record.teacherId ?? input.id),
@@ -897,8 +999,6 @@ export function buildStaffQualityInspectionViews(
         (record.session as { title?: unknown } | undefined)?.title ?? ""
       );
       base.createdAt = record.createdAt ?? null;
-    } else {
-      base.mentorSummaryFeedback = String(record.mentorSummaryFeedback ?? "");
     }
     views.push(base);
   }
@@ -1118,7 +1218,7 @@ export function buildTeacherGrowthBoard(
     return board;
   }
 
-  const samples = buildCapabilitySamplesFromGrowthInput(input);
+  const samples = buildCapabilitySamplesFromGrowthInput(input, options);
   board.capabilityProfile = aggregateCapabilityScores(samples);
   board.qualityInspectionRecords = buildStaffQualityInspectionViews(input, options);
   return board;
@@ -1134,7 +1234,9 @@ export function buildStaffGrowthExtras(
   capabilityProfile: CapabilityAggregateItem[];
   qualityInspectionRecords: GrowthQualityInspectionRecordView[];
 } {
-  const samples = buildCapabilitySamplesFromGrowthInput(input);
+  const samples = buildCapabilitySamplesFromGrowthInput(input, {
+    includeQualityInspectionDetail: options.includeQualityInspectionDetail ?? true,
+  });
   return {
     capabilityProfile: aggregateCapabilityScores(samples),
     qualityInspectionRecords: buildStaffQualityInspectionViews(input, options),

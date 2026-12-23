@@ -19,9 +19,12 @@ import { businessDate, hasStarted, retentionAt } from "@/lib/retention";
 import { validDeparture } from "@/lib/departure";
 import { meanConversion } from "@/lib/analytics-engine";
 import {
+  dualSideAverage,
+  dualSideRate,
   resolveAnalyticsPopulation,
   type AnalyticsPopulationTeacher,
 } from "@/lib/analytics-population";
+import { monthState } from "@/lib/month-report";
 import { summarizeFunnelMetrics, type FunnelUnit } from "@/lib/funnel-metrics";
 import {
   summarizeHiringTargets,
@@ -68,15 +71,34 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function conversionSampleSize(
+  rows: Array<{
+    teachingMetrics?: ReadonlyArray<{ period: string; trialConversionRate?: number | null }>;
+  }>,
+  today: string
+): number {
+  let count = 0;
+  for (const row of rows) {
+    const latestClosed = (Array.isArray(row.teachingMetrics) ? row.teachingMetrics : []).find(
+      (month) => monthState(month.period, today) === "closed"
+    );
+    if (
+      latestClosed &&
+      typeof latestClosed.trialConversionRate === "number" &&
+      Number.isFinite(latestClosed.trialConversionRate)
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const user = await getSessionUser();
     if (!user) return json({ error: "请先登录。" }, 401);
 
-    const canView =
-      userHasPermission(user, "view_analytics") ||
-      userHasRole(user, "project_manager", "project_supervisor");
-    if (!canView) {
+    if (!userHasPermission(user, "view_analytics")) {
       return json({ error: "无权查看经营看板数据。" }, 403);
     }
 
@@ -132,6 +154,19 @@ export async function GET(req: NextRequest) {
                   isAlert: true,
                   alertStatus: true,
                 },
+              },
+              enrollments: {
+                select: {
+                  id: true,
+                  cohortId: true,
+                  round: true,
+                  status: true,
+                  actualArrivalDate: true,
+                  arrivalSource: true,
+                  createdAt: true,
+                  updatedAt: true,
+                },
+                orderBy: { round: "asc" },
               },
               teachingMetrics: { orderBy: { period: "desc" } },
               probationReview: true,
@@ -203,6 +238,7 @@ export async function GET(req: NextRequest) {
       cohortId: cohortId || undefined,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
+      guardDualSideSample: true,
     });
 
     const hiringTargets = summarizeHiringTargets(
@@ -263,7 +299,7 @@ export async function GET(req: NextRequest) {
       const onboarded = rows.filter((t) => hasStarted(t, today));
       const regularized = onboarded.filter((t) => t.stage === "独立阶段").length;
       const shortWindow = retentionAt(onboarded, 90, today);
-      const shortChurnRate = shortWindow.lossRate;
+      const shortChurnRate = dualSideRate(shortWindow.left, shortWindow.sample, shortWindow.lossRate);
       const retention90Rate = shortChurnRate === null ? null : round1(100 - shortChurnRate);
       const target = targets.find((t) => t.project === project);
       const projectHiring = summarizeHiringTargets(
@@ -274,10 +310,25 @@ export async function GET(req: NextRequest) {
         project
       );
       const projectHiringRow = projectHiring.projects[0] ?? null;
-      const onboardedRate = rows.length ? round1((onboarded.length / rows.length) * 100) : null;
-      const regularizeRate = onboarded.length
-        ? round1((regularized / onboarded.length) * 100)
-        : null;
+      const onboardedRate = dualSideRate(
+        onboarded.length,
+        rows.length,
+        rows.length ? round1((onboarded.length / rows.length) * 100) : null
+      );
+      const regularizeRate = dualSideRate(
+        regularized,
+        onboarded.length,
+        onboarded.length ? round1((regularized / onboarded.length) * 100) : null
+      );
+      const avgConversion = dualSideAverage(
+        conversionSampleSize(rows, today),
+        meanConversion(rows as never)
+      );
+      const hiringAchieveRate = dualSideRate(
+        projectHiringRow?.actualOnboarded ?? 0,
+        rows.length,
+        projectHiringRow?.achieveRate ?? null
+      );
       return {
         project,
         total: rows.length,
@@ -288,17 +339,17 @@ export async function GET(req: NextRequest) {
         regRate: regularizeRate,
         shortChurnRate,
         retention90Rate,
-        avgConversion: meanConversion(rows as never),
+        avgConversion,
         hiringTarget: projectHiringRow?.targetCount ?? target?.hiringTargetCount ?? 0,
         actualOnboarded: projectHiringRow?.actualOnboarded ?? 0,
         hiringGap: projectHiringRow?.gap ?? 0,
-        hiringAchieveRate: projectHiringRow?.achieveRate ?? null,
+        hiringAchieveRate,
         metrics: {
           onboardedRate,
           regularizeRate,
           shortChurnRate,
           retention90Rate,
-          hiringAchieveRate: projectHiringRow?.achieveRate ?? null,
+          hiringAchieveRate,
         },
       };
     });
