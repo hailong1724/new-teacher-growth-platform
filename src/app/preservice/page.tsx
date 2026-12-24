@@ -61,7 +61,7 @@ import { useProjectScope } from "@/components/ProjectScopeContext";
 import { ContextualImportModal } from "@/components/ContextualImportModal";
 import { allowedImportKinds } from "@/lib/rbac";
 import { downloadSheetsAsXlsx } from "@/lib/excel-download";
-import { ModalPortal } from "@/components/ui/MotionPrimitives";
+import { ModalPortal, PageWrapper } from "@/components/ui/MotionPrimitives";
 import {
   BentoCard,
   EmptyState,
@@ -74,7 +74,6 @@ import {
   TactileCheckbox,
 } from "@/components/ui/Primitives";
 import type { TrainingRosterRow } from "@/lib/preservice-roster";
-import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
 import {
   CompactScopeInline,
   FilterToolbar,
@@ -90,6 +89,14 @@ import {
   parsePreServiceTemplateItems,
   parseStringListJson,
 } from "@/lib/domain";
+import {
+  BatchListView,
+  type BatchListRow,
+} from "./components/BatchListView";
+import {
+  BatchWorkspaceHeader,
+  type WorkspaceTabOption,
+} from "./components/BatchWorkspaceHeader";
 
 interface TemplateItem {
   id: string;
@@ -446,6 +453,7 @@ function PreServiceDesk() {
   const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
   const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const [activeBatchId, setActiveBatchId] = useState("");
   const requestedTab = taskParams.get("tab");
   useEffect(() => {
     if (requestedTab === "enrollment" && can("manage_cohorts")) setActiveTab("enrollment");
@@ -525,9 +533,14 @@ function PreServiceDesk() {
   const ownScope = showMine && activeTab === "inbox" ? personalScope : null;
   const { cohortId, project } = ownScope ?? shared;
   const { groupBy } = shared;
+  const activeBatch = cohorts.find((c) => c.id === activeBatchId) ?? null;
   const openCohorts = cohorts.filter(c => c.status === "进行中");
-  const scoreCohort = openCohorts.find(c => c.id === scoreChoice)
-    ?? openCohorts.find(c => c.id === cohortId) ?? openCohorts[0];
+  const scoreCohort = (activeBatchId
+    ? cohorts.find((c) => c.id === activeBatchId)
+    : undefined)
+    ?? openCohorts.find(c => c.id === scoreChoice)
+    ?? openCohorts.find(c => c.id === cohortId)
+    ?? openCohorts[0];
   const scoreId = scoreCohort?.id ?? "";
   useEffect(() => {
     setSelectedRowIds([]);
@@ -690,6 +703,46 @@ function PreServiceDesk() {
   const canManageTemplates = can("manage_preservice_templates");
   const canException = can("approve_preservice_exception");
   const canImportCandidates = allowedImportKinds(can).includes("candidates");
+  const batchSwitchLocked = saving || dirtyIds.size > 0;
+  const batchSwitchHint = dirtyIds.size > 0
+    ? "先保存或放弃修改后再切换批次"
+    : saving
+      ? "正在保存评分"
+      : undefined;
+
+  const enterBatch = (batchId: string) => {
+    if (!cohorts.some((cohort) => cohort.id === batchId)) return;
+    setActiveBatchId(batchId);
+    setScoreChoice(batchId);
+    shared.setCohortId(batchId);
+    setPersonalScope((prev) => (prev ? { ...prev, cohortId: batchId } : prev));
+    setSelectedRowIds([]);
+    setDetailId("");
+  };
+
+  const leaveWorkspace = () => {
+    if (batchSwitchLocked) return;
+    setActiveBatchId("");
+    shared.setCohortId("全部");
+    setPersonalScope((prev) => (prev ? { ...prev, cohortId: "全部" } : prev));
+    setSelectedRowIds([]);
+    setDetailId("");
+  };
+
+  const switchWorkspaceBatch = (batchId: string) => {
+    if (batchSwitchLocked || batchId === activeBatchId) return;
+    enterBatch(batchId);
+  };
+
+  const requestedCohortId = taskParams.get("cohortId") || "";
+  const appliedDeepLinkRef = useRef("");
+  useEffect(() => {
+    if (!requestedCohortId || appliedDeepLinkRef.current === requestedCohortId) return;
+    const target = cohorts.find((cohort) => cohort.id === requestedCohortId);
+    if (!target) return;
+    appliedDeepLinkRef.current = requestedCohortId;
+    enterBatch(target.id);
+  }, [requestedCohortId, cohorts]);
 
   const canSeeRoster = trainer || (canManageCohort && hasRole(
     "training_lead", "training_specialist", "director", "teaching_center_mgr",
@@ -970,7 +1023,8 @@ function PreServiceDesk() {
     setOriginal(null);
   },[activeTab,showMine,original,cohortId,allSubmissions,allLeaves]);
 
-  const activeCohort = activeTab === "scoring" ? scoreCohort : cohorts.find((c) => c.id === cohortId) || null;
+  const activeCohort = activeBatch
+    ?? (activeTab === "scoring" ? scoreCohort : cohorts.find((c) => c.id === cohortId) || null);
   const activeTemplateItems: PreServiceTemplateItem[] = useMemo(() => {
     if (activeCohort?.template?.items && activeCohort.template.items.length > 0) {
       return activeCohort.template.items;
@@ -1247,6 +1301,14 @@ function PreServiceDesk() {
   const fiscalYears = Array.from(new Set(cohorts.map(fiscalYear))).sort().reverse();
   const visibleBatches = cohorts.filter(c => (yearFilter === "全部" || fiscalYear(c) === yearFilter) &&
     (phaseFilter === "全部" || c.status === phaseFilter));
+  const batchRows: BatchListRow[] = visibleBatches.map((cohort) => ({
+    id: cohort.id,
+    fiscalYear: fiscalYear(cohort),
+    name: cohort.name,
+    dateRange: `${cohort.startDate || "—"} 至 ${cohort.endDate || "—"}`,
+    subjects: cohort.projects.join("、") || cohort.businessLine || "—",
+    status: cohort.status,
+  }));
   const detail = cohorts.find(c => c.id === detailId);
   const batchRoster = trainingMembers.filter(r => r.cohortId === detailId);
   const participantCount = new Set(batchRoster.map(r => r.teacherId)).size;
@@ -2157,35 +2219,163 @@ function PreServiceDesk() {
   const finalExamHref = `/final-exam${
     cohortId !== "全部" ? `?cohortId=${encodeURIComponent(cohortId)}&` : "?"
   }project=${encodeURIComponent(project === "全部" ? "全部" : project)}`;
+  const workspaceTabs: WorkspaceTabOption<MainTab>[] = [
+    {
+      value: "scoring",
+      label: "成绩快捷录入",
+      badge: scoringRows.length,
+      icon: <ShieldCheck className="size-3.5" aria-hidden="true" />,
+    },
+    {
+      value: "enrollment",
+      label: "学员分班",
+      badge: pendingPool.length,
+      icon: <Users className="size-3.5" aria-hidden="true" />,
+    },
+    {
+      value: "final_exam",
+      label: "终试考核",
+      badge: finalExamEligibleCount || undefined,
+      icon: <UserCheck className="size-3.5" aria-hidden="true" />,
+    },
+    {
+      value: "inbox",
+      label: "心得与请假",
+      badge: pendingReviews,
+      icon: <BookOpen className="size-3.5" aria-hidden="true" />,
+    },
+    {
+      value: "manage",
+      label: "班期与模板管理",
+      badge: cohorts.length,
+      icon: <Layers className="size-3.5" aria-hidden="true" />,
+    },
+  ];
+
+  if (!activeBatch) {
+    return (
+      <StandardListPage
+        bare
+        className="space-y-3"
+        header={{
+          title: "职前培训",
+          infoTip: "管理培训期次，进入批次后处理成绩、分班、终试、心得和模板。",
+          actions: canManageCohort ? (
+            <button
+              type="button"
+              onClick={openCreateCohort}
+              className="btn-primary-glow inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              增加批次
+            </button>
+          ) : undefined,
+        }}
+      >
+        <BatchListView
+          rows={batchRows}
+          fiscalYears={fiscalYears}
+          yearFilter={yearFilter}
+          phaseFilter={phaseFilter}
+          stats={{
+            totalBatches,
+            totalParticipants,
+            completed: completedPreserviceCount,
+            active: activePreserviceCount,
+            participantNote,
+          }}
+          onYearFilterChange={setYearFilter}
+          onPhaseFilterChange={setPhaseFilter}
+          onEnterBatch={enterBatch}
+        />
+      </StandardListPage>
+    );
+  }
 
   return (
-    <StandardListPage
-      bare
-      className="space-y-3"
-      header={{
-        title: "职前培训",
-        infoTip:
-          activeTab === "manage"
-            ? "新建与归档培训期次，维护职前培养方案模板。"
-            : "按项目与批次筛选当前范围，切换标签查看成绩录入、学员分班、终试考核与心得审批。",
-        meta:
-          activeTab !== "manage" && activeCohort ? (
+    <PageWrapper className="space-y-3">
+      <BatchWorkspaceHeader
+        batchId={activeBatch.id}
+        batchName={activeBatch.name}
+        batches={cohorts.map((cohort) => ({
+          id: cohort.id,
+          name: cohort.name,
+          status: cohort.status,
+        }))}
+        onBatchChange={switchWorkspaceBatch}
+        onBack={leaveWorkspace}
+        switchDisabled={batchSwitchLocked}
+        switchHint={batchSwitchHint}
+        tabs={workspaceTabs}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        meta={
+          activeTab !== "manage" ? (
             <span className="inline-flex items-center gap-1">
               <StatusBadge
                 tone={isNoThresholdMode ? "success" : "brand"}
-                label={isNoThresholdMode ? "免门槛" : `门槛 ${activeCohort.pointsThreshold} 分`}
+                label={isNoThresholdMode ? "免门槛" : `门槛 ${activeBatch.pointsThreshold} 分`}
               />
               <InfoTip
                 label="达标条件说明"
                 content={
                   isNoThresholdMode
                     ? "该期次绑定免门槛方案，学员无需积分达标即可直接参试抽签。"
-                    : `学员动态考核积分 ≥ ${activeCohort.pointsThreshold} 分即达标；未达标者可由有特批权限的管理者特批参试。`
+                    : `学员动态考核积分 ≥ ${activeBatch.pointsThreshold} 分即达标；未达标者可由有特批权限的管理者特批参试。`
                 }
               />
             </span>
-          ) : undefined,
-        actions: (
+          ) : undefined
+        }
+        viewSwitch={
+          activeTab === "scoring" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {missingReadiness.missingCount > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <StatusBadge
+                    tone="warm"
+                    label={`缺材料 ${missingReadiness.missingCount}`}
+                  />
+                  <InfoTip
+                    label="查看缺材料名单"
+                    content={
+                      <div className="space-y-1.5 text-left">
+                        {[
+                          { label: "缺申请表", names: missingReadiness.missingApplyFormNames },
+                          { label: "缺性格测评", names: missingReadiness.missingGpiNames },
+                          { label: "缺物料", names: missingReadiness.missingMaterialNames },
+                        ].map((group) =>
+                          group.names.length > 0 ? (
+                            <p key={group.label}>
+                              <span className="font-bold">
+                                {group.label}（{group.names.length}）：
+                              </span>
+                              {group.names.join("、")}
+                            </p>
+                          ) : null
+                        )}
+                      </div>
+                    }
+                  />
+                </span>
+              )}
+              <SegmentedTabs<"grid" | "summary">
+                size="sm"
+                ariaLabel="成绩录入视图切换"
+                value={scoringView}
+                onChange={(value) => {
+                  scoringViewUserSetRef.current = true;
+                  setScoringView(value);
+                }}
+                options={[
+                  { value: "grid", label: "全班快录表" },
+                  { value: "summary", label: "摘要总览" },
+                ]}
+              />
+            </div>
+          ) : undefined
+        }
+        actions={
           <>
             {canImportCandidates && activeTab !== "manage" && (
               <button
@@ -2193,7 +2383,7 @@ function PreServiceDesk() {
                 onClick={() => setImportOpen(true)}
                 className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <Upload className="size-3.5" aria-hidden="true" />
                 导入
               </button>
             )}
@@ -2204,98 +2394,51 @@ function PreServiceDesk() {
                 disabled={exporting}
                 className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <Download className="size-3.5" aria-hidden="true" />
                 {exporting ? "导出中…" : "导出"}
               </button>
             )}
-            {canScore && activeTab === "scoring" && (
+            {activeTab === "manage" && canManageCohort && (
               <button
                 type="button"
-                onClick={handleSaveAll}
-                disabled={saving || dirtyIds.size === 0}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
-                  dirtyIds.size > 0 && !saving
-                    ? "btn-primary-glow cursor-pointer"
-                    : "btn-secondary opacity-50 cursor-not-allowed"
-                }`}
+                onClick={() => setDetailId(activeBatch.id)}
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
               >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                {saving ? "保存中…" : `保存评分${dirtyIds.size > 0 ? `（${dirtyIds.size}）` : ""}`}
+                批次详情
               </button>
             )}
+            {canScore && activeTab === "scoring" && (
+              <>
+                {dirtyIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleDiscardChanges}
+                    disabled={saving}
+                    className="btn-secondary inline-flex h-8 items-center rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    放弃修改
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveAll}
+                  disabled={saving || dirtyIds.size === 0}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${
+                    dirtyIds.size > 0 && !saving
+                      ? "btn-primary-glow cursor-pointer"
+                      : "btn-secondary opacity-50 cursor-not-allowed"
+                  }`}
+                >
+                  <Save className="size-3.5" aria-hidden="true" />
+                  {saving ? "保存中…" : `保存评分${dirtyIds.size > 0 ? `（${dirtyIds.size}）` : ""}`}
+                </button>
+              </>
+            )}
           </>
-        ),
-      }}
-    >
-      <div className="min-w-0 space-y-3">
-        <CompactStatStrip
-          className="sm:grid-cols-4!"
-          ariaLabel="职前培训总览"
-          items={[
-            { key: "batches", label: "总批次", value: totalBatches, tone: "brand" },
-            { key: "participants", label: "累计参培", value: totalParticipants, infoTip: participantNote },
-            {
-              key: "completed",
-              label: "累计出池",
-              value: completedPreserviceCount == null ? "—" : completedPreserviceCount,
-              tone: "success",
-              infoTip: "已进入录用审批、待入职、岗前、试用、独立阶段或本轮完成",
-            },
-            { key: "active", label: "本期在营", value: activePreserviceCount, infoTip: "当前处于职前培训中的学员" },
-          ]}
-        />
+        }
+      />
 
-        {activeTab === "scoring" ? (
-          <section aria-label="培训批次" className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <select className="select-refined h-9 !w-auto !py-0 text-xs" aria-label="财年" value={yearFilter} onChange={e => setYearFilter(e.target.value)}>
-                <option value="全部">全部财年</option>
-                {fiscalYears.map(y => <option key={y}>{y}</option>)}
-              </select>
-              <select className="select-refined h-9 !w-auto !py-0 text-xs" aria-label="培养状态" value={phaseFilter} onChange={e => setPhaseFilter(e.target.value)}>
-                <option value="全部">培养状态</option>
-                {["未开始","进行中","已结营"].map(v => <option key={v}>{v}</option>)}
-              </select>
-              {canManageCohort && <button type="button" onClick={openCreateCohort} className="btn-primary-glow ml-auto rounded-xl px-3 py-2 text-xs font-bold">＋ 增加批次</button>}
-            </div>
-            <div className="card-surface max-h-72 overflow-auto">
-              <table className="training-batches w-full text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-(--surface-subtle) text-secondary">
-                  <tr className="[&>th]:whitespace-nowrap [&>th]:px-3 [&>th]:py-2">
-                    {["财年","批次名称","培养时间","培养科目","当前状态","操作"].map(h => <th key={h}>{h}</th>)}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-(--border-subtle)">
-                  {visibleBatches.map(c => (
-                    <tr key={c.id} className="hover:bg-(--surface-hover) [&>td]:px-3 [&>td]:py-2">
-                      <td className="text-secondary">{fiscalYear(c)}</td>
-                      <td className="min-w-32 max-w-52 wrap-anywhere font-bold">{c.name}</td>
-                      <td className="whitespace-nowrap tabular-nums">{c.startDate || "—"} 至 {c.endDate || "—"}</td>
-                      <td className="min-w-32 max-w-72 leading-5">{c.projects.join("、") || c.businessLine || "—"}</td>
-                      <td><StatusBadge className="whitespace-nowrap" label={c.status} tone={c.status === "进行中" ? "success" : c.status === "未开始" ? "warm" : "neutral"} /></td>
-                      <td><button type="button" className="whitespace-nowrap px-1 py-1 font-bold text-brand hover:underline" onClick={() => setDetailId(c.id)}>{canManageCohort ? "编辑" : "查看"}</button></td>
-                    </tr>
-                  ))}
-                  {!visibleBatches.length && <tr><td colSpan={6} className="p-5 text-center text-secondary">暂无匹配批次</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        ) : activeTab !== "manage" && (
-          <FilterToolbar
-            onReset={() => { setSelectedPendingIds([]); resetScope(); }}
-            resetActive={project !== "全部" || cohortId !== "全部"}
-          >
-            <CompactScopeInline
-              projects={projects}
-              projectValue={project}
-              onProjectChange={value => { setSelectedPendingIds([]); setProject(value); }}
-              cohorts={cohorts}
-              cohortValue={cohortId}
-              onCohortChange={setCohortId}
-            />
-          </FilterToolbar>
-        )}
+      <div className="min-w-0 space-y-3">
 
         {activeTab !== "manage" && pendingGroups.size > 0 && (
           <div className="surface-warm-soft rounded-xl border p-3 text-xs">
@@ -2394,189 +2537,77 @@ function PreServiceDesk() {
           </div>}
         </ModalPortal>
 
-        <SegmentedTabs<MainTab>
-          id="preservice-tabs"
-          className="w-full [&>button]:grow [&>button]:font-semibold"
-          size="sm"
-          ariaLabel="职前培训模块"
-          value={activeTab}
-          onChange={setActiveTab}
-          options={[
-            {
-              value: "scoring",
-              label: "成绩快捷录入",
-              badge: scoringRows.length,
-              icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
-            },
-            {
-              value: "enrollment",
-              label: "学员分班",
-              badge: pendingPool.length,
-              icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
-            },
-            {
-              value: "final_exam",
-              label: "终试考核",
-              badge: finalExamEligibleCount || undefined,
-              icon: <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />,
-            },
-            {
-              value: "inbox",
-              label: "心得与请假",
-              badge: pendingReviews,
-              icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />,
-            },
-            {
-              value: "manage",
-              label: "班期与模板管理",
-              badge: cohorts.length,
-              icon: <Layers className="w-3.5 h-3.5" aria-hidden="true" />,
-            },
-          ]}
-        />
       </div>
+
+      {activeTab !== "scoring" && activeTab !== "manage" && (
+        <FilterToolbar
+          onReset={() => {
+            setSelectedPendingIds([]);
+            setProject("全部");
+          }}
+          resetActive={project !== "全部"}
+        >
+          <CompactScopeInline
+            projects={projects}
+            projectValue={project}
+            onProjectChange={(value) => {
+              setSelectedPendingIds([]);
+              setProject(value);
+            }}
+          />
+        </FilterToolbar>
+      )}
 
       {/* TAB 1: 成绩录入实操驾驶舱 */}
       {activeTab === "scoring" && (
         <div className="space-y-3">
-          <FilterToolbar
-            className="max-sm:flex-col max-sm:items-start!"
-            right={
-              <div className="flex flex-wrap items-center gap-2">
-                {missingReadiness.missingCount > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <StatusBadge
-                      tone="warm"
-                      label={`缺材料 ${missingReadiness.missingCount}`}
-                    />
-                    <InfoTip
-                      label="查看缺材料名单"
-                      content={
-                        <div className="space-y-1.5 text-left">
-                          {[
-                            { label: "缺申请表", names: missingReadiness.missingApplyFormNames },
-                            { label: "缺性格测评", names: missingReadiness.missingGpiNames },
-                            { label: "缺物料", names: missingReadiness.missingMaterialNames },
-                          ].map((group) =>
-                            group.names.length > 0 ? (
-                              <p key={group.label}>
-                                <span className="font-bold">
-                                  {group.label}（{group.names.length}）：
-                                </span>
-                                {group.names.join("、")}
-                              </p>
-                            ) : null
-                          )}
-                        </div>
-                      }
-                    />
-                  </span>
-                )}
-                <SegmentedTabs<"grid" | "summary">
-                  size="sm"
-                  ariaLabel="成绩录入视图切换"
-                  value={scoringView}
-                  onChange={(v) => {
-                    scoringViewUserSetRef.current = true;
-                    setScoringView(v);
-                  }}
-                  options={[
-                    { value: "grid", label: "全班快录表" },
-                    { value: "summary", label: "摘要总览" },
-                  ]}
-                />
-              </div>
-            }
-          >
-            <label className="flex min-w-0 max-w-full items-center gap-2 text-xs font-semibold">
-              <span className="shrink-0">选择批次</span>
-              <select
-                aria-label="选择批次"
-                className="select-refined h-9 min-w-0 max-w-full !py-0 text-sm font-semibold"
-                value={scoreId}
-                disabled={!openCohorts.length || saving || dirtyIds.size > 0}
-                onChange={e => setScoreChoice(e.target.value)}
+          {scoringView === "grid" && canScore && selectedScoringInCampIds.length > 0 && (
+            <div className="surface-brand-soft sticky bottom-3 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-(--brand-soft-border) px-3 py-2 text-xs shadow-sm">
+              <span className="font-semibold tabular-nums">
+                已选 {selectedScoringInCampIds.length} 人
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedRowIds([])}
+                className="btn-secondary h-7 rounded-lg px-2.5 text-xs font-semibold"
               >
-                {!openCohorts.length && <option value="">暂无在训批次</option>}
-                {openCohorts.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-            </label>
-            {dirtyIds.size > 0 && <span className="text-xs text-secondary">保存或放弃修改后可切换批次</span>}
-          </FilterToolbar>
-
-          {scoringView === "grid" && canScore && (
-            <BentoCard padding="sm" className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <TactileCheckbox
-                  checked={
-                    pageInCampIds.length > 0 &&
-                    pageInCampIds.every((id) => selectedScoringInCampIds.includes(id))
-                  }
-                  onChange={togglePageSelection}
-                  disabled={pageInCampIds.length === 0}
-                  label={`全选本页在训（${pageInCampIds.length}）`}
-                  className="items-center"
-                />
-                <span className="text-xs text-secondary tabular-nums">
-                  已选 {selectedScoringInCampIds.length} 人
-                </span>
-                <SelectField
-                  value={batchFillTarget}
-                  onChange={(e) => setBatchFillTarget(e.target.value)}
-                  aria-label="批量快填项"
-                  wrapperClassName="min-w-0 max-w-full"
-                  className="!w-auto max-w-full text-xs font-semibold"
-                >
-                  <option value="all_items">全项满分</option>
-                  <option value="all_attendance">全部出勤满分</option>
-                  {activeTemplateItems.map((item) => (
-                    <option key={item.code} value={item.code}>
-                      {`${formatDayHint(item.day)} · ${item.label} (满分${item.maxScore})`}
-                    </option>
-                  ))}
-                </SelectField>
+                清空选择
+              </button>
+              <SelectField
+                value={batchFillTarget}
+                onChange={(event) => setBatchFillTarget(event.target.value)}
+                aria-label="批量快填项"
+                wrapperClassName="min-w-0 max-w-full"
+                className="!w-auto max-w-full text-xs font-semibold"
+              >
+                <option value="all_items">全项满分</option>
+                <option value="all_attendance">全部出勤满分</option>
+                {activeTemplateItems.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {`${formatDayHint(item.day)} · ${item.label} (满分${item.maxScore})`}
+                  </option>
+                ))}
+              </SelectField>
+              <button
+                type="button"
+                disabled={saving || !fillIds.length}
+                onClick={handleBatchFill}
+                className="btn-primary-glow inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="size-3" aria-hidden="true" />
+                批量满分（{fillIds.length}）
+              </button>
+              {canException && belowSelectedIds.length > 0 && (
                 <button
                   type="button"
-                  disabled={saving || !fillIds.length}
-                  onClick={handleBatchFill}
-                  className="surface-brand-soft border border-(--brand-soft-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  onClick={openBelowThresholdModal}
+                  className="surface-danger-soft inline-flex h-7 items-center gap-1 rounded-lg border border-(--danger-border) px-2.5 text-xs font-semibold cursor-pointer"
                 >
-                  <Sparkles className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                  批量满分（{fillIds.length}）
+                  <UserX className="size-3" aria-hidden="true" />
+                  未达标结案（{belowSelectedIds.length} 人）
                 </button>
-                {dirtyIds.size > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={handleSaveAll}
-                      className="btn-primary-glow px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      <Save className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                      保存评分（{dirtyIds.size}）
-                    </button>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={handleDiscardChanges}
-                      className="btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      放弃未保存修改
-                    </button>
-                  </>
-                )}
-                {canException && belowSelectedIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={openBelowThresholdModal}
-                    className="surface-danger-soft border border-(--danger-border) px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
-                  >
-                    <UserX className="w-3 h-3 inline mr-1" aria-hidden="true" />
-                    未达标结案（{belowSelectedIds.length} 人）
-                  </button>
-                )}
-              </div>
-            </BentoCard>
+              )}
+            </div>
           )}
 
           {scoringView === "summary" ? (
@@ -2772,10 +2803,25 @@ function PreServiceDesk() {
             <div className="card-surface">
               <div className="overflow-x-auto">
                 <table className="w-full min-w-max text-left text-xs border-collapse">
-                  <thead>
+                  <thead className="sticky top-0 z-30">
                     <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                      <th className="py-2.5 px-2 w-10">选择</th>
-                      <th className="py-2.5 px-3 min-w-[190px]">学员</th>
+                      <th className="preservice-sticky-head preservice-sticky-left-0 w-10 py-2.5 px-2">
+                        <TactileCheckbox
+                          checked={
+                            pageInCampIds.length > 0 &&
+                            pageInCampIds.every((id) =>
+                              selectedScoringInCampIds.includes(id)
+                            )
+                          }
+                          onChange={togglePageSelection}
+                          disabled={pageInCampIds.length === 0}
+                          name="全选本页在训"
+                          className="items-center"
+                        />
+                      </th>
+                      <th className="preservice-sticky-head preservice-sticky-left-select preservice-sticky-edge-left min-w-[190px] py-2.5 px-3">
+                        学员
+                      </th>
                       <th className="py-2.5 px-2 text-center whitespace-nowrap">材料</th>
                       {activeTemplateItems.map((item) => (
                         <th key={item.code} className="py-2.5 px-2 text-center whitespace-nowrap">
@@ -2787,7 +2833,9 @@ function PreServiceDesk() {
                       ))}
                       <th className="py-2.5 px-2 text-center whitespace-nowrap">功底测</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">资格</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">操作</th>
+                      <th className="preservice-sticky-head preservice-sticky-right-0 preservice-sticky-edge-right py-2.5 px-2 whitespace-nowrap">
+                        操作
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-(--border-subtle)">
@@ -2828,11 +2876,11 @@ function PreServiceDesk() {
                             return (
                               <tr
                                 key={r.teacherId}
-                                className={`align-top hover:bg-(--surface-hover)/60 ${
+                                className={`group align-top hover:bg-(--surface-hover)/60 ${
                                   dropped ? "opacity-80" : ""
                                 }`}
                               >
-                                <td className="py-2.5 px-2">
+                                <td className="preservice-sticky-cell preservice-sticky-left-0 py-2.5 px-2">
                                   <TactileCheckbox
                                     checked={selected}
                                     disabled={!inCamp}
@@ -2841,7 +2889,7 @@ function PreServiceDesk() {
                                     className="items-center"
                                   />
                                 </td>
-                                <td className="py-2.5 px-3">
+                                <td className="preservice-sticky-cell preservice-sticky-left-select preservice-sticky-edge-left py-2.5 px-3">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <Link
                                       href={`/teachers/${r.teacherId}?tab=preservice`}
@@ -2979,7 +3027,7 @@ function PreServiceDesk() {
                                     </div>
                                   )}
                                 </td>
-                                <td className="py-2.5 px-2">
+                                <td className="preservice-sticky-cell preservice-sticky-right-0 preservice-sticky-edge-right py-2.5 px-2">
                                   <div className="flex flex-col items-start gap-1.5">
                                     <button
                                       type="button"
@@ -4960,6 +5008,6 @@ function PreServiceDesk() {
           onImported={() => load(cohortId)}
         />
       )}
-    </StandardListPage>
+    </PageWrapper>
   );
 }

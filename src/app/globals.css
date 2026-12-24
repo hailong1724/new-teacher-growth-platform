@@ -529,6 +529,45 @@
   color: var(--page-text);
 }
 
+.preservice-sticky-head,
+.preservice-sticky-cell {
+  position: sticky;
+}
+
+.preservice-sticky-head {
+  z-index: 40;
+  background-color: var(--surface-subtle);
+}
+
+.preservice-sticky-cell {
+  z-index: 20;
+  background-color: var(--surface-card);
+}
+
+tr:hover > .preservice-sticky-cell {
+  background-color: var(--surface-hover);
+}
+
+.preservice-sticky-left-0 {
+  left: 0;
+}
+
+.preservice-sticky-left-select {
+  left: 2.5rem;
+}
+
+.preservice-sticky-right-0 {
+  right: 0;
+}
+
+.preservice-sticky-edge-left {
+  box-shadow: 6px 0 12px -10px color-mix(in srgb, var(--page-text) 28%, transparent);
+}
+
+.preservice-sticky-edge-right {
+  box-shadow: -6px 0 12px -10px color-mix(in srgb, var(--page-text) 28%, transparent);
+}
+
 @media (width < 40rem) {
   .preservice-roster, .preservice-roster tbody { display: block; }
   .preservice-roster thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
