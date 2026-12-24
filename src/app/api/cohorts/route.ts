@@ -71,7 +71,9 @@ export async function POST(req: NextRequest) {
     const startDate = body.startDate ?? businessDate();
     const endDate = body.endDate ?? startDate;
     if (!validCohortDates(startDate, endDate)) return dateError();
-    if (body.status !== undefined && body.status !== "进行中") return fail("请新建进行中的培训期次。",400);
+    const initialStatus = body.status ?? "进行中";
+    if (!["未开始", "进行中", "已结营"].includes(initialStatus)) return fail("请核对培养状态。",400);
+    if (initialStatus === "已结营" && !canChangeStatus(user)) return denied();
 
     const mode = body.mode === "single" ? "single" : "multi";
     const projects = Array.isArray(body.projects)
@@ -98,7 +100,7 @@ export async function POST(req: NextRequest) {
           startDate,
           endDate,
           pointsThreshold,
-          status: "进行中",
+          status: initialStatus,
           mode,
           projectsJson: JSON.stringify(projects),
           opsOwnerName: String(body.opsOwnerName ?? user.name).trim(),
@@ -159,6 +161,7 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({cohort});
       }
 
+      if (body.startTraining === true && existing.status !== "未开始") return changed();
       const startDate = body.startDate === undefined ? existing.startDate : body.startDate;
       const endDate = body.endDate === undefined ? existing.endDate : body.endDate;
       if (!validCohortDates(startDate,endDate,existing)) return dateError();
@@ -170,6 +173,7 @@ export async function PATCH(req: NextRequest) {
       const cohort = await tx.cohort.update({
         where:{id},
         data:{
+          status: body.startTraining === true ? "进行中" : undefined,
           name:body.name !== undefined ? String(body.name).trim() || existing.name : undefined,
           businessLine:body.businessLine !== undefined ? String(body.businessLine).trim() : undefined,
           startDate:body.startDate, endDate:body.endDate,

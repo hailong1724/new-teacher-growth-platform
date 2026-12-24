@@ -1,6 +1,7 @@
 "use client";
 import { RecordQuality } from "@/components/RecordQuality";
-import {majorTypes,schoolTypes} from "@/lib/hire-background";
+
+import {knownCategory,majorTypes,schoolTypes} from "@/lib/hire-background";
 
 import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
 import { useBoardFilter } from "@/components/dashboard/useBoardFilter";
@@ -9,10 +10,6 @@ import Link from "next/link";
 import {
   Plus,
   Search,
-  ChevronRight,
-  AlertTriangle,
-  CheckCircle2,
-  Sparkles,
   FileSearch,
   Upload,
   Download,
@@ -30,10 +27,10 @@ import {
   TRAINING_OPS_ROLES,
   getTeacherRiskBadges,
 } from "@/lib/domain";
-import { CohortBadge, GroupHeader, ProjectBadge, ProjectCohortTags, useScopedFilters } from "@/components/ui/ScopeBadges";
+import { CohortBadge, GroupHeader, ProjectBadge, useScopedFilters } from "@/components/ui/ScopeBadges";
 import { filterCohortsByProject } from "@/lib/cohort-picker";
 import { groupByCohort, groupByProject, type CohortGroup } from "@/lib/project-cohort";
-import { displayInspectionConclusionLabel, displayRiskBadgeLabel, displayStageLabel } from "@/lib/ui-copy";
+import { displayInspectionConclusionLabel, displayStageLabel } from "@/lib/ui-copy";
 import type { StageSummary } from "@/lib/teacher-stage-summary";
 import type { CapabilityProfileItem } from "@/components/charts";
 import type { QualityInspectionRecordView } from "@/components/teachers/CapabilityInspectionPanel";
@@ -41,7 +38,7 @@ import { useAuth } from "@/components/AuthContext";
 import { ModalPortal } from "@/components/ui/MotionPrimitives";
 import {
   EmptyState,
-  StatusBadge,
+  InfoTip,
 } from "@/components/ui/Primitives";
 import {
   CompactScopeInline,
@@ -50,7 +47,20 @@ import {
   TablePaginationFooter,
 } from "@/components/ui/StandardListPage";
 
+type TrainingComment = {
+  totalPoints: number;
+  trainerStageEval?: string;
+  trainerAttitudeEval?: string;
+  trainerSocialEval?: string;
+  first4WeeksFocus?: string;
+};
+
 interface TeacherRow {
+  trainingRound?: number;
+  preService?: TrainingComment | null;
+  enrollments?: (TrainingComment & { cohortId: string; round: number })[];
+  mentorshipLogs?: { authorRole: string; strengths?: string; improvements?: string; mentorReply?: string }[];
+
   bookingBlocked?: boolean;
   id: string;
   candidateCode: string;
@@ -99,22 +109,20 @@ interface CohortOption {
   businessLine?: string | null;
 }
 
-const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "danger"> = {
-  待入营: "neutral",
-  职前培训中: "brand",
-  二培待分班: "warm",
-  待总监审批: "brand",
-  待人力核验: "brand",
-  待校长终审: "brand",
-  职前未通过: "neutral",
-  待入职: "brand",
-  岗前培训中: "brand",
-  项目试用期: "brand",
-  独立阶段: "success",
-  短期离职: "danger",
-  常规离职: "neutral",
-  试用期未通过: "danger",
-};
+function schoolTone(category: string) {
+  if (category.includes("985")) return "project-chip-5";
+  if (category.includes("211")) return "project-chip-0";
+  if (category.includes("双一流")) return "project-chip-1";
+  if (/海外|国外|境外/.test(category)) return "project-chip-3";
+  if (category.includes("师范")) return "project-chip-2";
+  if (category.includes("语言")) return "project-chip-4";
+  return "surface-subtle text-secondary";
+}
+
+function commentCell(text?: string) {
+  if (!text?.trim()) return <span className="text-muted">—</span>;
+  return <span className="line-clamp-2 wrap-anywhere" title={text}>{text}</span>;
+}
 
 type ScoredCapability = CapabilityProfileItem & { avgPct: number; sampleCount: number };
 
@@ -606,8 +614,9 @@ export default function TeachersRosterPage() {
     <StandardListPage
       header={{
         title: "新师档案",
+        infoTip: "点击姓名查看带班校区、职前积分和功底测成绩。",
         count: listState === "ready" ? filteredTeachers.length : undefined,
-        meta: <RecordQuality roster project={project} revision={teachers.length} compact />,
+        meta: <><RecordQuality roster project={project} revision={teachers.length} compact /><span className="text-xs text-secondary">仅内部可见，新师不可见</span></>,
         actions: (
           <>
             {rosterImportKinds.length > 0 && (
@@ -810,25 +819,24 @@ export default function TeachersRosterPage() {
             title="暂无档案"
           />
         ) : (
-        <table className="w-full min-w-[1240px] text-left border-collapse">
-          <thead>
-            <tr className="border-b border-(--border-subtle) bg-(--surface-subtle) text-[11px] font-bold text-secondary">
-              <th className="py-2.5 px-4">姓名</th>
-              <th className="py-2.5 px-4">项目与导师</th>
-              <th className="py-2.5 px-4">阶段</th>
-              <th className="py-2.5 px-4">职前</th>
-              <th className="py-2.5 px-4">岗前</th>
-              <th className="py-2.5 px-4">带教</th>
-              <th className="py-2.5 px-4">课检与能力</th>
-              {showSensitive && <th className="py-2.5 px-4">关注</th>}
-              <th className="py-2.5 px-4 text-right">操作</th>
+        <table aria-label="新师档案" className="teacher-directory w-full table-fixed text-left text-xs">
+          <thead className="bg-(--surface-subtle) text-secondary">
+            <tr className="border-b border-(--border-subtle) [&>th]:px-2 [&>th]:py-2.5">
+              <th className="w-[9%]">姓名</th>
+              <th className="w-[12%]">所授科目</th>
+              <th className="w-[21%]">毕业院校及专业</th>
+              <th className="w-[7%]">学历</th>
+              <th className="w-[10%] text-center">性格 GPI <InfoTip label="分数说明" content="GPI 基础分，仅对有权限的人员显示。" /></th>
+              <th>职前评价</th>
+              <th>导师评价</th>
+              <th className="w-[13%]">其他备注</th>
             </tr>
           </thead>
           {groups.map((group) => (
-            <tbody key={group.key} className="divide-y divide-(--border-subtle) text-sm">
+            <tbody key={group.key} className="divide-y divide-(--border-subtle)">
               {groupBy !== "none" && (
                 <tr>
-                  <th scope="rowgroup" colSpan={showSensitive ? 9 : 8} className="p-2">
+                  <th scope="rowgroup" colSpan={8} className="p-2">
                     {group.items.length < group.totalCount ? (
                       <div className="surface-subtle flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -860,224 +868,35 @@ export default function TeachersRosterPage() {
                 </tr>
               )}
               {group.items.map((t) => {
-                const { risks } = t;
-                const pts = t.training?.points;
-                const subj = t.training?.subject;
-                const entry = t.training?.entry;
-                const hasAnyTraining = pts != null || subj != null || (entry != null && entry !== "待核验");
-                const preserviceSummary = t.stageSummary?.preservice;
-                const onboardingSummary = t.stageSummary?.onboarding;
-                const mentorshipSummary = t.stageSummary?.mentorship;
-                const preservicePoints = preserviceSummary?.points ?? t.training?.points ?? null;
-                const subjectScore = t.training?.subject ?? null;
-                const finalDecision = preserviceSummary?.finalDecision ?? t.training?.entry ?? "待核验";
-                const hasOnboardingData =
-                  Boolean(onboardingSummary) &&
-                  (onboardingSummary?.attendedDays != null || onboardingSummary?.contestAverage != null);
-                const { latestInsp, conclusionLabel, isPotentialModel } = latestInspectionSummary(
-                  t.qualityInspectionRecords
-                );
-                const { strength: topStrength, focus: topFocus } = capabilityHighlights(
-                  t.capabilityProfile
-                );
-                const cleanSchool = t.university && t.university !== "待补录" ? t.university : "";
-                const cleanTag = t.schoolTag && t.schoolTag !== "待补录" ? t.schoolTag : "";
-                const eduParts = [
-                  cleanSchool ? (cleanTag ? `${cleanSchool}（${cleanTag}）` : cleanSchool) : cleanTag,
-                  t.education && t.education !== "待补录" ? t.education : "",
-                  t.major && t.major !== "待补录" ? t.major : "",
-                  t.graduationYear ? `${t.graduationYear}届` : "",
-                ].filter(Boolean);
+                const round = t.trainingRound || 1;
+                const training = t.enrollments?.find(e => e.cohortId === t.cohortId && e.round === round)
+                  ?? (!t.enrollments?.length && round === 1 ? t.preService : null);
+                const feedback = t.mentorshipLogs?.find(l =>
+                  l.mentorReply?.trim() || (["导师", "带教导师", "mentor"].includes(l.authorRole) &&
+                    (l.strengths?.trim() || l.improvements?.trim())));
+                const mentorText = feedback?.mentorReply?.trim() ||
+                  [feedback?.strengths, feedback?.improvements].filter(Boolean).join(" · ");
+                const tag = knownCategory(t.schoolTag);
                 return (
-                  <tr key={t.id} className="hover:bg-(--surface-hover) transition-colors group">
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-2">
-                        <Link
-                          href={`/teachers/${t.id}`}
-                          className="font-bold text-(--page-text) group-hover:text-(--brand-color)"
-                        >
-                          {t.name}
-                        </Link>
-                        <span className="text-[11px] font-mono text-muted">{t.candidateCode}</span>
-                        {t.isExcellent && (
-                          <span className="surface-warm-soft inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full border font-bold">
-                            <Sparkles className="w-2.5 h-2.5" /> 优秀
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-secondary mt-0.5">
-                        {eduParts.length > 0 ? eduParts.join(" · ") : "学历背景待补录"}
-                      </div>
-                    </td>
-
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <ProjectCohortTags project={t.project} cohort={t.cohort} onboardDate={t.onboardDate} showMonthFallback />
-                      <div className="text-xs text-secondary mt-1">
-                        {t.classRole} ·{" "}
-                        {t.targetCampus ? `${t.targetCampus} · ` : ""}
-                        导师：<strong className="text-(--page-text)">{t.mentorName || "待分配"}</strong>
-                      </div>
-                    </td>
-
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <StatusBadge
-                        tone={t.bookingBlocked ? "warm" : STAGE_TONE[displayStageLabel(t.stage)] || "neutral"}
-                        label={t.bookingBlocked ? "录用待核实" : displayStageLabel(t.stage)}
-                        icon={t.stage === "独立阶段" && !t.bookingBlocked ? <CheckCircle2 className="w-3 h-3" /> : undefined}
-                        className="whitespace-nowrap"
-                      />
-                      {t.stage === "项目试用期" && (
-                        <div className="text-[11px] text-brand font-medium mt-1 flex items-center gap-1.5">
-                          <span>入职第 {t.onboardWeeks} 周</span>
-                          {t.probationReview?.status === "待主管审批" && (
-                            <span className="surface-warm-soft px-1.5 py-0.5 rounded-full border font-semibold">
-                              待终审转正
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      {t.stage === "待入营" && !hasAnyTraining && !preserviceSummary ? (
-                        <div className="text-xs text-muted">尚未入营</div>
-                      ) : (
-                        <div className="text-xs text-secondary space-y-0.5">
-                          <div>
-                            积分：
-                            <strong className="text-(--page-text)">
-                              {preservicePoints == null ? "待补录" : `${preservicePoints} 分`}
-                            </strong>
-                          </div>
-                          <div>
-                            功底测：
-                            <strong className="text-(--page-text)">
-                              {subjectScore == null ? "待补录" : `${subjectScore} 分`}
-                            </strong>
-                          </div>
-                          <div>
-                            终试：
-                            <strong className="text-(--page-text)">{finalDecision || "待核验"}</strong>
-                          </div>
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      {hasOnboardingData && onboardingSummary ? (
-                        <div className="text-xs text-secondary space-y-0.5">
-                          <div>
-                            已签到：
-                            <strong>
-                              {onboardingSummary.attendedDays == null
-                                ? "—"
-                                : `${onboardingSummary.attendedDays} 天`}
-                            </strong>
-                          </div>
-                          <div>
-                            赛课均分：
-                            <strong>
-                              {onboardingSummary.contestAverage == null
-                                ? "—"
-                                : onboardingSummary.contestAverage}
-                            </strong>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted">未参营（选配）</span>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      {mentorshipSummary ? (
-                        <div className="text-xs text-secondary space-y-0.5">
-                          <div>
-                            记录：
-                            <strong>{mentorshipSummary.logCount} 次</strong>
-                          </div>
-                          <div>
-                            最近：
-                            <strong>{mentorshipSummary.latestLogDate ?? "—"}</strong>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted">—</span>
-                      )}
-                    </td>
-
-                    <td className="py-2.5 px-4">
-                      <div className="max-w-[220px] min-w-0 space-y-1.5 text-xs">
-                        {latestInsp ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <StatusBadge
-                              tone={inspectionConclusionTone(conclusionLabel)}
-                              label={conclusionLabel}
-                              className="!px-2 !py-0.5 !text-[10px]"
-                            />
-                            {isPotentialModel && (
-                              <span className="surface-warm-soft inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
-                                高潜模范
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="text-xs text-muted">暂未课检</div>
-                        )}
-                        {(topStrength || topFocus) && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            {topStrength && (
-                              <span className="surface-growth-soft inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold">
-                                <span className="break-words">
-                                  优势：{capabilityDisplayName(topStrength)}
-                                </span>
-                              </span>
-                            )}
-                            {topFocus && (
-                              <span className="surface-warm-soft inline-flex max-w-full items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold">
-                                <span className="break-words">
-                                  待提升：{capabilityDisplayName(topFocus)}
-                                </span>
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-
-                    {showSensitive && (
-                      <td className="py-2.5 px-4">
-                        <div className="text-xs text-secondary">
-                          基础 <strong>{t.assessment?.gpiBaseScore ?? "-"}</strong> · 抗压{" "}
-                          <strong>{t.assessment?.gpiStressScore ?? "-"}</strong>
-                        </div>
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {risks.slice(0, 3).map((r, i) => (
-                            <StatusBadge
-                              key={i}
-                              tone={r.severity === "positive" ? "success" : r.severity === "high" ? "danger" : "warm"}
-                              label={displayRiskBadgeLabel(r.label)}
-                              className="!px-2 !py-0.5 !text-[10px]"
-                              icon={
-                                r.severity === "positive" ? (
-                                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
-                                ) : (
-                                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                                )
-                              }
-                            />
-                          ))}
-                        </div>
-                      </td>
-                    )}
-
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      <Link
-                        href={`/teachers/${t.id}`}
-                        className="surface-subtle group-hover:bg-(--brand-color) inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold text-secondary group-hover:text-white transition-all whitespace-nowrap"
-                      >
-                        查看档案 <ChevronRight className="w-3.5 h-3.5" />
+                  <tr key={t.id} className="hover:bg-(--surface-hover) [&>td]:px-2 [&>td]:py-2">
+                    <td>
+                      <Link href={"/teachers/" + t.id} className="font-bold text-sm text-brand hover:underline wrap-anywhere">
+                        {t.name}
                       </Link>
                     </td>
+                    <td><ProjectBadge project={t.project} size="xs" /></td>
+                    <td>
+                      <div className="flex flex-wrap items-center gap-1 font-semibold">
+                        {knownCategory(t.university) || "—"}
+                        {tag && <span className={"rounded-full border px-1.5 py-0.5 text-[10px] " + schoolTone(tag)}>{tag}</span>}
+                      </div>
+                      <div className="mt-0.5 text-secondary">{knownCategory(t.major) || "—"}</div>
+                    </td>
+                    <td>{knownCategory(t.education) || "—"}</td>
+                    <td data-label="性格 GPI" className="text-center font-bold tabular-nums">{showSensitive ? t.assessment?.gpiBaseScore ?? "—" : "—"}</td>
+                    <td data-label="职前评价">{commentCell(training?.trainerStageEval || training?.trainerAttitudeEval || training?.trainerSocialEval)}</td>
+                    <td data-label="导师评价">{commentCell(mentorText)}</td>
+                    <td data-label="其他备注" className="text-secondary">{commentCell(training?.first4WeeksFocus)}</td>
                   </tr>
                 );
               })}
