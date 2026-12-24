@@ -11,6 +11,21 @@ import {
   validateSafeVideoUrl,
 } from "../src/lib/teacher-eval-extras";
 
+test("性格标签独立保存，旧学位不作为标签", () => {
+  assert.equal(parseTeacherEvalExtras('{"degree":"学士"}').personalityTag, undefined);
+  assert.equal(parseTeacherEvalExtras('{"personalityTag":" 耐心细致 "}').personalityTag, "耐心细致");
+});
+
+test("档案保留学位与有效六维评分，缺失项不补零", () => {
+  const dossierScores = { 发音标准: 4.5, 稳定性: 0, 课堂掌控性: 5, 逻辑清晰: 4, 家长沟通: 3, 大童适配: 2 };
+  const result = parseTeacherEvalExtras(JSON.stringify({ degree: "学士", dossierScores }));
+  assert.equal(result.degree, "学士");
+  assert.deepEqual(result.dossierScores, dossierScores);
+  assert.deepEqual(normalizeTeacherEvalExtras({
+    dossierScores: { 稳定性: -1, 课堂掌控性: 6, 其他: 4, 家长沟通: 0 },
+  }).dossierScores, { 家长沟通: 0 });
+});
+
 test("粘贴文本能识别六项分数、推荐结论、稳定性与摘要", () => {
   const parsed = parseAiInterviewText(`英语 93.8（良好）/普通话 80（中等）/行为能力 75.3（高）/沟通 89（高）/逻辑 79（高）/坚韧抗压 58（较高）
 推荐结论：谨慎推荐

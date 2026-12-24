@@ -1,4 +1,5 @@
 "use client";
+import { subjects, plans, columns, endFor, validateList } from "@/lib/training-intake";
 
 import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
 
@@ -23,6 +24,7 @@ import {
   type TrainerQuickLevel,
 } from "@/lib/preservice-readiness";
 import { calcFiscalQuarter } from "@/lib/domain";
+import { RemoveBatchDialog } from "./components/RemoveBatchDialog";
 import { CohortStatusDialog } from "./CohortStatusDialog";
 import { TrainerAssignments, type Roster } from "./TrainerAssignments";
 import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
@@ -453,6 +455,8 @@ function PreServiceDesk() {
   const deleteBusy = useRef(false);
   const [activeTab, setActiveTab] = useState<MainTab>("scoring");
   const { params: taskParams, visitKey } = useWorkItemNavigation();
+  const [removalId,setRemovalId] = useState("");
+  const [managingBatches, setManagingBatches] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState("");
   const requestedTab = taskParams.get("tab");
   useEffect(() => {
@@ -470,7 +474,7 @@ function PreServiceDesk() {
   const [yearFilter, setYearFilter] = useState("全部");
   const [phaseFilter, setPhaseFilter] = useState("全部");
   const [initialStatus, setInitialStatus] = useState("进行中");
-  const [importIds, setImportIds] = useState<string[]>([]);
+  const [intake, setIntake] = useState<string[][]>([]);
   const [readingList, setReadingList] = useState(false);
   const [detailId, setDetailId] = useState("");
   const [scoreChoice, setScoreChoice] = useState("");
@@ -533,7 +537,7 @@ function PreServiceDesk() {
   const ownScope = showMine && activeTab === "inbox" ? personalScope : null;
   const { cohortId, project } = ownScope ?? shared;
   const { groupBy } = shared;
-  const activeBatch = cohorts.find((c) => c.id === activeBatchId) ?? null;
+  const activeBatch = cohorts.find((c) => c.id === activeBatchId && c.status !== "已归档") ?? null;
   const openCohorts = cohorts.filter(c => c.status === "进行中");
   const scoreCohort = (activeBatchId
     ? cohorts.find((c) => c.id === activeBatchId)
@@ -1300,7 +1304,7 @@ function PreServiceDesk() {
   const fiscalYear = (c: CohortItem) => c.startDate ? calcFiscalQuarter(c.startDate).split("Q")[0] : "未设置";
   const fiscalYears = Array.from(new Set(cohorts.map(fiscalYear))).sort().reverse();
   const visibleBatches = cohorts.filter(c => (yearFilter === "全部" || fiscalYear(c) === yearFilter) &&
-    (phaseFilter === "全部" || c.status === phaseFilter));
+    (phaseFilter === "全部" ? c.status !== "已归档" : c.status === phaseFilter));
   const batchRows: BatchListRow[] = visibleBatches.map((cohort) => ({
     id: cohort.id,
     fiscalYear: fiscalYear(cohort),
@@ -1795,17 +1799,17 @@ function PreServiceDesk() {
 
   // Cohort Modal Handlers
   const openCreateCohort = () => {
-    const defTpl = templates.find(t => t.isActive && t.isDefault) || templates.find(t => t.isActive);
-    setInitialStatus("进行中"); setImportIds([]);
+    const defTpl = plans[0];
+    setInitialStatus("进行中"); setIntake([]);
     setEditingCohort(null);
     setCohortError("");
     setCohortForm({
       name: "",
-      businessLine: "素养四项目",
+      businessLine: "通识",
       startDate: new Date().toISOString().slice(0, 10),
-      endDate: new Date().toISOString().slice(0, 10),
+      endDate: endFor(new Date().toISOString().slice(0, 10),defTpl.id),
       mode: "multi",
-      projects: [...projects],
+      projects: [...subjects],
       opsOwnerName: user?.name || "",
       leadTrainersText: "",
       templateId: defTpl?.id || "",
@@ -1815,7 +1819,7 @@ function PreServiceDesk() {
   };
 
   const openEditCohort = (c: CohortItem) => {
-    setInitialStatus(c.status); setImportIds([]);
+    setInitialStatus(c.status); setIntake([]);
     setEditingCohort(c);
     setCohortError("");
     setCohortForm({
@@ -1833,35 +1837,47 @@ function PreServiceDesk() {
     setCohortModalOpen(true);
   };
 
-  const eligibleCandidates = allPending.filter(t => cohortForm.projects.includes(t.project));
+  const downloadIntake = async () => {
+    try {
+      const { Workbook } = await import("exceljs");
+      const book = new Workbook();
+      const sheet = book.addWorksheet("通识");
+      sheet.columns = columns.map(header => ({header,width:22}));
+      sheet.getRow(1).font = {bold:true};
+      sheet.views = [{state:"frozen",ySplit:1}];
+      for (let i=2;i<=501;i++) {
+        sheet.getCell("B"+i).dataValidation = {type:"list", formulae:['"'+cohortForm.projects.join(",")+'"']};
+        sheet.getCell("F"+i).dataValidation = {type:"list", formulae:['"是,否"']};
+      }
+      const url = URL.createObjectURL(new Blob([await book.xlsx.writeBuffer()]));
+      const link = document.createElement("a");
+      link.href=url; link.download="通识学员导入模板.xlsx"; link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),10000);
+    } catch { setCohortError("模板下载失败，请重试。"); }
+  };
   const readList = async (file: File) => {
     setReadingList(true);
-    setImportIds([]);
+    setIntake([]);
     setCohortError("");
     try {
-      const values: string[] = [];
+      const matrix:string[][]=[];
       if (/\.xlsx$/i.test(file.name)) {
         const { Workbook } = await import("exceljs");
         const book = new Workbook();
         await book.xlsx.load(await file.arrayBuffer());
-        book.worksheets[0]?.eachRow(row => { values.push(row.getCell(1).text.trim()); });
+        book.worksheets[0]?.eachRow(row => {
+          const values = Array.from({length:Math.max(row.cellCount,7)},(_,i)=>row.getCell(i+1).text.trim());
+          while(values.length>7 && !values.at(-1)) values.pop();
+          if (values.some(Boolean)) matrix.push(values);
+        });
       } else {
         for (const line of (await file.text()).split(/\r?\n/)) {
-          values.push(line.split(/[,\t]/)[0].trim().replace(/^"|"$/g, ""));
+          if (line.trim()) matrix.push(line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(v=>v.trim().replace(/^"|"$/g,"").replace(/""/g,'"')));
         }
       }
-      const ids = new Set<string>();
-      for (const value of values) {
-        if (!value || ["姓名","编号","学员编号","候选人编号"].includes(value)) continue;
-        const matches = eligibleCandidates.filter(t => t.candidateCode === value || t.name === value);
-        if (matches.length !== 1) throw new Error("名单未导入，请核对科目及待分班名单，重名请用编号：" + value);
-        ids.add(matches[0].id);
-      }
-      if (!ids.size) throw new Error("名单为空，请核对第一列。");
-      setImportIds([...ids]);
-    } catch (error) {
-      setCohortError(error instanceof Error && error.message.startsWith("名单") ? error.message : "无法读取文件，请检查格式。");
-    } finally { setReadingList(false); }
+      setIntake(validateList(matrix,cohortForm.projects));
+    } catch(e) { setCohortError(e instanceof Error && /^(第|表头|名单|请导入)/.test(e.message) ? e.message : "文件无法读取，请使用通识模板。"); }
+    finally { setReadingList(false); }
   };
 
   const handleSaveCohort = async (e: React.FormEvent) => {
@@ -1870,14 +1886,16 @@ function PreServiceDesk() {
     setMsg("");
     if (savingCohort || readingList) return;
     if (!cohortForm.projects.length) return setCohortError("请至少选择一个培养科目。");
-    if (importIds.some(id => !eligibleCandidates.some(t => t.id === id))) return setCohortError("培养科目已变更，请重新选择名单。");
-    setCohortError("");
+    if (intake.length) {
+      try { validateList(intake,cohortForm.projects); }
+      catch(e) { return setCohortError((e as Error).message); }
+    }
     if (!cohortForm.name.trim()) return setCohortError("请填写期次名称。");
     const dateChanged = cohortForm.startDate !== editingCohort?.startDate || cohortForm.endDate !== editingCohort?.endDate;
     if (dateChanged && (!cohortForm.startDate || !cohortForm.endDate || cohortForm.endDate < cohortForm.startDate)) {
       return setCohortError("请填写起止日期，结营日期不能早于开始日期。");
     }
-    if (!editingCohort && !templates.some(t => t.id === cohortForm.templateId && t.isActive)) {
+    if (!editingCohort && !plans.some(t => t.id === cohortForm.templateId)) {
       return setCohortError("请选择启用中的培养方案；暂无可选方案时请联系师训主管。");
     }
     const fields = {
@@ -1888,7 +1906,7 @@ function PreServiceDesk() {
     };
     const changes = editingCohort ? batchChanges(editingCohort, fields, frozenRules) : null;
     const startTraining = editingCohort?.status === "未开始" && initialStatus === "进行中";
-    if (changes && !Object.keys(changes).length && !startTraining && !importIds.length) {
+    if (changes && !Object.keys(changes).length && !startTraining && !intake.length) {
       setCohortModalOpen(false);
       return;
     }
@@ -1897,7 +1915,7 @@ function PreServiceDesk() {
       const res = await fetch("/api/cohorts", {
         method: editingCohortId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(changes ? { id: editingCohortId, ...changes, startTraining } : { ...fields, status: initialStatus, leadTrainers: [] }),
+        body: JSON.stringify({ ...(changes ? { id: editingCohortId, ...changes, startTraining } : { ...fields, status: initialStatus, leadTrainers: [] }), intake: intake.length ? intake : undefined }),
       });
       const d = await res.json();
       if (!res.ok || !d.cohort?.id) {
@@ -1906,21 +1924,7 @@ function PreServiceDesk() {
       }
       setCohortModalOpen(false);
       setMsg(editingCohortId ? "已更新培训期次配置" : `已新建培训期次「${d.cohort.name}」`);
-      if (importIds.length) {
-        try {
-          const response = await fetch("/api/preservice", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "batch_enroll", cohortId: d.cohort.id, teacherIds: importIds,
-              rounds: Object.fromEntries(eligibleCandidates.map(t => [t.id, t.trainingRound])) }),
-          });
-          const result = await response.json();
-          if (!response.ok || result.rejected) setErr("批次已保存，" + (result.error || result.rejected + " 人未能入营，请核对名单。"));
-          if (response.ok) {
-            setCreatedAccounts(result.createdAccounts ?? []);
-            setMsg("批次已保存，新增入营 " + result.enrolled + " 人。");
-          }
-        } catch { setErr("批次已保存，名单导入结果未确认，请打开批次核对。"); }
-      }
+      if (intake.length) setMsg("批次已保存，已建档并入营 "+(intake.length-1)+" 人。");
       setYearFilter("全部");
       setPhaseFilter("全部");
       if (!editingCohortId) {
@@ -2144,7 +2148,7 @@ function PreServiceDesk() {
       }
     }
   }
-  const totalBatches = cohorts.length;
+  const totalBatches = cohorts.filter(c => c.status !== "已归档").length;
   const totalParticipants = overviewTeachers
     ? participantIds.size
     : cohorts.reduce(
@@ -2271,24 +2275,18 @@ function PreServiceDesk() {
             />
           </div>
           <SelectField
-            label="培养方案模板 *"
+            label="培养方案"
             disabled={frozenRules || savingCohort}
             value={cohortForm.templateId}
-            onChange={(e) => {
-              const tpl = templates.find((x) => x.id === e.target.value);
-              setCohortForm({
-                ...cohortForm,
-                templateId: e.target.value,
-                pointsThreshold: tpl ? tpl.pointsThreshold : cohortForm.pointsThreshold,
-              });
+            onChange={e => {
+              const plan = plans.find(p => p.id === e.target.value);
+              if (plan) setCohortForm({...cohortForm, templateId:plan.id, pointsThreshold:plan.pointsThreshold,
+                endDate:endFor(cohortForm.startDate,plan.id)});
             }}
           >
-            {!editingCohort?.templateId && <option value="" disabled>{editingCohort ? "默认标准版" : "请选择启用中的培养方案"}</option>}
-            {templates.filter(t => t.isActive || t.id === editingCohort?.templateId).map((t) => (
-              <option key={t.id} value={t.id} disabled={!t.isActive}>
-                {t.name}{!t.isActive && "（已停用）"}
-              </option>
-            ))}
+            {editingCohort && !plans.some(p=>p.id===editingCohort.templateId) &&
+              <option value={editingCohort.templateId ?? ""}>{editingCohort.template?.name || "原方案"}</option>}
+            {plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
           </SelectField>
           <SelectField
             label="开班模式"
@@ -2301,11 +2299,11 @@ function PreServiceDesk() {
             <option value="single">单项目直通 / 专班</option>
           </SelectField>
           <div>
-            <label className="text-secondary mb-1 block font-semibold">本期门槛积分（免卡填 0）</label>
+            <label className="text-secondary mb-1 block font-semibold">达标积分</label>
             <input
               type="number"
               min={0}
-              max={Math.max(200, editingCohort?.pointsThreshold ?? 0)}
+              max={plans.find(p => p.id === cohortForm.templateId)?.scores.reduce((sum,n) => sum+n,0) ?? Math.max(200, editingCohort?.pointsThreshold ?? 0)}
               disabled={frozenRules || savingCohort}
               value={cohortForm.pointsThreshold}
               onChange={(e) =>
@@ -2320,7 +2318,7 @@ function PreServiceDesk() {
               type="date"
               aria-label="开始日期" required={!editingCohort}
               value={cohortForm.startDate}
-              onChange={(e) => setCohortForm({ ...cohortForm, startDate: e.target.value })}
+              onChange={(e) => setCohortForm({ ...cohortForm, startDate: e.target.value, endDate: plans.some(p=>p.id===cohortForm.templateId) ? endFor(e.target.value,cohortForm.templateId) : cohortForm.endDate })}
               className="input-refined w-full px-3 py-2"
             />
           </div>
@@ -2343,13 +2341,10 @@ function PreServiceDesk() {
               className="input-refined w-full px-3 py-2"
             />
           </div>
-          <div>
-            <label className="text-secondary mb-1 block font-semibold">培训师原记录（仅供核对）</label>
-            <p className="text-xs leading-5 text-secondary wrap-anywhere">
-              {cohortForm.leadTrainersText && <span className="block">{cohortForm.leadTrainersText}（历史资料）</span>}
-              请在「学员分班」按每位新师安排本期培训师，原记录不会自动沿用。
-            </p>
-          </div>
+          {cohortForm.leadTrainersText && <div>
+            <span className="text-secondary font-semibold">原培训师</span>
+            <p className="wrap-anywhere">{cohortForm.leadTrainersText}</p>
+          </div>}
         </div>
         {frozenRules && <p className="surface-subtle rounded-xl p-3 text-xs text-secondary">
           本期已使用或已锁定，不能改培养方案和门槛。新标准请用于新期次。
@@ -2357,7 +2352,7 @@ function PreServiceDesk() {
         <div className="text-xs space-y-1.5">
           <label className="text-secondary block font-semibold">培养科目</label>
           <div className="flex flex-wrap gap-2">
-            {projects.map((p) => {
+            {Array.from(new Set([...subjects,...(editingCohort?.projects ?? [])])).map((p) => {
               const checked = cohortForm.projects.includes(p);
               return (
                 <TactileCheckbox
@@ -2380,25 +2375,25 @@ function PreServiceDesk() {
         </div>
         <SelectField label="培养状态" value={initialStatus}
           disabled={!!editingCohort && editingCohort.status !== "未开始"}
-          onChange={e => { setInitialStatus(e.target.value); setImportIds([]); }}>
+          onChange={e => { setInitialStatus(e.target.value); setIntake([]); }}>
           <option>未开始</option><option>进行中</option>
           {((!editingCohort && canException) || editingCohort?.status === "已结营") && <option>已结营</option>}
         </SelectField>
         {initialStatus === "进行中" ? (
           <fieldset className="space-y-2 text-xs" disabled={readingList || savingCohort}>
-            <legend className="font-bold">导入学员名单（已选 {importIds.length} 人）</legend>
-            <p className="text-secondary">Excel 或 CSV 第一列填写待分班学员编号或姓名，重名请用编号。</p>
-            <input aria-label="导入学员名单" type="file" accept=".xlsx,.csv" className="w-full file:mr-2 file:rounded-lg file:bg-(--brand-soft) file:p-2"
-              onChange={e => { const file = e.target.files?.[0]; if (file) void readList(file); e.target.value = ""; }} />
-            <div className="grid max-h-36 gap-2 overflow-auto sm:grid-cols-2">
-              {eligibleCandidates.map(t => <label key={t.id} className="flex items-center gap-2">
-                <input type="checkbox" checked={importIds.includes(t.id)} onChange={e =>
-                  setImportIds(e.target.checked ? [...importIds,t.id] : importIds.filter(id => id !== t.id))} />
-                {t.name} · {t.project} {t.candidateCode}
-              </label>)}
-              {!eligibleCandidates.length && <span>暂无匹配科目的待分班学员</span>}
+            <legend className="font-bold">导入名单 <InfoTip label="名单说明" content="使用通识模板，七列必填。优质学历填是或否。保存时自动建档并入营，已有档案请通过学员分班办理。" /></legend>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-secondary rounded-lg px-3 py-2" onClick={downloadIntake}>下载模板</button>
+              <label className="btn-secondary relative cursor-pointer rounded-lg px-3 py-2">
+                选择文件
+                <input aria-label="导入学员名单" type="file" accept=".xlsx,.csv" className="absolute inset-0 w-full cursor-pointer opacity-0"
+                  onChange={e => { const file=e.target.files?.[0]; e.target.value=""; if(file) void readList(file); }} />
+              </label>
+              {readingList ? "读取中…" : intake.length > 0 && <>
+                <span>保存后建档 {intake.length-1} 人</span>
+                <button type="button" className="text-brand" onClick={()=>setIntake([])}>移除</button>
+              </>}
             </div>
-            {importIds.length > 0 && <button type="button" onClick={() => setImportIds([])}>清空选择</button>}
           </fieldset>
         ) : initialStatus === "未开始" && <p className="text-xs text-secondary">开营时可导入学员名单。</p>}
         {cohortError && <p role="alert" className="surface-danger-soft rounded-lg p-3 text-sm">{cohortError}</p>}
@@ -2419,6 +2414,109 @@ function PreServiceDesk() {
     </ModalPortal>
   );
 
+  const batchDialogs = (
+    <>
+        <ModalPortal open={!!detail} onClose={() => setDetailId("")} maxWidth="max-w-5xl">
+          {detail && <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="mr-auto font-bold wrap-anywhere">{detail.name}</h2>
+              {detail.status !== "已归档" && canManageCohort && <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => {setDetailId(""); openEditCohort(detail);}}>编辑批次</button>}
+              {detail.status !== "已归档" && canException && canManageCohort && detail.status !== "未开始" && <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => {setDetailId(""); setStatusTarget(detail);}}>{detail.status === "进行中" ? "结营" : "重新开营"}</button>}
+              <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => setDetailId("")}>关闭</button>
+            </div>
+          <section aria-label="批次学员名单" className="card-surface min-w-0 overflow-hidden">
+            <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+              <h2 className="text-sm font-bold">本批次学员</h2>
+              <StatusBadge label={participantCount + " 人"} />
+              <span className="text-xs text-secondary">仅内部可见，新师不可见</span>
+              {detail.status !== "已归档" && <Link href={"/final-exam?cohortId=" + encodeURIComponent(detail.id)} className="ml-auto text-xs font-semibold text-brand hover:underline">
+                前往终试抽签 →
+              </Link>}
+            </div>
+            <div className="max-h-[55vh] overflow-auto">
+              <table className="preservice-roster w-full table-fixed text-left text-xs">
+                <thead className="sticky top-0 z-10 bg-(--surface-subtle) text-secondary">
+                  <tr className="[&>th]:px-3 [&>th]:py-2">
+                    <th className="w-[15%]">姓名</th>
+                    <th className="w-[14%]">科目</th>
+                    <th className="w-24">当前状态</th>
+                    <th className="w-24 text-right">累计积分</th>
+                    <th>当前评价</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-(--border-subtle)">
+                  {batchRoster.map(r => {
+                    const live = liveScores.get(r.teacherId);
+                    const score = live?.cohortId === r.cohortId && live.trainingRound === r.round ? live : r;
+                    const evaluation = [score.trainerStageEval, score.trainerAttitudeEval, score.trainerSocialEval]
+                      .map(value => value.trim()).filter(Boolean).join(" · ");
+                    return (
+                      <tr key={[r.teacherId, r.cohortId, r.round].join(":")}
+                        className="hover:bg-(--surface-hover) [&>td]:px-3 [&>td]:py-2 wrap-anywhere">
+                        <td className="font-bold">{r.name}
+                          {r.round > 1 && <div className="text-[11px] text-secondary">第{r.round}轮</div>}
+                        </td>
+                        <td>{r.project}</td>
+                        <td><StatusBadge label={r.status} className="whitespace-nowrap"
+                          tone={r.status === "在训" ? "success" : r.status === "淘汰" ? "danger" : r.status === "主动退出" ? "warm" : "neutral"} /></td>
+                        <td className="text-right font-bold tabular-nums text-brand">{score.totalPoints ?? "—"}<span className="sm:hidden"> 分</span></td>
+                        <td data-label="当前评价">{evaluation || "—"}</td>
+                        <td data-label="备注" className="text-secondary">{[r.reason, score.first4WeeksFocus].filter(Boolean).join(" · ") || "—"}</td>
+                      </tr>
+                    );
+                  })}
+                  {!batchRoster.length && <tr><td colSpan={6} className="p-4 text-center text-secondary">暂无学员</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          </div>}
+        </ModalPortal>
+      <CohortStatusDialog
+        target={statusTarget}
+        onDismiss={() => setStatusTarget(null)}
+        onInspect={(id,tab) => {
+          setStatusTarget(null);
+          setSelectedPendingIds([]);
+          setProject("全部");
+          if (!activeBatch) enterBatch(id);
+          else setCohortId(id);
+          if (tab === "inbox") setInboxView("recent");
+          else setEnrollCohortId(id);
+          setActiveTab(tab);
+          if (id === cohortId) load(id);
+        }}
+        onSaved={(name,status) => {
+          setStatusTarget(null);
+          setManagementStatus(status);
+          setMsg("「" + name + "」已" + (status === "已结营" ? "结营，仍可选择本期处理心得与请假。" : "重开，请核对本期培训师与终试安排。"));
+          load(cohortId);
+        }}
+      />
+
+      <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
+        <h2 className="text-lg font-bold">删除{deleteTarget?.kind === "cohort" ? "空培训期次" : "职前方案模板"}？</h2>
+        <p className="mt-2 text-sm text-muted break-words">
+          将删除「{deleteTarget?.name}」。
+          {deleteTarget?.kind === "cohort"
+            ? "只会删除没有学员和参训记录的期次。"
+            : "只会删除未被任何期次使用的非内置模板。"}
+          删除后无法恢复。
+        </p>
+        {deleteError && <p role="alert" className="surface-danger-soft mt-3 rounded-lg p-2 text-sm">{deleteError}</p>}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={closeDelete} disabled={deleting}>取消</button>
+          <button type="button" className="surface-danger-soft rounded-lg border border-(--danger-border) px-3 py-2 font-semibold"
+            disabled={deleting || Boolean(deleteError)} onClick={confirmDelete}>
+            {deleting ? "正在删除…" : "确认删除"}
+          </button>
+        </div>
+      </ModalPortal>
+
+    </>
+  );
+
   if (!activeBatch) {
     return (
       <StandardListPage
@@ -2428,6 +2526,12 @@ function PreServiceDesk() {
           title: "职前培训",
           infoTip: "管理培训期次，进入批次后处理成绩、分班、终试、心得和模板。",
           actions: canManageCohort ? (
+            <>
+            <button type="button" aria-pressed={managingBatches}
+              className="btn-secondary inline-flex h-8 items-center rounded-lg px-3 text-xs font-semibold"
+              onClick={() => {setManagingBatches(!managingBatches); setMsg(""); setErr("");}}>
+              {managingBatches ? "完成管理" : "批次管理"}
+            </button>
             <button
               type="button"
               onClick={openCreateCohort}
@@ -2436,6 +2540,7 @@ function PreServiceDesk() {
               <Plus className="size-3.5" aria-hidden="true" />
               增加批次
             </button>
+            </>
           ) : undefined,
         }}
       >
@@ -2453,8 +2558,33 @@ function PreServiceDesk() {
           }}
           onYearFilterChange={setYearFilter}
           onPhaseFilterChange={setPhaseFilter}
-          onEnterBatch={enterBatch}
+          onEnterBatch={id => cohorts.find(c=>c.id===id)?.status === "已归档" ? setDetailId(id) : enterBatch(id)}
+          managementActions={managingBatches && canManageCohort ? id => {
+            const c = cohorts.find(item => item.id === id);
+            if (!c) return null;
+            if (c.status === "已归档") return <button type="button" className="text-brand" onClick={()=>setDetailId(id)}>查看</button>;
+            const blocked = !canException ? "需师训主管或教管经理确认" : "";
+            return <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
+              <button type="button" className="font-bold text-brand hover:underline" onClick={() => openEditCohort(c)}>编辑</button>
+              {canException && c.status !== "未开始" && <button type="button" className="font-bold text-brand hover:underline"
+                onClick={() => setStatusTarget(c)}>{c.status === "进行中" ? "结营" : "重新开营"}</button>}
+              <button type="button" className="font-bold text-(--danger-text) disabled:cursor-not-allowed disabled:text-muted"
+                disabled={!!blocked} onClick={() => setRemovalId(c.id)}>删除</button>
+              {blocked && <InfoTip label="删除限制" content={blocked} />}
+            </div>;
+          } : undefined}
         />
+        {err && <p role="alert" className="surface-danger-soft rounded-lg p-2 text-xs">{err}</p>}
+        {msg && !err && <p role="status" className="text-xs text-secondary">{msg}</p>}
+        {removalId && <RemoveBatchDialog key={removalId} id={removalId} onClose={()=>setRemovalId("")}
+          onDone={message=>{
+            setRemovalId("");
+            setErr("");
+            setMsg(message);
+            if (cohortId === removalId) setCohortId("全部");
+            else load(cohortId);
+          }} />}
+        {batchDialogs}
         {cohortModal}
       </StandardListPage>
     );
@@ -2465,7 +2595,7 @@ function PreServiceDesk() {
       <BatchWorkspaceHeader
         batchId={activeBatch.id}
         batchName={activeBatch.name}
-        batches={cohorts.map((cohort) => ({
+        batches={cohorts.filter(c => c.status !== "已归档").map((cohort) => ({
           id: cohort.id,
           name: cohort.name,
           status: cohort.status,
@@ -2647,63 +2777,7 @@ function PreServiceDesk() {
           </div>
         )}
 
-        <ModalPortal open={!!detail} onClose={() => setDetailId("")} maxWidth="max-w-5xl">
-          {detail && <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="mr-auto font-bold wrap-anywhere">{detail.name}</h2>
-              {canManageCohort && <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => {setDetailId(""); openEditCohort(detail);}}>编辑批次</button>}
-              {canException && canManageCohort && detail.status !== "未开始" && <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => {setDetailId(""); setStatusTarget(detail);}}>{detail.status === "进行中" ? "结营" : "重新开营"}</button>}
-              <button type="button" className="btn-secondary rounded-lg px-3 py-2 text-xs" onClick={() => setDetailId("")}>关闭</button>
-            </div>
-          <section aria-label="批次学员名单" className="card-surface min-w-0 overflow-hidden">
-            <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-              <h2 className="text-sm font-bold">本批次学员</h2>
-              <StatusBadge label={participantCount + " 人"} />
-              <span className="text-xs text-secondary">仅内部可见，新师不可见</span>
-              <Link href={"/final-exam?cohortId=" + encodeURIComponent(detail.id)} className="ml-auto text-xs font-semibold text-brand hover:underline">
-                前往终试抽签 →
-              </Link>
-            </div>
-            <div className="max-h-[55vh] overflow-auto">
-              <table className="preservice-roster w-full table-fixed text-left text-xs">
-                <thead className="sticky top-0 z-10 bg-(--surface-subtle) text-secondary">
-                  <tr className="[&>th]:px-3 [&>th]:py-2">
-                    <th className="w-[15%]">姓名</th>
-                    <th className="w-[14%]">科目</th>
-                    <th className="w-24">当前状态</th>
-                    <th className="w-24 text-right">累计积分</th>
-                    <th>当前评价</th>
-                    <th>备注</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-(--border-subtle)">
-                  {batchRoster.map(r => {
-                    const live = liveScores.get(r.teacherId);
-                    const score = live?.cohortId === r.cohortId && live.trainingRound === r.round ? live : r;
-                    const evaluation = [score.trainerStageEval, score.trainerAttitudeEval, score.trainerSocialEval]
-                      .map(value => value.trim()).filter(Boolean).join(" · ");
-                    return (
-                      <tr key={[r.teacherId, r.cohortId, r.round].join(":")}
-                        className="hover:bg-(--surface-hover) [&>td]:px-3 [&>td]:py-2 wrap-anywhere">
-                        <td className="font-bold">{r.name}
-                          {r.round > 1 && <div className="text-[11px] text-secondary">第{r.round}轮</div>}
-                        </td>
-                        <td>{r.project}</td>
-                        <td><StatusBadge label={r.status} className="whitespace-nowrap"
-                          tone={r.status === "在训" ? "success" : r.status === "淘汰" ? "danger" : r.status === "主动退出" ? "warm" : "neutral"} /></td>
-                        <td className="text-right font-bold tabular-nums text-brand">{score.totalPoints ?? "—"}<span className="sm:hidden"> 分</span></td>
-                        <td data-label="当前评价">{evaluation || "—"}</td>
-                        <td data-label="备注" className="text-secondary">{[r.reason, score.first4WeeksFocus].filter(Boolean).join(" · ") || "—"}</td>
-                      </tr>
-                    );
-                  })}
-                  {!batchRoster.length && <tr><td colSpan={6} className="p-4 text-center text-secondary">暂无学员</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          </section>
-          </div>}
-        </ModalPortal>
+
 
       </div>
 
@@ -4651,27 +4725,7 @@ function PreServiceDesk() {
         </div>
       )}
 
-      <CohortStatusDialog
-        target={statusTarget}
-        onDismiss={() => setStatusTarget(null)}
-        onInspect={(id,tab) => {
-          setStatusTarget(null);
-          setSelectedPendingIds([]);
-          setProject("全部");
-          setCohortId(id);
-          if (tab === "inbox") setInboxView("recent");
-          else setEnrollCohortId(id);
-          setActiveTab(tab);
-          if (id === cohortId) load(id);
-        }}
-        onSaved={(name,status) => {
-          setStatusTarget(null);
-          setManagementStatus(status);
-          setMsg("「" + name + "」已" + (status === "已结营" ? "结营，仍可选择本期处理心得与请假。" : "重开，请核对本期培训师与终试安排。"));
-          load(cohortId);
-        }}
-      />
-
+      {batchDialogs}
       <ModalPortal open={Boolean(confirmAction)} onClose={() => { if (!confirmBusy) setConfirmAction(null); }} maxWidth="max-w-md">
         {confirmAction && (
           <div role="alertdialog" aria-modal="true" className="space-y-4">
@@ -4702,25 +4756,6 @@ function PreServiceDesk() {
             </div>
           </div>
         )}
-      </ModalPortal>
-
-      <ModalPortal open={Boolean(deleteTarget)} onClose={closeDelete} maxWidth="max-w-md">
-        <h2 className="text-lg font-bold">删除{deleteTarget?.kind === "cohort" ? "空培训期次" : "职前方案模板"}？</h2>
-        <p className="mt-2 text-sm text-muted break-words">
-          将删除「{deleteTarget?.name}」。
-          {deleteTarget?.kind === "cohort"
-            ? "只会删除没有学员和参训记录的期次。"
-            : "只会删除未被任何期次使用的非内置模板。"}
-          删除后无法恢复。
-        </p>
-        {deleteError && <p role="alert" className="surface-danger-soft mt-3 rounded-lg p-2 text-sm">{deleteError}</p>}
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={closeDelete} disabled={deleting}>取消</button>
-          <button type="button" className="surface-danger-soft rounded-lg border border-(--danger-border) px-3 py-2 font-semibold"
-            disabled={deleting || Boolean(deleteError)} onClick={confirmDelete}>
-            {deleting ? "正在删除…" : "确认删除"}
-          </button>
-        </div>
       </ModalPortal>
 
       {/* Action Modal (调期 / 爽约 / 退营 / 特批) */}

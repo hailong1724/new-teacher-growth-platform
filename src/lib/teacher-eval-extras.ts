@@ -47,7 +47,13 @@ export interface PreOfferCheckItem {
   note?: string;
 }
 
+export const dossierAxes = ["发音标准", "稳定性", "课堂掌控性", "逻辑清晰", "家长沟通", "大童适配"] as const;
+export type DossierScores = Partial<Record<typeof dossierAxes[number], number>>;
+
 export interface TeacherEvalExtras {
+  degree?: string;
+  personalityTag?: string;
+  dossierScores?: DossierScores;
   aiInterview?: AiInterviewEval | null;
   videoReview?: TrialVideoReview | null;
   preOfferChecks: PreOfferCheckItem[];
@@ -281,6 +287,19 @@ export function normalizeTeacherEvalExtras(input: unknown): TeacherEvalExtras {
   };
   const updatedAt = cleanText(raw.updatedAt, LIMITS.scoreText);
   if (updatedAt) result.updatedAt = updatedAt;
+  const personalityTag = cleanText(raw.personalityTag, 30);
+  if (personalityTag) result.personalityTag = personalityTag;
+  const degree = cleanText(raw.degree, 60);
+  if (degree) result.degree = degree;
+  const scores = asRecord(raw.dossierScores);
+  if (scores) {
+    const valid: DossierScores = {};
+    for (const axis of dossierAxes) {
+      const value = scores[axis];
+      if (typeof value === "number" && value >= 0 && value <= 5) valid[axis] = value;
+    }
+    if (Object.keys(valid).length) result.dossierScores = valid;
+  }
   const updatedBy = cleanText(raw.updatedBy, LIMITS.checkId);
   if (updatedBy) result.updatedBy = updatedBy;
   return result;

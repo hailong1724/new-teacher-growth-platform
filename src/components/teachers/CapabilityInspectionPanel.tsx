@@ -151,8 +151,20 @@ function ScoreLine({
   );
 }
 
+export function CoreCapability({ capabilityProfile }: Pick<CapabilityInspectionPanelProps, "capabilityProfile">) {
+  const capabilityItems = capabilityProfile ?? [];
+  return <section className="min-w-0 space-y-2">
+    <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
+        <CapabilityProfileChart
+          items={capabilityItems}
+          initialView="bar"
+          title="10 维核心能力达标画像"
+          description="优质课堂 7 项与家校沟通 3 项分开配色；尚未评估的维度标记为待评，不按 0 分处理。"
+        />
+  </section>;
+}
+
 export function CapabilityInspectionPanel({
-  capabilityProfile,
   qualityInspectionRecords,
   mentorshipLogs,
   className = "",
@@ -191,36 +203,10 @@ export function CapabilityInspectionPanel({
       .map((item) => item.record);
   }, [qualityInspectionRecords]);
 
-  const capabilityItems = Array.isArray(capabilityProfile)
-    ? capabilityProfile
-    : [];
-
   return (
-    <section
-      className={`min-w-0 space-y-4 ${className}`}
-      aria-label="能力画像与课检反馈"
-    >
-      <div className="card-surface min-w-0 space-y-2 p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="text-base font-bold text-(--page-text)">
-              能力画像与课检反馈
-            </h2>
-            <p className="mt-1 text-xs leading-5 text-secondary">
-              内部团队用来了解新师 10 项核心能力表现、纯磨课走势与课检反馈；新师端不展示这里的裸分和课检明细。
-            </p>
-          </div>
-          <StatusBadge tone="warm" label="仅内部可见，新师不可见" />
-        </div>
-      </div>
-
-      <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
-        <CapabilityProfileChart
-          items={capabilityItems}
-          initialView="bar"
-          title="10 维核心能力达标画像"
-          description="优质课堂 7 项与家校沟通 3 项分开配色；尚未评估的维度标记为待评，不按 0 分处理。"
-        />
+    <section className={`min-w-0 space-y-4 ${className}`} aria-label="磨课与课检">
+      <div className="flex justify-end"><StatusBadge tone="warm" label="仅内部可见，新师不可见" /></div>
+      <div>
         <RehearsalTrendChart
           points={trendPoints}
           title="纯磨课得分率走势"

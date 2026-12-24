@@ -1,5 +1,7 @@
 import { canChangeStatus, parseStatusChange, readCohortImpact, statusAuditPrefix, validCohortDates } from "@/lib/cohort-lifecycle";
 import { businessDate } from "@/lib/retention";
+import { removeBatch } from "@/lib/batch-removal";
+import { enrollList, preparePlan } from "@/lib/training-intake-server";
 import { cohortHasTrace, cohortRuleChangeBlocked, lockNewCohortTemplate, RuleConflict } from "@/lib/preservice-rule-lock";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -16,6 +18,12 @@ export async function GET(req:NextRequest) {
     const user = await getSessionUser();
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
+    const removal = req.nextUrl.searchParams.get("removal");
+    if (removal) {
+      if (!canChangeStatus(user)) return denied();
+      const preview = await prisma.$transaction(tx => removeBatch(tx,user,removal));
+      return NextResponse.json(preview,{headers:{"Cache-Control":"private, no-store"}});
+    }
     if (req.nextUrl.searchParams.has("impact")) {
       if (!canChangeStatus(user)) return denied();
       const id = req.nextUrl.searchParams.get("impact")?.trim();
@@ -51,6 +59,7 @@ export async function GET(req:NextRequest) {
       })),
     });
   } catch (err) {
+    if (err instanceof RuleConflict) return fail(err.message,409);
     console.error("GET /api/cohorts error:", err);
     return NextResponse.json({ error: "获取培训期次失败" }, { status: 500 });
   }
@@ -83,6 +92,7 @@ export async function POST(req: NextRequest) {
       ? body.leadTrainers.map((x: unknown) => String(x || "").trim()).filter(Boolean)
       : [];
     const created = await prisma.$transaction(async tx => {
+      await preparePlan(tx,templateId);
       const template = await lockNewCohortTemplate(tx,templateId);
       if (!template) throw new RuleConflict("方案已停用或不存在，请刷新后重新选择。");
       const pointsThreshold =
@@ -91,7 +101,7 @@ export async function POST(req: NextRequest) {
           : template.pointsThreshold;
 
       if (!Number.isSafeInteger(pointsThreshold) || pointsThreshold < 0) throw new RuleConflict("请填写有效的非负整数门槛。");
-      return tx.cohort.create({
+      const cohort = await tx.cohort.create({
         data: {
           name,
           businessLine:
@@ -109,7 +119,9 @@ export async function POST(req: NextRequest) {
         },
         include: { template: true },
       });
-    });
+      await enrollList(tx,user,cohort,body.intake);
+      return cohort;
+    }, { timeout: 60000, isolationLevel:"Serializable" });
     return NextResponse.json({ cohort: created }, { status: 201 });
   } catch (err) {
     if (err instanceof RuleConflict) return fail(err.message,409);
@@ -165,6 +177,7 @@ export async function PATCH(req: NextRequest) {
       const startDate = body.startDate === undefined ? existing.startDate : body.startDate;
       const endDate = body.endDate === undefined ? existing.endDate : body.endDate;
       if (!validCohortDates(startDate,endDate,existing)) return dateError();
+      await preparePlan(tx,body.templateId);
       if (await cohortRuleChangeBlocked(tx,existing,body)) {
         return fail("本期已有记录、已结营或所选方案不可用，不能更改方案和门槛。新期请另选方案。",409);
       }
@@ -188,8 +201,9 @@ export async function PATCH(req: NextRequest) {
       await tx.configAuditLog.create({data:{
         ...operator, summary:`更新培训期次「${cohort.name}」（状态：${cohort.status}，达标分：${cohort.pointsThreshold}）`,
       }});
+      await enrollList(tx,user,cohort,body.intake);
       return NextResponse.json({cohort});
-    });
+    }, { timeout: 60000, isolationLevel:"Serializable" });
   } catch (err) {
     if (err instanceof RuleConflict) return fail(err.message,409);
     if (err && typeof err === "object" && "code" in err &&
@@ -211,6 +225,15 @@ export async function DELETE(req: NextRequest) {
 
     const id = req.nextUrl.searchParams.get("id") || "";
     if (!id) return NextResponse.json({ error: "缺少期次 ID" }, { status: 400 });
+    const confirmation = req.headers.get("x-batch-removal");
+    if (confirmation !== null) {
+      if (!canChangeStatus(user)) return denied();
+      const mode = req.headers.get("x-batch-mode") ?? "";
+      const legacy = req.headers.get("x-confirm-imported") === "yes";
+      const result = await prisma.$transaction(tx => removeBatch(tx,user,id,{version:confirmation,mode,legacy}),
+        {isolationLevel:"Serializable",timeout:60000});
+      return NextResponse.json(result);
+    }
 
     const existing = await prisma.cohort.findUnique({
       where: { id },
@@ -247,6 +270,7 @@ export async function DELETE(req: NextRequest) {
     });
     return NextResponse.json({ ok: true });
   } catch (err) {
+    if (err instanceof RuleConflict) return fail(err.message,409);
     if (err === history) return fail("本期仍有关联的历史记录，不能删除。",409);
     if (err === changed || (err instanceof Error && "code" in err && err.code === "P2034")) {
       return NextResponse.json({ error: "这项资料已变化，没有删除。请刷新列表后重新核对。" }, { status: 409 });

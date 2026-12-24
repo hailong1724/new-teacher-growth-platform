@@ -1,6 +1,7 @@
 "use client";
 import { RecordQuality } from "@/components/RecordQuality";
 
+import { SchoolTag } from "./SchoolTag";
 import {knownCategory,majorTypes,schoolTypes} from "@/lib/hire-background";
 
 import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
@@ -107,16 +108,6 @@ interface CohortOption {
   endDate?: string | null;
   projects?: string[] | null;
   businessLine?: string | null;
-}
-
-function schoolTone(category: string) {
-  if (category.includes("985")) return "project-chip-5";
-  if (category.includes("211")) return "project-chip-0";
-  if (category.includes("双一流")) return "project-chip-1";
-  if (/海外|国外|境外/.test(category)) return "project-chip-3";
-  if (category.includes("师范")) return "project-chip-2";
-  if (category.includes("语言")) return "project-chip-4";
-  return "surface-subtle text-secondary";
 }
 
 function commentCell(text?: string) {
@@ -876,7 +867,6 @@ export default function TeachersRosterPage() {
                     (l.strengths?.trim() || l.improvements?.trim())));
                 const mentorText = feedback?.mentorReply?.trim() ||
                   [feedback?.strengths, feedback?.improvements].filter(Boolean).join(" · ");
-                const tag = knownCategory(t.schoolTag);
                 return (
                   <tr key={t.id} className="hover:bg-(--surface-hover) [&>td]:px-2 [&>td]:py-2">
                     <td>
@@ -888,7 +878,7 @@ export default function TeachersRosterPage() {
                     <td>
                       <div className="flex flex-wrap items-center gap-1 font-semibold">
                         {knownCategory(t.university) || "—"}
-                        {tag && <span className={"rounded-full border px-1.5 py-0.5 text-[10px] " + schoolTone(tag)}>{tag}</span>}
+                        <SchoolTag category={t.schoolTag} />
                       </div>
                       <div className="mt-0.5 text-secondary">{knownCategory(t.major) || "—"}</div>
                     </td>

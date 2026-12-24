@@ -31,6 +31,7 @@ type BatchListViewProps = {
   onYearFilterChange: (value: string) => void;
   onPhaseFilterChange: (value: string) => void;
   onEnterBatch: (batchId: string) => void;
+  managementActions?: (batchId: string) => React.ReactNode;
 };
 
 export function BatchListView({
@@ -42,6 +43,7 @@ export function BatchListView({
   onYearFilterChange,
   onPhaseFilterChange,
   onEnterBatch,
+  managementActions,
 }: BatchListViewProps) {
   return (
     <div className="min-w-0 space-y-3">
@@ -94,7 +96,7 @@ export function BatchListView({
             onChange={(event) => onPhaseFilterChange(event.target.value)}
           >
             <option value="全部">培养状态</option>
-            {["未开始", "进行中", "已结营"].map((status) => (
+            {["未开始", "进行中", "已结营", "已归档"].map((status) => (
               <option key={status} value={status}>
                 {status}
               </option>
@@ -117,8 +119,8 @@ export function BatchListView({
               {rows.map((row) => (
                 <tr
                   key={row.id}
-                  onClick={() => onEnterBatch(row.id)}
-                  className="cursor-pointer hover:bg-(--surface-hover) focus-visible:bg-(--surface-hover) [&>td]:px-3 [&>td]:py-2"
+                  onClick={managementActions ? undefined : () => onEnterBatch(row.id)}
+                  className={(managementActions ? "" : "cursor-pointer ") + "hover:bg-(--surface-hover) [&>td]:px-3 [&>td]:py-2"}
                 >
                   <td className="text-secondary">{row.fiscalYear}</td>
                   <td className="min-w-32 max-w-52 wrap-anywhere font-bold">{row.name}</td>
@@ -138,7 +140,7 @@ export function BatchListView({
                     />
                   </td>
                   <td>
-                    <button
+                    {managementActions ? managementActions(row.id) : <button
                       type="button"
                       className="inline-flex items-center gap-1 whitespace-nowrap px-1 py-1 font-bold text-brand hover:underline"
                       onClick={(event) => {
@@ -146,9 +148,9 @@ export function BatchListView({
                         onEnterBatch(row.id);
                       }}
                     >
-                      进入管理
+                      {row.status === "已归档" ? "查看" : "进入管理"}
                       <ArrowRight className="size-3" aria-hidden="true" />
-                    </button>
+                    </button>}
                   </td>
                 </tr>
               ))}

@@ -4,6 +4,7 @@ import { MentorAlertResolution } from "@/components/mentors/MentorAlertResolutio
 
 import { useWorkItemNavigation } from "@/components/useWorkItemNavigation";
 
+import { PersonalInfo, ProfileOverview, TrainingDetails, type TrainingRow } from "./ProfileOverview";
 import styles from "./dossier.module.css";
 import { changedProfileFields } from "@/lib/teacher-profile-edit";
 import { dossierProgress, dossierStartLabel } from "@/lib/dossier-progress";
@@ -24,7 +25,7 @@ import { EMPTY_TEACHER_EVAL_EXTRAS, type TeacherEvalExtras } from "@/lib/teacher
 import { DossierInteractionCard } from "@/components/DossierInteractionCard";
 import type { DossierInteraction } from "@/lib/dossier-interaction";
 import {
-  CapabilityInspectionPanel,
+  CapabilityInspectionPanel, CoreCapability,
   type QualityInspectionRecordView,
 } from "@/components/teachers/CapabilityInspectionPanel";
 import { DossierAutoSummaryStrip } from "@/components/teachers/DossierAutoSummaryStrip";
@@ -233,7 +234,7 @@ interface FullTeacher {
     actorRole: string;
     createdAt: string;
   }>;
-  enrollments?: Array<{
+  enrollments?: Array<TrainingRow & {
     id: string;
     round: number;
     status: string;
@@ -316,16 +317,6 @@ interface FullTeacher {
     contestAvgScore: number | null;
     contestAwards: string[];
   } | null;
-}
-
-function dateOnlyValue(value?: string | Date | null): string {
-  if (!value) return "";
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? "" : value.toISOString().slice(0, 10);
-  }
-  const raw = String(value).trim();
-  const matched = raw.match(/^(\d{4}-\d{2}-\d{2})/);
-  return matched ? matched[1] : "";
 }
 
 const GPI_RISK_KEYS = [
@@ -443,6 +434,7 @@ const STAGE_TONE: Record<string, "neutral" | "brand" | "warm" | "success" | "dan
 };
 
 const TABS = [
+  { key: "summary", label: "综合评估摘要" },
   { key: "profile", label: "综合档案" },
   { key: "preservice", label: "职前与终试" },
   { key: "mentor", label: "导师带教与授课" },
@@ -486,11 +478,14 @@ export default function TeacherDossierPage() {
     probationReviewEnabled: false,
   });
   const probationReviewEnabled = config.probationReviewEnabled === true;
+  const canViewInternalDossier = !!user && !isOwnTeacherProfileViewer(user, id) && !isNewTeacherOnlyViewer(user);
   const activeTab: (typeof TABS)[number]["key"] =
+    tab === "summary" && !canViewInternalDossier ? "profile" :
     !probationReviewEnabled && tab === "probation" ? "mentor" : tab;
-  const visibleTabs = probationReviewEnabled
-    ? TABS
-    : TABS.filter((item) => item.key !== "probation");
+  const visibleTabs = TABS.filter(item =>
+    (item.key !== "summary" || canViewInternalDossier) &&
+    (item.key !== "probation" || probationReviewEnabled)
+  );
   const [campuses, setCampuses] = useState<string[]>([...CAMPUSES]);
   const [projects, setProjects] = useState<string[]>([...PROJECTS]);
 
@@ -600,7 +595,7 @@ export default function TeacherDossierPage() {
       "training_lead", "training_specialist") || (hasRole("trainer") && teacher.projectActions?.trainer !== false)));
   const currentTrainer = useTrainerRead<{ contact: PrimaryContact | null }>(
     JSON.stringify([user?.id, teacher?.cohort?.id, teacher?.trainingRound, teacher?.updatedAt]),
-    canReadTrainer && activeTab === "profile" ? "view=profile&teacherId=" + encodeURIComponent(id) : null,
+    canReadTrainer && activeTab === "summary" ? "view=profile&teacherId=" + encodeURIComponent(id) : null,
   );
   const primary = currentTrainer.data?.contact;
   const loadSequence = useRef(0);
@@ -895,7 +890,7 @@ export default function TeacherDossierPage() {
     if (!teacher || teacher.id !== id || !user || tabInitRef.current === visitKey) return;
     tabInitRef.current = visitKey;
     const urlTab = requestedTab;
-    if (urlTab === "profile" || urlTab === "preservice" || urlTab === "mentor" || urlTab === "probation") {
+    if (urlTab === "summary" || urlTab === "profile" || urlTab === "preservice" || urlTab === "mentor" || urlTab === "probation") {
       setTab(urlTab === "probation" && !probationReviewEnabled ? "mentor" : urlTab);
       return;
     }
@@ -943,8 +938,6 @@ export default function TeacherDossierPage() {
   }
 
   const ownProfile = hasRole("new_teacher") && user.teacherProfileId === teacher.id;
-  const isOwnProfile = isOwnTeacherProfileViewer(user, teacher.id);
-  const canViewInternalDossier = !isOwnProfile && !isNewTeacherOnlyViewer(user);
   const isMentorFocusedViewer =
     canViewInternalDossier &&
     hasRole("mentor") &&
@@ -960,17 +953,6 @@ export default function TeacherDossierPage() {
       "project_supervisor",
       "mentor_supervisor"
     );
-  const actualArrivalDate =
-    [...(teacher.enrollments || [])]
-      .reverse()
-      .map((item) => dateOnlyValue(item.actualArrivalDate))
-      .find(Boolean) || "";
-  const keyDateNodes = [
-    { label: "签培建档日", value: dateOnlyValue(teacher.createdAt) },
-    { label: "实际入培日", value: actualArrivalDate },
-    { label: "出池日", value: dateOnlyValue(teacher.poolExitDate) },
-    { label: "入职日", value: dateOnlyValue(teacher.onboardDate) },
-  ];
   const canSeeRubricDetail =
     !ownProfile &&
     (can("record_mentorship") ||
@@ -1155,7 +1137,7 @@ export default function TeacherDossierPage() {
   const canReadDeparture = !ownProfile && (can("process_churn") || can("unlock_locked_records"));
   const brief = dossierBrief(teacher, today, ownProfile, canReadDeparture);
   const recordLinks: Array<RecordLink> = [
-    { tab: "profile", anchor: "dossier-trainer", label: "查看本期培训师", visible: canReadTrainer },
+    { tab: "summary", anchor: "dossier-trainer", label: "查看本期培训师", visible: canReadTrainer },
     { tab: "preservice", anchor: "terminal-dossier-title", label: "查看本期终试", visible: !!terminalDossier },
     { tab: "preservice", anchor: "dossier-admissions", label: "查看审批记录", visible: !!teacher.admissionApprovals?.length },
     { tab: "mentor", anchor: "dossier-camp", label: "查看岗前营", visible: !!teacher.onboardingSummary },
@@ -1750,44 +1732,6 @@ export default function TeacherDossierPage() {
     />
   );
 
-  const keyDateSectionNode = (
-    <section
-      aria-label="关键时间节点"
-      className="card-surface min-w-0 space-y-2.5 p-3 sm:p-4"
-    >
-      <div className="flex min-w-0 items-center gap-1.5">
-        <h2 className="text-base font-bold text-(--page-text)">
-          关键时间节点
-        </h2>
-        <InfoTip
-          label="节点说明"
-          content="分别记录签培建档、实际入培、出池与入职四个时间节点；原始档案未记录时显示「待补充」，不推测或补写日期。"
-        />
-      </div>
-      <dl className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {keyDateNodes.map((node) => (
-          <div
-            key={node.label}
-            className="surface-subtle min-w-0 rounded-xl border p-2.5"
-          >
-            <dt className="text-xs font-semibold text-secondary">
-              {node.label}
-            </dt>
-            <dd
-              className={`mt-1 break-words text-sm font-bold tabular-nums ${
-                node.value
-                  ? "text-(--page-text)"
-                  : "text-muted"
-              }`}
-            >
-              {node.value || "待补充"}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-
   return (
     <PageWrapper className="space-y-3 sm:space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -1919,7 +1863,7 @@ export default function TeacherDossierPage() {
               />
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-xs text-secondary sm:gap-x-3 sm:text-sm">
-              <span className="font-semibold text-(--page-text)">{teacher.project} · {teacher.classRole}</span>
+              <ProjectBadge project={teacher.project} size="xs" /><span className="font-semibold">{teacher.classRole}</span>
               {latestMetrics?.commuteCampuses
                 ? <span>带班校区：{latestMetrics.commuteCampuses}</span>
                 : teacher.targetCampus && <span>意向校区：{teacher.targetCampus}</span>}
@@ -1937,6 +1881,7 @@ export default function TeacherDossierPage() {
             )}
           </div>
         </div>
+        <PersonalInfo teacher={teacher} personalityTag={canViewInternalDossier ? evalExtras.personalityTag : undefined} />
         {brief && progress && (
           <section id="dossier-brief" aria-labelledby="dossier-progress" className="px-3 pt-3 sm:px-6 sm:pt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
@@ -1991,138 +1936,7 @@ export default function TeacherDossierPage() {
         </div>
       </header>
 
-      {!ownProfile && growthInsightState !== "hidden" && growthInsightState !== "idle" && (
-        <section aria-label="成长分析与带教建议" className="card-surface space-y-2.5 p-3 sm:p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <h2 className="flex items-center gap-1.5 text-sm font-bold text-(--page-text)">
-                <Sparkles className="size-4 shrink-0 text-brand" aria-hidden="true" />
-                成长分析与带教建议
-              </h2>
-              <InfoTip
-                label="分析说明"
-                content="依据当前授权记录自动汇总，供导师与项目负责人安排下一步支持。"
-              />
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <StatusBadge
-                tone="warm"
-                label="仅内部可见，新师不可见"
-                className="px-2 py-0.5 text-[11px]"
-              />
-              <StatusBadge
-                tone="brand"
-                label={growthInsight?.modeLabel || "基于系统记录自动汇总"}
-                className="px-2 py-0.5 text-[11px]"
-              />
-            </div>
-          </div>
-
-          {growthInsightState === "loading" && (
-            <p role="status" className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
-              正在汇总系统记录中的成长分析与带教建议…
-            </p>
-          )}
-
-          {growthInsightState === "error" && (
-            <div
-              role="alert"
-              className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
-            >
-              <span>{growthInsightError}</span>
-              <button
-                type="button"
-                className="btn-secondary px-3 py-1.5 text-xs font-semibold"
-                onClick={() => setGrowthInsightNonce((n) => n + 1)}
-              >
-                重新尝试
-              </button>
-            </div>
-          )}
-
-          {growthInsightState === "ready" && growthInsight && (
-            <div className="space-y-3">
-              {growthInsight.summary && (
-                <div className="surface-subtle rounded-xl border p-3">
-                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-(--page-text)">
-                    {growthInsight.summary}
-                  </p>
-                </div>
-              )}
-
-              {growthInsight.metrics &&
-                Object.entries(growthInsight.metrics).some(
-                  ([key]) => key in GROWTH_INSIGHT_METRIC_META
-                ) && (
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-                    {Object.entries(growthInsight.metrics)
-                      .filter(([key]) => key in GROWTH_INSIGHT_METRIC_META)
-                      .map(([key, value]) => {
-                        const meta = GROWTH_INSIGHT_METRIC_META[key];
-                        const display =
-                          value == null
-                            ? "—"
-                            : typeof value === "number"
-                              ? `${value}${meta.unit ?? ""}`
-                              : String(value);
-                        return (
-                          <div key={key} className="surface-subtle rounded-xl border p-2.5">
-                            <div className="text-[11px] font-semibold leading-snug text-secondary">
-                              {meta.label}
-                            </div>
-                            <div className="mt-1 text-base font-extrabold tabular-nums text-(--page-text)">
-                              {display}
-                            </div>
-                          </div>
-                        );
-                      })}
-                  </div>
-                )}
-
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                {growthInsight.highlights && growthInsight.highlights.length > 0 && (
-                  <div className="surface-brand-soft min-w-0 rounded-xl border p-3">
-                    <h3 className="text-sm font-bold">发现亮点</h3>
-                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-secondary">
-                      {growthInsight.highlights.map((item, idx) => (
-                        <li key={idx} className="flex min-w-0 gap-1.5">
-                          <span aria-hidden="true" className="text-brand">
-                            •
-                          </span>
-                          <span className="min-w-0 break-words">{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {growthInsight.suggestions && growthInsight.suggestions.length > 0 && (
-                  <div className="surface-warm-soft min-w-0 rounded-xl border p-3">
-                    <h3 className="text-sm font-bold">可执行建议</h3>
-                    <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-secondary">
-                      {growthInsight.suggestions.map((item, idx) => (
-                        <li key={idx} className="flex min-w-0 gap-1.5">
-                          <span aria-hidden="true" className="text-(--warm-text)">
-                            •
-                          </span>
-                          <span className="min-w-0 break-words">{item}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-
-              {growthInsight.scopeNote && (
-                <p className="text-[11px] leading-relaxed text-muted">
-                  {growthInsight.scopeNote}
-                </p>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {activeTab !== "profile" && (risks.length > 0 || teacher.preService?.first4WeeksFocus) && (
+      {activeTab === "mentor" && (risks.length > 0 || teacher.preService?.first4WeeksFocus) && (
         <SmoothDisclosure className="border-b border-(--border-subtle) px-1" summaryClassName="min-h-11"
           summary={<>成长关注与带教重点{risks.length ? " · " + risks.length + " 条提示" : ""}</>}>
           <div className="space-y-3 pb-3">
@@ -2155,8 +1969,11 @@ export default function TeacherDossierPage() {
           exit={{ opacity: reduceMotion ? 1 : 0 }}
           transition={{ duration: reduceMotion ? 0 : 0.18 }}
         >
+          {activeTab === "summary" && canViewInternalDossier && teacherDossierReportNode}
           {activeTab === "profile" && (
             <div className="space-y-6">
+              {!ownProfile && <ProfileOverview key={teacher.id} teacher={teacher} extras={evalExtras}
+                editable={evalExtrasCanEdit} onSaved={setEvalExtras} />}
               {ownProfile ? (
                 <>
                   <TeacherGrowthBoard teacher={teacher} audience="teacher" />
@@ -2215,7 +2032,6 @@ export default function TeacherDossierPage() {
                       </div>
                     </div>
                   </section>
-                  {keyDateSectionNode}
                 </>
               ) : (
                 <>
@@ -2293,21 +2109,8 @@ export default function TeacherDossierPage() {
                       </BentoCard>
 
                       {canViewInternalDossier && (
-                        <CapabilityInspectionPanel
-                          capabilityProfile={teacher.capabilityProfile}
-                          qualityInspectionRecords={teacher.qualityInspectionRecords}
-                          mentorshipLogs={teacher.mentorshipLogs}
-                        />
+                        <CoreCapability capabilityProfile={teacher.capabilityProfile} />
                       )}
-
-                      {keyDateSectionNode}
-
-                      <SmoothDisclosure
-                        summary="完整招聘与背景资料"
-                        className="min-w-0"
-                      >
-                        {teacherDossierReportNode}
-                      </SmoothDisclosure>
                     </>
                   ) : (
                     <>
@@ -2325,16 +2128,8 @@ export default function TeacherDossierPage() {
                       )}
 
                       {canViewInternalDossier && (
-                        <CapabilityInspectionPanel
-                          capabilityProfile={teacher.capabilityProfile}
-                          qualityInspectionRecords={teacher.qualityInspectionRecords}
-                          mentorshipLogs={teacher.mentorshipLogs}
-                        />
+                        <CoreCapability capabilityProfile={teacher.capabilityProfile} />
                       )}
-
-                      {keyDateSectionNode}
-
-                      {teacherDossierReportNode}
                     </>
                   )}
                 </>
@@ -2426,11 +2221,14 @@ export default function TeacherDossierPage() {
                     </div>
                   );
                 })()}
+
+
             </div>
           )}
 
           {activeTab === "preservice" && (
             <div className="space-y-4">
+              {!ownProfile && <TrainingDetails rows={teacher.enrollments} />}
               {terminalDossier && (
                 <section aria-labelledby="terminal-dossier-title" className="card-surface px-4 pt-4 sm:px-6 sm:pt-5">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-1">
@@ -2477,7 +2275,7 @@ export default function TeacherDossierPage() {
                         <p className="border-t border-(--border-subtle) py-3 text-sm text-secondary">本期本轮暂无可核对的完整评委评分。</p>
                       ) : (
                         <SmoothDisclosure className="border-t border-(--border-subtle)" summaryClassName="min-h-11 justify-between"
-                          summary={<>评委评分与原话 <span className="ml-1 text-xs font-medium text-secondary">{currentTerminal.marks.length} 条</span></>}>
+                          defaultOpen summary={<>评委评分与原话 <span className="ml-1 text-xs font-medium text-secondary">{currentTerminal.marks.length} 条</span></>}>
                           <p className="mb-1 text-sm text-secondary">这是评委个人意见，不代表最终录用结果。</p>
                           <div className="max-w-3xl divide-y divide-(--border-subtle)">
                             {currentTerminal.marks.map(mark => (
@@ -2506,7 +2304,7 @@ export default function TeacherDossierPage() {
               )}
               {teacher.preService && (
                 <SmoothDisclosure className="card-surface px-4 sm:px-6" summaryClassName="min-h-11 justify-between"
-                  defaultOpen={false} summary="旧版三日积分记录（仅供核对）">
+                  defaultOpen={!teacher.enrollments?.length} summary="旧版三日积分记录（仅供核对）">
                   <p className="py-2 text-xs text-secondary">这里可能包含预填分或早期记录，不代表本轮观察结果，也不用于判断终试资格。</p>
                   <dl className="grid grid-cols-1 gap-3 border-t border-(--border-subtle) py-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
                     <div><dt className="font-semibold text-(--page-text)">原记录总积分</dt><dd className="text-secondary">{teacher.preService.totalPoints}</dd></div>
@@ -2514,6 +2312,10 @@ export default function TeacherDossierPage() {
                     <div><dt className="font-semibold text-(--page-text)">第 2 日</dt><dd className="text-secondary">出勤 {teacher.preService.day2Attendance} · 任务 {teacher.preService.day2Task} · 演练 {teacher.preService.day2Practice} · 视频 {teacher.preService.day2Video}</dd></div>
                     <div><dt className="font-semibold text-(--page-text)">第 3 日考勤</dt><dd className="text-secondary">{teacher.preService.day3Attendance} / 5</dd></div>
                     <div><dt className="font-semibold text-(--page-text)">功底测</dt><dd className="text-secondary">{teacher.preService.subjectTestScore ?? "未记录"}</dd></div>
+                    {!ownProfile && [teacher.preService.trainerStageEval, teacher.preService.trainerAttitudeEval, teacher.preService.trainerSocialEval].some(Boolean) && (
+                      <div className="col-span-full"><dt>历史评价 · 仅内部可见，新师不可见</dt>
+                        <dd>{[teacher.preService.trainerStageEval, teacher.preService.trainerAttitudeEval, teacher.preService.trainerSocialEval].filter(Boolean).join(" · ")}</dd></div>
+                    )}
                   </dl>
                 </SmoothDisclosure>
               )}
@@ -2999,6 +2801,141 @@ export default function TeacherDossierPage() {
                   ))
                 )}
               </div>
+              {canViewInternalDossier && (
+                <CapabilityInspectionPanel className="lg:col-span-3"
+                  qualityInspectionRecords={teacher.qualityInspectionRecords}
+                  mentorshipLogs={teacher.mentorshipLogs} />
+              )}
+              {!ownProfile && growthInsightState !== "hidden" && growthInsightState !== "idle" && (
+                <section aria-label="成长分析与带教建议" className="lg:col-span-3 card-surface space-y-2.5 p-3 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <h2 className="flex items-center gap-1.5 text-sm font-bold text-(--page-text)">
+                        <Sparkles className="size-4 shrink-0 text-brand" aria-hidden="true" />
+                        成长分析与带教建议
+                      </h2>
+                      <InfoTip
+                        label="分析说明"
+                        content="依据当前授权记录自动汇总，供导师与项目负责人安排下一步支持。"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        tone="warm"
+                        label="仅内部可见，新师不可见"
+                        className="px-2 py-0.5 text-[11px]"
+                      />
+                      <StatusBadge
+                        tone="brand"
+                        label={growthInsight?.modeLabel || "基于系统记录自动汇总"}
+                        className="px-2 py-0.5 text-[11px]"
+                      />
+                    </div>
+                  </div>
+
+                  {growthInsightState === "loading" && (
+                    <p role="status" className="surface-subtle rounded-xl border p-3 text-xs text-secondary">
+                      正在汇总系统记录中的成长分析与带教建议…
+                    </p>
+                  )}
+
+                  {growthInsightState === "error" && (
+                    <div
+                      role="alert"
+                      className="surface-danger-soft flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs font-semibold"
+                    >
+                      <span>{growthInsightError}</span>
+                      <button
+                        type="button"
+                        className="btn-secondary px-3 py-1.5 text-xs font-semibold"
+                        onClick={() => setGrowthInsightNonce((n) => n + 1)}
+                      >
+                        重新尝试
+                      </button>
+                    </div>
+                  )}
+
+                  {growthInsightState === "ready" && growthInsight && (
+                    <div className="space-y-3">
+                      {growthInsight.summary && (
+                        <div className="surface-subtle rounded-xl border p-3">
+                          <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-(--page-text)">
+                            {growthInsight.summary}
+                          </p>
+                        </div>
+                      )}
+
+                      {growthInsight.metrics &&
+                        Object.entries(growthInsight.metrics).some(
+                          ([key]) => key in GROWTH_INSIGHT_METRIC_META
+                        ) && (
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                            {Object.entries(growthInsight.metrics)
+                              .filter(([key]) => key in GROWTH_INSIGHT_METRIC_META)
+                              .map(([key, value]) => {
+                                const meta = GROWTH_INSIGHT_METRIC_META[key];
+                                const display =
+                                  value == null
+                                    ? "—"
+                                    : typeof value === "number"
+                                      ? `${value}${meta.unit ?? ""}`
+                                      : String(value);
+                                return (
+                                  <div key={key} className="surface-subtle rounded-xl border p-2.5">
+                                    <div className="text-[11px] font-semibold leading-snug text-secondary">
+                                      {meta.label}
+                                    </div>
+                                    <div className="mt-1 text-base font-extrabold tabular-nums text-(--page-text)">
+                                      {display}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        )}
+
+                      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                        {growthInsight.highlights && growthInsight.highlights.length > 0 && (
+                          <div className="surface-brand-soft min-w-0 rounded-xl border p-3">
+                            <h3 className="text-sm font-bold">发现亮点</h3>
+                            <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-secondary">
+                              {growthInsight.highlights.map((item, idx) => (
+                                <li key={idx} className="flex min-w-0 gap-1.5">
+                                  <span aria-hidden="true" className="text-brand">
+                                    •
+                                  </span>
+                                  <span className="min-w-0 break-words">{item}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {growthInsight.suggestions && growthInsight.suggestions.length > 0 && (
+                          <div className="surface-warm-soft min-w-0 rounded-xl border p-3">
+                            <h3 className="text-sm font-bold">可执行建议</h3>
+                            <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-secondary">
+                              {growthInsight.suggestions.map((item, idx) => (
+                                <li key={idx} className="flex min-w-0 gap-1.5">
+                                  <span aria-hidden="true" className="text-(--warm-text)">
+                                    •
+                                  </span>
+                                  <span className="min-w-0 break-words">{item}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+
+                      {growthInsight.scopeNote && (
+                        <p className="text-[11px] leading-relaxed text-muted">
+                          {growthInsight.scopeNote}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           )}
 
