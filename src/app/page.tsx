@@ -11,6 +11,13 @@ import { useListPosition, useVisit } from "@/components/dashboard/ListVisit";
 import { useBoardFilter } from "@/components/dashboard/useBoardFilter";
 import { deskAccess } from "@/lib/desk-guidance";
 import { ExecutiveBoard, type ProjectTargetRecord } from "@/components/dashboard/ExecutiveBoard";
+import { GapEnrollmentPlanner } from "@/components/dashboard/GapEnrollmentPlanner";
+import { CohortReconciliationTable } from "@/components/dashboard/CohortReconciliationTable";
+import type {
+  CohortReconciliationLedger,
+  GapEnrollmentPlan,
+  ReconciliationQualityCheck,
+} from "@/lib/recruitment-planning";
 import type { DashboardTeacher } from "@/lib/workbench";
 import { businessDate, hasStarted } from "@/lib/retention";
 import { OFFER_WITHDRAWN } from "@/lib/offer-withdrawal";
@@ -260,7 +267,7 @@ export default function DashboardPage() {
   const visit = useVisit();
   const [activeViewRole, setActiveViewRole] = useState<RoleKey | null>(null);
   const [hrTab, setHrTab] = useBoardFilter<"todo" | "funnel">("hrTab", ["todo", "funnel"], "todo");
-  const [trainingTab, setTrainingTab] = useBoardFilter<"overview" | "todo">("trainingTab", ["overview", "todo"], "overview");
+  const [trainingTab, setTrainingTab] = useBoardFilter<"overview" | "recruitment" | "todo">("trainingTab", ["overview", "recruitment", "todo"], "overview");
   const [trainerTab, setTrainerTab] = useBoardFilter<"todo" | "overview">("trainerTab", ["todo", "overview"], "todo");
   const [msTab, setMsTab] = useBoardFilter<"overview" | "todo" | "team">("msTab", ["overview", "todo", "team"], "overview");
   const [teachers, setTeachers] = useState<TeacherItem[]>([]);
@@ -360,6 +367,80 @@ export default function DashboardPage() {
     setMsMenteePage(1);
     setHrOnboardPage(1);
   }, [selectedProject]);
+
+  // 招培测算 Tab：师训角色切到该 Tab 时按当前项目空间懒加载（必须在组件顶层声明，不能放进角色分支）。
+  const [recruitmentData, setRecruitmentData] = useState<{
+    gapPlan: GapEnrollmentPlan;
+    ledger: CohortReconciliationLedger;
+    qualityChecks: ReconciliationQualityCheck[];
+  } | null>(null);
+  const [recruitmentLoading, setRecruitmentLoading] = useState(false);
+  const [recruitmentError, setRecruitmentError] = useState<string | null>(null);
+  const [recruitmentAttempt, retryRecruitment] = useState(0);
+  // early return 之前推导当前视角角色，供上方懒加载判断使用（与下方 effectiveRole 同规则）。
+  const guardUserRoles =
+    user && user.roles && user.roles.length > 0 ? user.roles : user ? [user.role] : [];
+  const guardDashboardRoles = guardUserRoles.filter(
+    (r) => !["sys_admin", "new_teacher", "mentor"].includes(r)
+  );
+  const guardRole: RoleKey | null = guardDashboardRoles.length
+    ? activeViewRole && guardDashboardRoles.includes(activeViewRole)
+      ? activeViewRole
+      : guardDashboardRoles[0]
+    : null;
+  const recruitmentRole =
+    (guardRole === "training_lead" || guardRole === "training_specialist") &&
+    can("view_analytics");
+  useEffect(() => {
+    if (!user || !recruitmentRole || trainingTab !== "recruitment") return;
+    const controller = new AbortController();
+    let cancelled = false;
+    setRecruitmentLoading(true);
+    setRecruitmentError(null);
+    const query = new URLSearchParams();
+    if (selectedProject !== "全部") query.set("project", selectedProject);
+    query.set("fiscalYear", businessDate().slice(0, 4));
+    fetch(`/api/recruitment-ledger?${query.toString()}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message =
+            data && typeof data.error === "string" && data.error
+              ? data.error
+              : "招培测算数据加载失败，请稍后重试。";
+          throw new Error(message);
+        }
+        if (!cancelled && data && data.gapPlan && data.ledger) {
+          setRecruitmentData({
+            gapPlan: data.gapPlan as GapEnrollmentPlan,
+            ledger: data.ledger as CohortReconciliationLedger,
+            qualityChecks: Array.isArray(data.qualityChecks)
+              ? (data.qualityChecks as ReconciliationQualityCheck[])
+              : [],
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setRecruitmentError(
+          error instanceof Error && error.message
+            ? error.message
+            : "招培测算数据加载失败，请稍后重试。"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setRecruitmentLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, trainingTab, selectedProject, recruitmentRole, recruitmentAttempt]);
 
   useEffect(() => {
     if (!user) return;
@@ -2003,6 +2084,7 @@ export default function DashboardPage() {
           onChange={setTrainingTab}
           options={[
             { value: "overview", label: "期次概况" },
+            { value: "recruitment", label: "招培测算" },
             { value: "todo", label: "今日待办" },
           ]}
         />
@@ -2069,6 +2151,25 @@ export default function DashboardPage() {
             {renderRiskCard()}
             {renderIncompleteCard(incompleteInScope.filter(onDesk), "preservice")}
           </div>
+        </div>
+        )}
+
+        {trainingTab === "recruitment" && (
+        <div className="space-y-4">
+          <GapEnrollmentPlanner
+            plan={recruitmentData?.gapPlan ?? null}
+            fiscalYear={Number(businessDate().slice(0, 4))}
+            loading={recruitmentLoading}
+            error={recruitmentError}
+            onRetry={() => retryRecruitment((value) => value + 1)}
+          />
+          <CohortReconciliationTable
+            ledger={recruitmentData?.ledger ?? null}
+            qualityChecks={recruitmentData?.qualityChecks ?? []}
+            loading={recruitmentLoading}
+            error={recruitmentError}
+            onRetry={() => retryRecruitment((value) => value + 1)}
+          />
         </div>
         )}
 

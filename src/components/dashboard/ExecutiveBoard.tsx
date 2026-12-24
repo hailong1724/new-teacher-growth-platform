@@ -8,11 +8,18 @@ import { getProjectMascot } from "@/lib/illustrations";
 import { complaintStatus } from "@/lib/quality";
 import { useProjectScope } from "@/components/ProjectScopeContext";
 import { CareerBoard } from "./CareerBoard";
+import { GapEnrollmentPlanner } from "./GapEnrollmentPlanner";
+import { CohortReconciliationTable } from "./CohortReconciliationTable";
 import { useBoardFilter } from "./useBoardFilter";
 import { useVisit } from "./ListVisit";
 import { CoreDataTab, type DashboardOverviewResponse } from "./tabs/CoreDataTab";
 import { FollowUpQueueTab } from "./tabs/FollowUpQueueTab";
 import { StabilityStructureTab } from "./tabs/StabilityStructureTab";
+import type {
+  CohortReconciliationLedger,
+  GapEnrollmentPlan,
+  ReconciliationQualityCheck,
+} from "@/lib/recruitment-planning";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronRight, X, UsersRound, ChartSpline, GraduationCap, MessageSquareWarning, Pencil } from "lucide-react";
@@ -91,7 +98,7 @@ function Curve({ values, comparison, index, choose }: {
   );
 }
 
-export type ExecutiveTab = "core" | "followup" | "stability";
+export type ExecutiveTab = "core" | "recruitment" | "followup" | "stability";
 
 type ExecutiveExtraProps = {
   /** 档案统计说明卡片（置于标题下方）。 */
@@ -195,11 +202,19 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
   const index = Number(point);
   const [detail, setDetail] = useBoardFilter<Metric | "">("executiveMetric", ["", "started", "retention", "regular", "complaints", "gaps"], "");
   const [boardTab, setBoardTab] = useBoardFilter<ExecutiveTab>("executiveTab",
-    ["core", "followup", "stability"], initialTab);
+    ["core", "recruitment", "followup", "stability"], initialTab);
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [overviewAttempt, retryOverview] = useState(0);
+  const [recruitmentData, setRecruitmentData] = useState<{
+    gapPlan: GapEnrollmentPlan;
+    ledger: CohortReconciliationLedger;
+    qualityChecks: ReconciliationQualityCheck[];
+  } | null>(null);
+  const [recruitmentLoading, setRecruitmentLoading] = useState(false);
+  const [recruitmentError, setRecruitmentError] = useState<string | null>(null);
+  const [recruitmentAttempt, retryRecruitment] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -244,6 +259,58 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
       controller.abort();
     };
   }, [project, viewerId, today, overviewAttempt]);
+
+  // 招培测算 Tab 首次进入时再拉取，按项目与年度过滤。
+  useEffect(() => {
+    if (boardTab !== "recruitment") return;
+    const controller = new AbortController();
+    let cancelled = false;
+    setRecruitmentLoading(true);
+    setRecruitmentError(null);
+    const query = new URLSearchParams();
+    if (project && project !== "全部") query.set("project", project);
+    query.set("fiscalYear", String(Number(today.slice(0, 4))));
+    fetch(`/api/recruitment-ledger?${query.toString()}`, {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message =
+            data && typeof data.error === "string" && data.error
+              ? data.error
+              : "招培测算数据加载失败，请稍后重试。";
+          throw new Error(message);
+        }
+        if (!cancelled && data && data.gapPlan && data.ledger) {
+          setRecruitmentData({
+            gapPlan: data.gapPlan as GapEnrollmentPlan,
+            ledger: data.ledger as CohortReconciliationLedger,
+            qualityChecks: Array.isArray(data.qualityChecks)
+              ? (data.qualityChecks as ReconciliationQualityCheck[])
+              : [],
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setRecruitmentError(
+          error instanceof Error && error.message
+            ? error.message
+            : "招培测算数据加载失败，请稍后重试。"
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setRecruitmentLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardTab, project, viewerId, today, recruitmentAttempt]);
   // 曲线上的选中点只是预览；必须点“查看名单”才更换已打开名单的观察期。
   const [rosterDays, setRosterDays] = useBoardFilter("executiveRosterDays", retentionDays.map(String), "90");
   const [subgroup, setSubgroup] = useBoardFilter<RetentionGroup>("executiveRetentionGroup", groups, "sample");
@@ -627,6 +694,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
         size="sm"
         options={[
           { value: "core", label: "核心数据" },
+          { value: "recruitment", label: "招培测算" },
           { value: "followup", label: "待办跟进", badge: trackingBadge ? trackingBadge : undefined },
           { value: "stability", label: "稳定性" },
         ]}
@@ -634,22 +702,24 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
       {boardTab !== "followup" && (
         <FilterToolbar
           right={
-            <>
-              <select
-                aria-label="入职月份"
-                value={month}
-                onChange={(e) => setMonth(e.target.value)}
-                className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
-              >
-                <option value="">全部月份</option>
-                {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（无记录）</option>}
-                {months.map((m) => (
-                  <option key={m} value={m}>
-                    {m} 入职
-                  </option>
-                ))}
-              </select>
-            </>
+            boardTab === "recruitment" ? null : (
+              <>
+                <select
+                  aria-label="入职月份"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="select-refined h-8 !w-auto !px-2.5 !py-0 text-xs font-medium"
+                >
+                  <option value="">全部月份</option>
+                  {emptyMonth && <option value={emptyMonth}>{emptyMonth} 入职（无记录）</option>}
+                  {months.map((m) => (
+                    <option key={m} value={m}>
+                      {m} 入职
+                    </option>
+                  ))}
+                </select>
+              </>
+            )
           }
           onReset={
             month || activePillProject
@@ -701,7 +771,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
           )}
         </FilterToolbar>
       )}
-      {boardTab !== "followup" && emptyMonth && month === emptyMonth &&
+      {boardTab !== "followup" && boardTab !== "recruitment" && emptyMonth && month === emptyMonth &&
         <p role="status" className="text-xs text-secondary">{month} 暂无入职记录</p>}
       {boardTab === "core" && <>
       <CompactStatStrip ariaLabel="核心人数总览" items={tenureItems} />
@@ -829,6 +899,26 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
         </>
       )}
       </>}
+      {boardTab === "recruitment" && (
+        <div className="space-y-4">
+          <GapEnrollmentPlanner
+            plan={recruitmentData?.gapPlan ?? null}
+            fiscalYear={fiscalYear}
+            loading={recruitmentLoading}
+            error={recruitmentError}
+            onRetry={() => retryRecruitment((value) => value + 1)}
+            canEditTargets={canEditTargets}
+            onOpenTargetModal={() => openTargetModal()}
+          />
+          <CohortReconciliationTable
+            ledger={recruitmentData?.ledger ?? null}
+            qualityChecks={recruitmentData?.qualityChecks ?? []}
+            loading={recruitmentLoading}
+            error={recruitmentError}
+            onRetry={() => retryRecruitment((value) => value + 1)}
+          />
+        </div>
+      )}
       {boardTab === "followup" && (
         <FollowUpQueueTab
           teachers={teachers}
