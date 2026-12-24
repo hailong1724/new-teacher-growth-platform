@@ -2252,6 +2252,173 @@ function PreServiceDesk() {
     },
   ];
 
+  const cohortModal = (
+    <ModalPortal open={cohortModalOpen} onClose={() => { if (!savingCohort && !readingList) setCohortModalOpen(false); }}>
+      <form onSubmit={handleSaveCohort} className="space-y-4">
+        <h2 className="text-lg font-extrabold">
+          {editingCohortId ? "编辑批次" : "增加批次"}
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">批次名称 *</label>
+            <input
+              aria-label="批次名称"
+              required
+              value={cohortForm.name}
+              onChange={(e) => setCohortForm({ ...cohortForm, name: e.target.value })}
+              placeholder="如 FY27Q3-二期"
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <SelectField
+            label="培养方案模板 *"
+            disabled={frozenRules || savingCohort}
+            value={cohortForm.templateId}
+            onChange={(e) => {
+              const tpl = templates.find((x) => x.id === e.target.value);
+              setCohortForm({
+                ...cohortForm,
+                templateId: e.target.value,
+                pointsThreshold: tpl ? tpl.pointsThreshold : cohortForm.pointsThreshold,
+              });
+            }}
+          >
+            {!editingCohort?.templateId && <option value="" disabled>{editingCohort ? "默认标准版" : "请选择启用中的培养方案"}</option>}
+            {templates.filter(t => t.isActive || t.id === editingCohort?.templateId).map((t) => (
+              <option key={t.id} value={t.id} disabled={!t.isActive}>
+                {t.name}{!t.isActive && "（已停用）"}
+              </option>
+            ))}
+          </SelectField>
+          <SelectField
+            label="开班模式"
+            value={cohortForm.mode}
+            onChange={(e) =>
+              setCohortForm({ ...cohortForm, mode: e.target.value as "multi" | "single" })
+            }
+          >
+            <option value="multi">多项目合营（通识+分科）</option>
+            <option value="single">单项目直通 / 专班</option>
+          </SelectField>
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">本期门槛积分（免卡填 0）</label>
+            <input
+              type="number"
+              min={0}
+              max={Math.max(200, editingCohort?.pointsThreshold ?? 0)}
+              disabled={frozenRules || savingCohort}
+              value={cohortForm.pointsThreshold}
+              onChange={(e) =>
+                setCohortForm({ ...cohortForm, pointsThreshold: Number(e.target.value) })
+              }
+              className="input-refined w-full h-11 px-3 text-sm font-semibold"
+            />
+          </div>
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">开始日期</label>
+            <input
+              type="date"
+              aria-label="开始日期" required={!editingCohort}
+              value={cohortForm.startDate}
+              onChange={(e) => setCohortForm({ ...cohortForm, startDate: e.target.value })}
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">结营日期</label>
+            <input
+              type="date"
+              aria-label="结营日期" required={!editingCohort}
+              value={cohortForm.endDate}
+              onChange={(e) => setCohortForm({ ...cohortForm, endDate: e.target.value })}
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">师训运营负责人</label>
+            <input
+              aria-label="师训运营负责人" placeholder="待确认"
+              value={cohortForm.opsOwnerName}
+              onChange={(e) => setCohortForm({ ...cohortForm, opsOwnerName: e.target.value })}
+              className="input-refined w-full px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-secondary mb-1 block font-semibold">培训师原记录（仅供核对）</label>
+            <p className="text-xs leading-5 text-secondary wrap-anywhere">
+              {cohortForm.leadTrainersText && <span className="block">{cohortForm.leadTrainersText}（历史资料）</span>}
+              请在「学员分班」按每位新师安排本期培训师，原记录不会自动沿用。
+            </p>
+          </div>
+        </div>
+        {frozenRules && <p className="surface-subtle rounded-xl p-3 text-xs text-secondary">
+          本期已使用或已锁定，不能改培养方案和门槛。新标准请用于新期次。
+        </p>}
+        <div className="text-xs space-y-1.5">
+          <label className="text-secondary block font-semibold">培养科目</label>
+          <div className="flex flex-wrap gap-2">
+            {projects.map((p) => {
+              const checked = cohortForm.projects.includes(p);
+              return (
+                <TactileCheckbox
+                  key={p}
+                  checked={checked}
+                  onChange={() =>
+                    setCohortForm({
+                      ...cohortForm,
+                      projects: checked
+                        ? cohortForm.projects.filter((x) => x !== p)
+                        : [...cohortForm.projects, p],
+                    })
+                  }
+                  label={p}
+                  className="surface-subtle rounded-lg border border-(--border-subtle) px-2.5 py-1"
+                />
+              );
+            })}
+          </div>
+        </div>
+        <SelectField label="培养状态" value={initialStatus}
+          disabled={!!editingCohort && editingCohort.status !== "未开始"}
+          onChange={e => { setInitialStatus(e.target.value); setImportIds([]); }}>
+          <option>未开始</option><option>进行中</option>
+          {((!editingCohort && canException) || editingCohort?.status === "已结营") && <option>已结营</option>}
+        </SelectField>
+        {initialStatus === "进行中" ? (
+          <fieldset className="space-y-2 text-xs" disabled={readingList || savingCohort}>
+            <legend className="font-bold">导入学员名单（已选 {importIds.length} 人）</legend>
+            <p className="text-secondary">Excel 或 CSV 第一列填写待分班学员编号或姓名，重名请用编号。</p>
+            <input aria-label="导入学员名单" type="file" accept=".xlsx,.csv" className="w-full file:mr-2 file:rounded-lg file:bg-(--brand-soft) file:p-2"
+              onChange={e => { const file = e.target.files?.[0]; if (file) void readList(file); e.target.value = ""; }} />
+            <div className="grid max-h-36 gap-2 overflow-auto sm:grid-cols-2">
+              {eligibleCandidates.map(t => <label key={t.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={importIds.includes(t.id)} onChange={e =>
+                  setImportIds(e.target.checked ? [...importIds,t.id] : importIds.filter(id => id !== t.id))} />
+                {t.name} · {t.project} {t.candidateCode}
+              </label>)}
+              {!eligibleCandidates.length && <span>暂无匹配科目的待分班学员</span>}
+            </div>
+            {importIds.length > 0 && <button type="button" onClick={() => setImportIds([])}>清空选择</button>}
+          </fieldset>
+        ) : initialStatus === "未开始" && <p className="text-xs text-secondary">开营时可导入学员名单。</p>}
+        {cohortError && <p role="alert" className="surface-danger-soft rounded-lg p-3 text-sm">{cohortError}</p>}
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            disabled={savingCohort}
+            onClick={() => { if (!readingList) setCohortModalOpen(false); }}
+            className="btn-secondary px-4 py-2 rounded-xl text-xs"
+          >
+            取消
+          </button>
+          <button type="submit" disabled={savingCohort || readingList} className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer">
+            {savingCohort ? "保存中…" : "保存期次"}
+          </button>
+        </div>
+      </form>
+    </ModalPortal>
+  );
+
   if (!activeBatch) {
     return (
       <StandardListPage
@@ -2288,6 +2455,7 @@ function PreServiceDesk() {
           onPhaseFilterChange={setPhaseFilter}
           onEnterBatch={enterBatch}
         />
+        {cohortModal}
       </StandardListPage>
     );
   }
@@ -4646,171 +4814,7 @@ function PreServiceDesk() {
         )}
       </ModalPortal>
 
-      {/* Cohort Create / Edit Modal */}
-      <ModalPortal open={cohortModalOpen} onClose={() => { if (!savingCohort && !readingList) setCohortModalOpen(false); }}>
-        <form onSubmit={handleSaveCohort} className="space-y-4">
-          <h2 className="text-lg font-extrabold">
-            {editingCohortId ? "编辑批次" : "增加批次"}
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">批次名称 *</label>
-              <input
-                aria-label="批次名称"
-                required
-                value={cohortForm.name}
-                onChange={(e) => setCohortForm({ ...cohortForm, name: e.target.value })}
-                placeholder="如 FY27Q3-二期"
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <SelectField
-              label="培养方案模板 *"
-              disabled={frozenRules || savingCohort}
-              value={cohortForm.templateId}
-              onChange={(e) => {
-                const tpl = templates.find((x) => x.id === e.target.value);
-                setCohortForm({
-                  ...cohortForm,
-                  templateId: e.target.value,
-                  pointsThreshold: tpl ? tpl.pointsThreshold : cohortForm.pointsThreshold,
-                });
-              }}
-            >
-              {!editingCohort?.templateId && <option value="" disabled>{editingCohort ? "默认标准版" : "请选择启用中的培养方案"}</option>}
-              {templates.filter(t => t.isActive || t.id === editingCohort?.templateId).map((t) => (
-                <option key={t.id} value={t.id} disabled={!t.isActive}>
-                  {t.name}{!t.isActive && "（已停用）"}
-                </option>
-              ))}
-            </SelectField>
-            <SelectField
-              label="开班模式"
-              value={cohortForm.mode}
-              onChange={(e) =>
-                setCohortForm({ ...cohortForm, mode: e.target.value as "multi" | "single" })
-              }
-            >
-              <option value="multi">多项目合营（通识+分科）</option>
-              <option value="single">单项目直通 / 专班</option>
-            </SelectField>
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">本期门槛积分（免卡填 0）</label>
-              <input
-                type="number"
-                min={0}
-                max={Math.max(200, editingCohort?.pointsThreshold ?? 0)}
-                disabled={frozenRules || savingCohort}
-                value={cohortForm.pointsThreshold}
-                onChange={(e) =>
-                  setCohortForm({ ...cohortForm, pointsThreshold: Number(e.target.value) })
-                }
-                className="input-refined w-full h-11 px-3 text-sm font-semibold"
-              />
-            </div>
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">开始日期</label>
-              <input
-                type="date"
-                aria-label="开始日期" required={!editingCohort}
-                value={cohortForm.startDate}
-                onChange={(e) => setCohortForm({ ...cohortForm, startDate: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">结营日期</label>
-              <input
-                type="date"
-                aria-label="结营日期" required={!editingCohort}
-                value={cohortForm.endDate}
-                onChange={(e) => setCohortForm({ ...cohortForm, endDate: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">师训运营负责人</label>
-              <input
-                aria-label="师训运营负责人" placeholder="待确认"
-                value={cohortForm.opsOwnerName}
-                onChange={(e) => setCohortForm({ ...cohortForm, opsOwnerName: e.target.value })}
-                className="input-refined w-full px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="text-secondary mb-1 block font-semibold">培训师原记录（仅供核对）</label>
-              <p className="text-xs leading-5 text-secondary wrap-anywhere">
-                {cohortForm.leadTrainersText && <span className="block">{cohortForm.leadTrainersText}（历史资料）</span>}
-                请在「学员分班」按每位新师安排本期培训师，原记录不会自动沿用。
-              </p>
-            </div>
-          </div>
-          {frozenRules && <p className="surface-subtle rounded-xl p-3 text-xs text-secondary">
-            本期已使用或已锁定，不能改培养方案和门槛。新标准请用于新期次。
-          </p>}
-          <div className="text-xs space-y-1.5">
-            <label className="text-secondary block font-semibold">培养科目</label>
-            <div className="flex flex-wrap gap-2">
-              {projects.map((p) => {
-                const checked = cohortForm.projects.includes(p);
-                return (
-                  <TactileCheckbox
-                    key={p}
-                    checked={checked}
-                    onChange={() =>
-                      setCohortForm({
-                        ...cohortForm,
-                        projects: checked
-                          ? cohortForm.projects.filter((x) => x !== p)
-                          : [...cohortForm.projects, p],
-                      })
-                    }
-                    label={p}
-                    className="surface-subtle rounded-lg border border-(--border-subtle) px-2.5 py-1"
-                  />
-                );
-              })}
-            </div>
-          </div>
-          <SelectField label="培养状态" value={initialStatus}
-            disabled={!!editingCohort && editingCohort.status !== "未开始"}
-            onChange={e => { setInitialStatus(e.target.value); setImportIds([]); }}>
-            <option>未开始</option><option>进行中</option>
-            {((!editingCohort && canException) || editingCohort?.status === "已结营") && <option>已结营</option>}
-          </SelectField>
-          {initialStatus === "进行中" ? (
-            <fieldset className="space-y-2 text-xs" disabled={readingList || savingCohort}>
-              <legend className="font-bold">导入学员名单（已选 {importIds.length} 人）</legend>
-              <p className="text-secondary">Excel 或 CSV 第一列填写待分班学员编号或姓名，重名请用编号。</p>
-              <input aria-label="导入学员名单" type="file" accept=".xlsx,.csv" className="w-full file:mr-2 file:rounded-lg file:bg-(--brand-soft) file:p-2"
-                onChange={e => { const file = e.target.files?.[0]; if (file) void readList(file); e.target.value = ""; }} />
-              <div className="grid max-h-36 gap-2 overflow-auto sm:grid-cols-2">
-                {eligibleCandidates.map(t => <label key={t.id} className="flex items-center gap-2">
-                  <input type="checkbox" checked={importIds.includes(t.id)} onChange={e =>
-                    setImportIds(e.target.checked ? [...importIds,t.id] : importIds.filter(id => id !== t.id))} />
-                  {t.name} · {t.project} {t.candidateCode}
-                </label>)}
-                {!eligibleCandidates.length && <span>暂无匹配科目的待分班学员</span>}
-              </div>
-              {importIds.length > 0 && <button type="button" onClick={() => setImportIds([])}>清空选择</button>}
-            </fieldset>
-          ) : initialStatus === "未开始" && <p className="text-xs text-secondary">开营时可导入学员名单。</p>}
-          {cohortError && <p role="alert" className="surface-danger-soft rounded-lg p-3 text-sm">{cohortError}</p>}
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={savingCohort}
-              onClick={() => { if (!readingList) setCohortModalOpen(false); }}
-              className="btn-secondary px-4 py-2 rounded-xl text-xs"
-            >
-              取消
-            </button>
-            <button type="submit" disabled={savingCohort || readingList} className="btn-primary-glow px-5 py-2 rounded-xl text-xs font-bold cursor-pointer">
-              {savingCohort ? "保存中…" : "保存期次"}
-            </button>
-          </div>
-        </form>
-      </ModalPortal>
+      {cohortModal}
 
       {/* Template Create / Edit Modal */}
       <ModalPortal open={tplModalOpen} onClose={() => { if (!templateBusy.current) setTplModalOpen(false); }}>
