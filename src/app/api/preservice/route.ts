@@ -8,6 +8,11 @@ import { isCalendarDate } from "@/lib/retention";
 import type { Prisma, PreServiceEnrollment } from "@prisma/client";
 import { scoreEntryInclude } from "@/lib/final-exam-score";
 import { trainingEvidence } from "@/lib/preservice-evidence";
+import {
+  parseReadinessOverride,
+  readinessConfigId,
+  resolvePreserviceReadiness,
+} from "@/lib/preservice-readiness";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import {
@@ -271,6 +276,16 @@ export async function GET(req: NextRequest) {
         include: {
           cohort: { include: { template: true } },
           preService: true,
+          assessment: {
+            select: {
+              interviewPdfName: true,
+              firstInterviewer: true,
+              gpiPdfName: true,
+              gpiRecommendation: true,
+              gpiBaseScore: true,
+            },
+          },
+          _count: { select: { submissions: true } },
           enrollments: {
             include: { cohort: { include: { template: true } } },
             orderBy: { round: "desc" },
@@ -342,6 +357,48 @@ export async function GET(req: NextRequest) {
     const protectedRules = new Set(userHasPermission(user,"manage_cohorts") ? await cohortTraceIds(prisma) : []);
     const accessibleTeachers = allTeachers.filter(trainingView);
     const pendingCandidates = pendingRaw.filter(trainingView);
+
+    // 材料核验只读取三项评估的最少字段推导布尔值，原始评估与计数不得下发给前端。
+    const activeEnrollmentFor = (teacher: (typeof accessibleTeachers)[number]) =>
+      (teacher.cohortId
+        ? teacher.enrollments.find(
+            (e) => e.cohortId === teacher.cohortId && e.round === (teacher.trainingRound || 1)
+          )
+        : undefined) ?? teacher.enrollments[0];
+    const activeEnrollmentIds = Array.from(new Set(
+      accessibleTeachers
+        .map((t) => activeEnrollmentFor(t)?.id)
+        .filter((id): id is string => Boolean(id))
+    ));
+    const readinessConfigs = activeEnrollmentIds.length
+      ? await prisma.systemConfig.findMany({
+          where: { id: { in: activeEnrollmentIds.map(readinessConfigId) } },
+          select: { id: true, teachingResourcesJson: true },
+        })
+      : [];
+    const readinessOverrides = new Map(
+      readinessConfigs.map(
+        (config) => [config.id, parseReadinessOverride(config.teachingResourcesJson)] as const
+      )
+    );
+    const teacherWithReadiness = (t: (typeof accessibleTeachers)[number]) => {
+      const enrollment = activeEnrollmentFor(t);
+      const readiness = resolvePreserviceReadiness({
+        assessment: t.assessment,
+        submissionCount: t._count?.submissions ?? 0,
+        totalPoints: enrollment?.totalPoints ?? 0,
+        override: enrollment
+          ? readinessOverrides.get(readinessConfigId(enrollment.id)) ?? null
+          : null,
+      });
+      const { assessment: _assessment, _count: _count, ...profile } = t;
+      return {
+        ...selfTeacherProfile(user, profile),
+        activeEnrollmentId: enrollment?.id ?? null,
+        readiness,
+      };
+    };
+
     const activityForViewer = <T extends (typeof submissions)[number] | (typeof leaveRequests)[number]>(items: T[]) =>
       items.filter(item => trainingView(item.teacher)).map(({teacher, enrollment, ...item}) => ({
         ...item,
@@ -365,7 +422,7 @@ export async function GET(req: NextRequest) {
         ...t,
         items: parsePreServiceTemplateItems(t.itemsJson, []),
       })),
-      teachers: accessibleTeachers.map(t => selfTeacherProfile(user, t)),
+      teachers: accessibleTeachers.map(teacherWithReadiness),
       pendingCandidates: pendingCandidates.map(t => selfTeacherProfile(user, t)),
       submissions: activityForViewer(submissions),
       leaveRequests: activityForViewer(leaveRequests),
@@ -779,7 +836,107 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. 班期分班、撤回与异动管理
+    // 3. 开营材料齐备核验（培训管理员可逐项纠正，仅保存在独立配置记录）
+    if (action === "toggle_readiness") {
+      if (
+        !userHasPermission(user, "manage_cohorts") &&
+        !userHasPermission(user, "manage_teachers")
+      ) {
+        return NextResponse.json({ error: "无权修改材料核验状态" }, { status: 403 });
+      }
+      const teacherId = typeof body.teacherId === "string" ? body.teacherId.trim() : "";
+      if (!teacherId) return NextResponse.json({ error: "缺少学员" }, { status: 400 });
+      if (user.teacherProfileId && user.teacherProfileId === teacherId) {
+        return NextResponse.json({ error: "不能修改自己的材料核验状态" }, { status: 403 });
+      }
+      const field = body.field;
+      if (
+        (field !== "applyForm" && field !== "gpi" && field !== "material") ||
+        typeof body.value !== "boolean"
+      ) {
+        return NextResponse.json({ error: "材料核验参数不完整" }, { status: 400 });
+      }
+
+      const teacher = await prisma.teacherProfile.findUnique({
+        where: { id: teacherId },
+        include: {
+          assessment: {
+            select: {
+              interviewPdfName: true,
+              firstInterviewer: true,
+              gpiPdfName: true,
+              gpiRecommendation: true,
+              gpiBaseScore: true,
+            },
+          },
+          _count: { select: { submissions: true } },
+        },
+      });
+      if (!teacher) {
+        return NextResponse.json({ error: "学员档案不存在" }, { status: 404 });
+      }
+      if (
+        !canAccessTeacher(user, teacher) ||
+        !(
+          permitsProject(user, "manage_cohorts", teacher.project) ||
+          permitsProject(user, "manage_teachers", teacher.project)
+        )
+      ) {
+        return NextResponse.json({ error: "无权修改该学员的材料核验状态" }, { status: 403 });
+      }
+
+      const requestedEnrollmentId =
+        typeof body.enrollmentId === "string" ? body.enrollmentId.trim() : "";
+      const enrollment = requestedEnrollmentId
+        ? await prisma.preServiceEnrollment.findUnique({ where: { id: requestedEnrollmentId } })
+        : teacher.cohortId
+          ? await prisma.preServiceEnrollment.findUnique({
+              where: {
+                uniqueKey: `${teacher.id}_${teacher.cohortId}_${teacher.trainingRound || 1}`,
+              },
+            })
+          : null;
+      if (requestedEnrollmentId && enrollment?.teacherId !== teacher.id) {
+        return NextResponse.json({ error: "报名记录不存在或无权操作" }, { status: 404 });
+      }
+      if (!enrollment) {
+        return NextResponse.json(
+          { error: "当前学员暂无对应期次报名记录，无法保存材料核验状态" },
+          { status: 409 }
+        );
+      }
+
+      const configId = readinessConfigId(enrollment.id);
+      const existing = await prisma.systemConfig.findUnique({
+        where: { id: configId },
+        select: { teachingResourcesJson: true },
+      });
+      const override = {
+        ...parseReadinessOverride(existing?.teachingResourcesJson),
+        [field]: body.value,
+        updatedBy: user.name,
+        updatedAt: new Date().toISOString(),
+      };
+      const serialized = JSON.stringify(override);
+      await prisma.systemConfig.upsert({
+        where: { id: configId },
+        update: { teachingResourcesJson: serialized },
+        create: { id: configId, teachingResourcesJson: serialized },
+      });
+
+      return NextResponse.json({
+        success: true,
+        enrollmentId: enrollment.id,
+        readiness: resolvePreserviceReadiness({
+          assessment: teacher.assessment,
+          submissionCount: teacher._count?.submissions ?? 0,
+          totalPoints: enrollment.totalPoints,
+          override,
+        }),
+      });
+    }
+
+    // 4. 班期分班、撤回与异动管理
     if (
       !userHasPermission(user, "manage_cohorts") &&
       !userHasPermission(user, "approve_preservice_exception")

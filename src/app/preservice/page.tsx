@@ -14,6 +14,15 @@ import {
   summarizePreserviceReadiness,
   type CohortLikeWithThreshold,
 } from "@/lib/preservice-ops";
+import {
+  applyTrainerEvalLevel,
+  extractTrainerEvalLevel,
+  summarizeMissingReadiness,
+  TRAINER_QUICK_LEVELS,
+  type PreserviceReadiness,
+  type ReadinessKey,
+  type TrainerQuickLevel,
+} from "@/lib/preservice-readiness";
 import { CohortStatusDialog } from "./CohortStatusDialog";
 import { TrainerAssignments, type Roster } from "./TrainerAssignments";
 import { primaryLabel, reflectionDay, useTrainerRead } from "./useTrainerRead";
@@ -125,6 +134,8 @@ interface ScoreRow {
   stage: string;
   trainingRound: number;
   cohortId: string | null;
+  enrollmentId: string | null;
+  readiness: PreserviceReadiness;
   specialExamOverride: boolean;
   scores: Record<string, number>;
   totalPoints: number;
@@ -242,6 +253,7 @@ type ScoringFilter =
   | "unverified"
   | "below"
   | "missing_subject"
+  | "missing_materials"
   | "eligible"
   | "dropped";
 type EnrollmentStatusFilter = "all" | "active" | "dropped";
@@ -256,6 +268,7 @@ const SCORING_FILTER_OPTIONS: ReadonlyArray<{ value: ScoringFilter; label: strin
   { value: "unverified", label: "待核验分" },
   { value: "below", label: "低于门槛" },
   { value: "missing_subject", label: "缺功底测" },
+  { value: "missing_materials", label: "材料待补" },
   { value: "eligible", label: "已具资格" },
   { value: "dropped", label: "已结束未通过" },
 ];
@@ -309,6 +322,130 @@ function formatDayHint(day: string): string {
   return matched ? `第 ${Number(matched[1])} 天` : day;
 }
 
+const EMPTY_READINESS: PreserviceReadiness = {
+  applyForm: false,
+  gpi: false,
+  material: false,
+  applyFormManual: false,
+  gpiManual: false,
+  materialManual: false,
+  readyCount: 0,
+  totalCount: 3,
+  isComplete: false,
+};
+
+const READINESS_CHIPS: ReadonlyArray<{ key: ReadinessKey; mark: string; name: string }> = [
+  { key: "applyForm", mark: "表", name: "申请表" },
+  { key: "gpi", mark: "测", name: "性格测评" },
+  { key: "material", mark: "料", name: "开营物料" },
+];
+
+const TRAINER_LEVEL_ACTIVE_CLASS: Record<TrainerQuickLevel, string> = {
+  优秀: "surface-growth-soft border-(--growth-border) text-(--growth-text)",
+  合格: "surface-brand-soft border-(--brand-soft-border) text-brand",
+  不合格: "surface-warm-soft border-(--warm-border) text-(--warm-text)",
+};
+
+function ReadinessChips({
+  readiness,
+  editable,
+  onToggle,
+}: {
+  readiness: PreserviceReadiness;
+  editable: boolean;
+  onToggle?: (field: ReadinessKey) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {READINESS_CHIPS.map((chip) => {
+        const done = readiness[chip.key];
+        const title = `${chip.name} · ${done ? "已齐" : "待补"}${editable ? " · 点击切换" : ""}`;
+        const tone = done
+          ? "surface-growth-soft border-(--growth-border) text-(--growth-text)"
+          : "surface-warm-soft border-(--warm-border) text-(--warm-text)";
+        const className = `inline-flex h-5 w-5 items-center justify-center rounded-md border text-[10px] font-bold leading-none ${tone}`;
+        if (!editable) {
+          return (
+            <span key={chip.key} title={title} className={className}>
+              {chip.mark}
+            </span>
+          );
+        }
+        return (
+          <button
+            key={chip.key}
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-pressed={done}
+            onClick={() => onToggle?.(chip.key)}
+            className={`${className} cursor-pointer transition-opacity hover:opacity-80`}
+          >
+            {chip.mark}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function TrainerEvalQuickLevels({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (level: TrainerQuickLevel) => void;
+}) {
+  const activeLevel = extractTrainerEvalLevel(value);
+  return (
+    <div className="flex items-center gap-1">
+      {TRAINER_QUICK_LEVELS.map((level) => {
+        const active = activeLevel === level;
+        return (
+          <button
+            key={level}
+            type="button"
+            disabled={disabled}
+            aria-pressed={active}
+            onClick={() => onChange(level)}
+            className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              active
+                ? TRAINER_LEVEL_ACTIVE_CLASS[level]
+                : "border-(--border-subtle) bg-(--surface-card) text-secondary hover:bg-(--surface-hover)"
+            } ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+          >
+            {level}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function withReadiness(
+  base: PreserviceReadiness,
+  field: ReadinessKey,
+  value: boolean
+): PreserviceReadiness {
+  const applyForm = field === "applyForm" ? value : base.applyForm;
+  const gpi = field === "gpi" ? value : base.gpi;
+  const material = field === "material" ? value : base.material;
+  const readyCount = Number(applyForm) + Number(gpi) + Number(material);
+  return {
+    ...base,
+    applyForm,
+    gpi,
+    material,
+    applyFormManual: base.applyFormManual || field === "applyForm",
+    gpiManual: base.gpiManual || field === "gpi",
+    materialManual: base.materialManual || field === "material",
+    readyCount,
+    isComplete: readyCount === 3,
+  };
+}
+
 export default function PreServicePage() {
   return <React.Suspense fallback={<p className="p-6 text-sm text-secondary">正在加载工作台…</p>}>
     <PreServiceDesk/>
@@ -319,6 +456,7 @@ function PreServiceDesk() {
   const { user, can, hasRole } = useAuth();
   const canScore = can("score_preservice");
   const canExport = can("export_reports");
+  const canToggleReadiness = user ? can("manage_cohorts") || can("manage_teachers") : false;
   const [exporting, setExporting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ kind: "cohort" | "template"; id: string; name: string } | null>(null);
   const [deleteError, setDeleteError] = useState("");
@@ -651,10 +789,13 @@ function PreServiceDesk() {
         stage: string;
         trainingRound: number;
         cohortId: string | null;
+        activeEnrollmentId?: string | null;
+        readiness?: PreserviceReadiness;
         specialExamOverride?: boolean;
         cohort?: { template?: { itemsJson?: string } | null } | null;
         preService: Record<string, unknown> | null;
         enrollments?: Array<{
+          id: string;
           cohortId: string;
           round: number;
           scoresJson: string;
@@ -697,6 +838,8 @@ function PreServiceDesk() {
           stage: t.stage,
           trainingRound: curRound,
           cohortId: t.cohortId,
+          enrollmentId: t.activeEnrollmentId ?? activeEnr?.id ?? null,
+          readiness: t.readiness ?? EMPTY_READINESS,
           specialExamOverride: Boolean(t.specialExamOverride && activeEnr?.overrideReason?.trim()),
           currentScores: !!activeEnr && tplItems.length > 0 && tplItems.every(item => enrScores[item.code] !== undefined),
           scores: mergedScores,
@@ -970,6 +1113,52 @@ function PreServiceDesk() {
     );
   };
 
+  const toggleReadiness = async (row: ScoreRow, field: ReadinessKey) => {
+    if (!canToggleReadiness || !row.enrollmentId) return;
+    const previous = row.readiness;
+    const value = !previous[field];
+    const applyReadiness = (readiness: PreserviceReadiness) => {
+      setRows((prev) =>
+        prev.map((r) =>
+          r.teacherId === row.teacherId ? { ...r, readiness } : r
+        )
+      );
+    };
+    applyReadiness(withReadiness(previous, field, value));
+    try {
+      const response = await fetch("/api/preservice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "toggle_readiness",
+          teacherId: row.teacherId,
+          enrollmentId: row.enrollmentId,
+          field,
+          value,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: unknown;
+        readiness?: PreserviceReadiness;
+      };
+      if (!response.ok) {
+        throw new Error(
+          typeof data.error === "string" && data.error
+            ? data.error
+            : "材料核验状态保存失败，请重试"
+        );
+      }
+      if (data.readiness) applyReadiness(data.readiness);
+    } catch (error) {
+      applyReadiness(previous);
+      setErr(
+        error instanceof Error && error.message
+          ? error.message
+          : "材料核验状态保存失败，请重试"
+      );
+    }
+  };
+
   const handleGridKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,
     col: string
@@ -1063,6 +1252,11 @@ function PreServiceDesk() {
     );
   };
   const readiness = summarizePreserviceReadiness(filteredRows, cohortMap);
+  const missingReadiness = summarizeMissingReadiness(
+    filteredRows
+      .filter((r) => r.stage === "职前培训中")
+      .map((r) => ({ name: r.name, stage: r.stage, readiness: r.readiness }))
+  );
 
   const scoringQuery = scoringSearch.trim().toLowerCase();
   const scoringRows = filteredRows.filter((r) => {
@@ -1084,6 +1278,8 @@ function PreServiceDesk() {
         return rowBelowThreshold(r);
       case "missing_subject":
         return r.stage === "职前培训中" && (r.subjectTestScore === "" || r.subjectTestScore == null);
+      case "missing_materials":
+        return !r.readiness.isComplete;
       case "eligible":
         return rowEligible(r);
       case "dropped":
@@ -2034,6 +2230,49 @@ function PreServiceDesk() {
                 label={`达标 ${readiness.eligibleCount}/${readiness.totalInCamp}`}
               />
             )}
+            {activeTab === "scoring" && missingReadiness.missingCount > 0 && (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={scoringFilter === "missing_materials"}
+                  title="只看材料未齐学员"
+                  onClick={() => {
+                    setScoringFilter((current) =>
+                      current === "missing_materials" ? "all" : "missing_materials"
+                    );
+                    setScoringPage(1);
+                  }}
+                  className={`inline-flex h-6 cursor-pointer items-center rounded-full border px-2 text-[11px] font-bold tabular-nums transition-colors ${
+                    scoringFilter === "missing_materials"
+                      ? "surface-warm-soft border-(--warm-border) text-(--warm-text)"
+                      : "surface-subtle border-(--border-subtle) text-secondary hover:bg-(--surface-hover)"
+                  }`}
+                >
+                  缺材料 {missingReadiness.missingCount}
+                </button>
+                <InfoTip
+                  label="查看缺材料名单"
+                  content={
+                    <div className="space-y-1.5 text-left">
+                      {[
+                        { label: "缺申请表", names: missingReadiness.missingApplyFormNames },
+                        { label: "缺性格测评", names: missingReadiness.missingGpiNames },
+                        { label: "缺物料", names: missingReadiness.missingMaterialNames },
+                      ].map((group) =>
+                        group.names.length > 0 ? (
+                          <p key={group.label}>
+                            <span className="font-bold">
+                              {group.label}（{group.names.length}）：
+                            </span>
+                            {group.names.join("、")}
+                          </p>
+                        ) : null
+                      )}
+                    </div>
+                  }
+                />
+              </>
+            )}
           </>
         ),
         actions: (
@@ -2385,18 +2624,19 @@ function PreServiceDesk() {
           <table className="w-full table-fixed text-left text-xs border-collapse max-lg:block">
             <thead className="max-lg:sr-only">
               <tr className="border-b border-(--border-subtle) surface-subtle text-secondary font-bold">
-                <th className="py-2.5 px-3 w-[17%]">学员</th>
-                <th className="py-2.5 px-3 w-[16%]">积分</th>
-                <th className="py-2.5 px-3 w-[10%]">功底测</th>
-                <th className="py-2.5 px-3 w-[23%]">带教摘要</th>
-                <th className="py-2.5 px-3 w-[20%]">观察</th>
+                <th className="py-2.5 px-3 w-[15%]">学员</th>
+                <th className="py-2.5 px-3 w-[8%]">材料</th>
+                <th className="py-2.5 px-3 w-[15%]">积分</th>
+                <th className="py-2.5 px-3 w-[9%]">功底测</th>
+                <th className="py-2.5 px-3 w-[21%]">带教摘要</th>
+                <th className="py-2.5 px-3 w-[18%]">观察</th>
                 <th className="py-2.5 px-3 w-[14%]">操作</th>
               </tr>
             </thead>
             <tbody className="max-lg:block max-lg:[&>tr]:block max-lg:[&>tr>td]:block divide-y divide-(--border-subtle)">
               {scoringRows.length === 0 ? (
                 <tr>
-                  <td colSpan={6}>
+                  <td colSpan={7}>
                     <EmptyState
                       illustration="garden"
                       title="暂无学员"
@@ -2408,7 +2648,7 @@ function PreServiceDesk() {
                   <React.Fragment key={section.key}>
                     {groupBy !== "none" && (
                       <tr>
-                        <td colSpan={6}>
+                        <td colSpan={7}>
                           <GroupHeader kind={groupBy} title={section.label} count={section.items.length}
                             mode={section.mode} status={section.status} />
                         </td>
@@ -2439,12 +2679,30 @@ function PreServiceDesk() {
                                 <CohortBadge kind="preservice" name={rowCohort?.name} mode={rowCohort?.mode} size="xs"
                                   className="max-w-full !whitespace-normal break-all" />
                               </div>
-                              第{r.trainingRound}轮
+                              <span className="inline-flex items-center gap-1">
+                                第{r.trainingRound}轮
+                                {r.trainingRound >= 2 && (
+                                  <StatusBadge
+                                    tone="brand"
+                                    label="二培"
+                                    className="!px-1.5 !py-0 text-[10px]"
+                                  />
+                                )}
+                              </span>
                               {primaryFor(r)}
                             </div>
                             {r.stage === "职前淘汰" && (
                               <StatusBadge tone="danger" label="未通过" className="mt-1" />
                             )}
+                          </td>
+
+                          <td className="py-2.5 px-3">
+                            <div className="mb-1 text-muted lg:hidden">材料</div>
+                            <ReadinessChips
+                              readiness={r.readiness}
+                              editable={Boolean(canToggleReadiness && r.enrollmentId)}
+                              onToggle={(field) => void toggleReadiness(r, field)}
+                            />
                           </td>
 
                           <td className="py-2.5 px-3">
@@ -2578,6 +2836,7 @@ function PreServiceDesk() {
                         />
                       </th>
                       <th className="py-2.5 px-3 min-w-[190px]">学员</th>
+                      <th className="py-2.5 px-2 text-center whitespace-nowrap">材料</th>
                       {activeTemplateItems.map((item) => (
                         <th key={item.code} className="py-2.5 px-2 text-center whitespace-nowrap">
                           <span className="block">{item.label}</span>
@@ -2594,7 +2853,7 @@ function PreServiceDesk() {
                   <tbody className="divide-y divide-(--border-subtle)">
                     {scoringRows.length === 0 ? (
                       <tr>
-                        <td colSpan={activeTemplateItems.length + 5}>
+                        <td colSpan={activeTemplateItems.length + 6}>
                           <EmptyState
                             illustration="garden"
                             title="暂无学员"
@@ -2606,7 +2865,7 @@ function PreServiceDesk() {
                         <React.Fragment key={section.key}>
                           {groupBy !== "none" && (
                             <tr>
-                              <td colSpan={activeTemplateItems.length + 5}>
+                              <td colSpan={activeTemplateItems.length + 6}>
                                 <GroupHeader
                                   kind={groupBy}
                                   title={section.label}
@@ -2673,12 +2932,28 @@ function PreServiceDesk() {
                                       size="xs"
                                       className="max-w-full !whitespace-normal break-all"
                                     />
-                                    <span>第{r.trainingRound}轮</span>
+                                    <span className="inline-flex items-center gap-1">
+                                      第{r.trainingRound}轮
+                                      {r.trainingRound >= 2 && (
+                                        <StatusBadge
+                                          tone="brand"
+                                          label="二培"
+                                          className="!px-1.5 !py-0 text-[10px]"
+                                        />
+                                      )}
+                                    </span>
                                   </div>
                                   {primaryFor(r)}
                                   {dropped && (
                                     <StatusBadge tone="danger" label="未通过" className="mt-1" />
                                   )}
+                                </td>
+                                <td className="py-2.5 px-2">
+                                  <ReadinessChips
+                                    readiness={r.readiness}
+                                    editable={Boolean(canToggleReadiness && r.enrollmentId)}
+                                    onToggle={(field) => void toggleReadiness(r, field)}
+                                  />
                                 </td>
                                 {activeTemplateItems.map((item) => (
                                   <td key={item.code} className="py-2.5 px-1.5 text-center">
@@ -2994,33 +3269,72 @@ function PreServiceDesk() {
               <h3 className="text-sm font-extrabold">阶段观察与评价 · 仅内部可见，新师不可见</h3>
               <div className="space-y-3">
                 <div>
-                  <label className="text-secondary mb-1 block text-xs font-semibold">课堂 / 阶段表现</label>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-secondary block text-xs font-semibold">课堂呈现与控场</label>
+                    <TrainerEvalQuickLevels
+                      value={activeRow.trainerStageEval}
+                      disabled={!canEditDrawerRow}
+                      onChange={(level) =>
+                        updateRowField(
+                          drawerIdx,
+                          "trainerStageEval",
+                          applyTrainerEvalLevel(activeRow.trainerStageEval, level)
+                        )
+                      }
+                    />
+                  </div>
                   <textarea
                     rows={2}
                     disabled={!canEditDrawerRow}
                     value={activeRow.trainerStageEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerStageEval", e.target.value)}
-                    placeholder="课堂/阶段表现观察..."
+                    placeholder="课堂呈现与控场观察…"
                     className="input-refined w-full h-11 px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="text-secondary mb-1 block text-xs font-semibold">态度与抗压能力</label>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-secondary block text-xs font-semibold">学习态度与抗压</label>
+                    <TrainerEvalQuickLevels
+                      value={activeRow.trainerAttitudeEval}
+                      disabled={!canEditDrawerRow}
+                      onChange={(level) =>
+                        updateRowField(
+                          drawerIdx,
+                          "trainerAttitudeEval",
+                          applyTrainerEvalLevel(activeRow.trainerAttitudeEval, level)
+                        )
+                      }
+                    />
+                  </div>
                   <input
                     disabled={!canEditDrawerRow}
                     value={activeRow.trainerAttitudeEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerAttitudeEval", e.target.value)}
-                    placeholder="态度与抗压能力观察..."
+                    placeholder="学习态度与抗压观察…"
                     className="input-refined w-full h-11 px-3 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="text-secondary mb-1 block text-xs font-semibold">沟通与团队融入</label>
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+                    <label className="text-secondary block text-xs font-semibold">人际沟通与性格</label>
+                    <TrainerEvalQuickLevels
+                      value={activeRow.trainerSocialEval}
+                      disabled={!canEditDrawerRow}
+                      onChange={(level) =>
+                        updateRowField(
+                          drawerIdx,
+                          "trainerSocialEval",
+                          applyTrainerEvalLevel(activeRow.trainerSocialEval, level)
+                        )
+                      }
+                    />
+                  </div>
                   <input
                     disabled={!canEditDrawerRow}
                     value={activeRow.trainerSocialEval}
                     onChange={(e) => updateRowField(drawerIdx, "trainerSocialEval", e.target.value)}
-                    placeholder="沟通与团队融入观察..."
+                    placeholder="人际沟通与性格观察…"
                     className="input-refined w-full h-11 px-3 text-sm"
                   />
                 </div>
