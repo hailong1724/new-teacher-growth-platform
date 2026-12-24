@@ -37,12 +37,32 @@ export type CandidateEvalVerdictTone =
 
 export type JobFitStatus = "匹配" | "部分匹配" | "待验证" | "需重点确认";
 
+export type CandidateReportMode = "process" | "final";
+
+export interface ProcessProgressStep {
+  key: string;
+  label: string;
+  done: boolean;
+  statusText: string;
+}
+
+export interface JudgeCrossCheck {
+  status: "disagreement" | "single_judge" | "consensus";
+  tone: "warm" | "brand" | "success";
+  title: string;
+  detail: string;
+  diffDims: string[];
+  judgeCount: number;
+  singleJudgeIsTrainer: boolean;
+}
+
 export interface CandidateEvalBriefInput {
   id: string;
   name: string;
   project?: string | null;
   classRole?: string | null;
   stage: string;
+  trainerName?: string | null;
   trainingRound?: number | null;
   finalDecisionStatus?: string | null;
   finalDecisionNote?: string | null;
@@ -105,6 +125,9 @@ export interface CandidateEvalBriefInput {
 }
 
 export interface CandidateEvalBrief {
+  reportMode: CandidateReportMode;
+  processProgress: ProcessProgressStep[];
+  judgeCrossCheck: JudgeCrossCheck | null;
   verdictStatus: CandidateEvalVerdictStatus;
   verdictTone: CandidateEvalVerdictTone;
   positioningSummary: string;
@@ -458,6 +481,69 @@ function buildAutoPreOfferChecks(params: {
   return checks;
 }
 
+function buildJudgeCrossCheck(
+  finalExams: NonNullable<CandidateEvalBriefInput["finalExams"]>,
+  trainerName: CandidateEvalBriefInput["trainerName"],
+  grades: string[],
+  results: string[]
+): JudgeCrossCheck | null {
+  const judgeCount = finalExams.length;
+  if (judgeCount === 0) return null;
+  if (judgeCount === 1) {
+    const normalize = (s?: string | null) => String(s ?? "").replace(/\s+/g, "").trim();
+    const judgeNameNorm = normalize(finalExams[0].judgeName);
+    const trainerNameNorm = normalize(trainerName);
+    const singleJudgeIsTrainer = Boolean(
+      judgeNameNorm && trainerNameNorm && judgeNameNorm === trainerNameNorm
+    );
+    return {
+      status: "single_judge",
+      tone: "warm",
+      title: "单评委复核提示",
+      detail: singleJudgeIsTrainer
+        ? "当前仅 1 位评委记录，且与负责培训师为同一人，缺少独立交叉复核；建议在体验课或试讲环节安排另一位评委复核。"
+        : "当前仅 1 位评委记录，缺少交叉复核；建议在体验课或试讲环节补充独立复核。",
+      diffDims: [],
+      judgeCount,
+      singleJudgeIsTrainer,
+    };
+  }
+
+  const dimensions = [
+    ["teachingContent", "教学内容"],
+    ["teachingForm", "教学形式"],
+    ["teachingState", "教学状态"],
+  ] as const;
+  const diffDims: string[] = [];
+  for (const [key, label] of dimensions) {
+    const values = finalExams.map((exam) => exam[key]?.trim()).filter(Boolean);
+    if (new Set(values).size > 1) diffDims.push(label);
+  }
+  const differences = [...diffDims];
+  if (grades.length > 1) differences.push("等级");
+  if (results.length > 1) differences.push("结论");
+  if (differences.length > 0) {
+    return {
+      status: "disagreement",
+      tone: "warm",
+      title: "评委分歧复核提示",
+      detail: `评委对${differences.join("、")}的意见不一致，建议在体验课或试讲时对照评委原话复核。`,
+      diffDims,
+      judgeCount,
+      singleJudgeIsTrainer: false,
+    };
+  }
+  return {
+    status: "consensus",
+    tone: "success",
+    title: "多评委一致验证",
+    detail: `${judgeCount} 位评委在三维评定、等级与结论上均一致，现场表现较稳定。`,
+    diffDims,
+    judgeCount,
+    singleJudgeIsTrainer: false,
+  };
+}
+
 export function buildCandidateEvalBrief(
   teacher: CandidateEvalBriefInput,
   options: { showSensitiveGpi: boolean }
@@ -498,6 +584,8 @@ export function buildCandidateEvalBrief(
   const allExams = Array.isArray(teacher.finalExams) ? teacher.finalExams : [];
   const round = teacher.trainingRound ?? Math.max(1, ...allExams.map(ex => ex.round ?? 1));
   const finalExams = allExams.filter(ex => !ex.masked && ex.isCurrent !== false && (ex.round ?? 1) === round);
+  const reportMode: CandidateReportMode =
+    finalExams.length === 0 && PRE_SERVICE_STAGES.includes(stage) ? "process" : "final";
   const mentorshipLogs: NonNullable<CandidateEvalBriefInput["mentorshipLogs"]> =
     Array.isArray(teacher.mentorshipLogs) ? teacher.mentorshipLogs : [];
   const extras = teacher.evalExtras ?? null;
@@ -539,6 +627,7 @@ export function buildCandidateEvalBrief(
 
   const grades = [...new Set(finalExams.map(ex => cleanFreeText(ex.grade, 10)).filter(Boolean))].sort();
   const results = [...new Set(finalExams.map(ex => (ex.result ?? "").trim()))];
+  const judgeCrossCheck = buildJudgeCrossCheck(finalExams, teacher.trainerName, grades, results);
   const divided = results.length > 1 || grades.length > 1;
   const finalGrade = grades.join(" / ") || "待补充";
   const examResultLabel = divided ? "评委意见有分歧，请逐条核对" : displayExamResult(results[0]);
@@ -932,6 +1021,10 @@ export function buildCandidateEvalBrief(
   }
 
   // 7. 材料完整性清单（7 项）。
+  const basicProfilePresent = Boolean(
+    cleanFreeText(teacher.name) &&
+      (cleanFreeText(teacher.project) || education || university || major)
+  );
   const videoSegments = Array.isArray(video?.segments)
     ? video!.segments
     : [];
@@ -939,18 +1032,10 @@ export function buildCandidateEvalBrief(
     {
       key: "basic_profile",
       label: "基础档案与背景",
-      present: Boolean(
-        cleanFreeText(teacher.name) &&
-          (cleanFreeText(teacher.project) ||
-            education ||
-            university ||
-            major)
-      ),
-      note:
-        cleanFreeText(teacher.name) &&
-        (cleanFreeText(teacher.project) || education || university || major)
-          ? "基础信息与学历背景已录入"
-          : "姓名、项目或学历背景待补充",
+      present: basicProfilePresent,
+      note: basicProfilePresent
+        ? "基础信息与学历背景已录入"
+        : "姓名、项目或学历背景待补充",
     },
     {
       key: "personality_assessment",
@@ -1005,6 +1090,42 @@ export function buildCandidateEvalBrief(
       note: hasVideoReview
         ? `已录入${videoSegments.length > 0 ? ` ${videoSegments.length} 个环节记录` : "视频审核记录"}`
         : "尚未补录",
+    },
+  ];
+
+  const processProgress: ProcessProgressStep[] = [
+    {
+      key: "basic_profile",
+      label: "基础背景",
+      done: basicProfilePresent,
+      statusText: basicProfilePresent ? "已录入" : "待补充",
+    },
+    {
+      key: "personality_assessment",
+      label: "性格测评",
+      done: hasGpiRecord,
+      statusText: hasGpiRecord ? "已录入" : "待补充",
+    },
+    {
+      key: "preservice_points",
+      label: "职前记录",
+      done: hasTotalPoints || subjectScore !== null,
+      statusText: [
+        totalPoints ? `积分 ${fmtScore(totalPoints)}` : "",
+        subjectScore !== null ? `功底 ${fmtScore(subjectScore)}` : "",
+      ].filter(Boolean).join(" · ") || "待录入",
+    },
+    {
+      key: "trainer_observation",
+      label: "培训师观察",
+      done: hasTrainerEval,
+      statusText: hasTrainerEval ? "已录入" : "待补充",
+    },
+    {
+      key: "final_exam",
+      label: "终试考核",
+      done: finalExams.length > 0,
+      statusText: finalExams.length > 0 ? `已录 ${finalExams.length} 条` : "待终试",
     },
   ];
 
@@ -1347,6 +1468,9 @@ export function buildCandidateEvalBrief(
   );
 
   return {
+    reportMode,
+    processProgress,
+    judgeCrossCheck,
     verdictStatus,
     verdictTone,
     positioningSummary,

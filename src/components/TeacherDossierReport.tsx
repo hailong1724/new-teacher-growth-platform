@@ -65,7 +65,6 @@ export type ReportTeacherShape = Omit<CandidateEvalBriefInput, "finalExams" | "m
   channel?: string | null;
   expectedSalary?: string | null;
   contractType?: string | null;
-  trainerName?: string | null;
   trainingRound?: number | null;
   isExcellent?: boolean | null;
   cohort?: {
@@ -610,10 +609,15 @@ export function TeacherDossierReport({
                     ? "综合评估摘要"
                     : `${teacher.name} · 综合评估档案`}
                 </h2>
-                <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/12 px-2.5 py-0.5 text-[11px] font-semibold text-white/95">
+                <span className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-(--surface-subtle)/12 px-2.5 py-0.5 text-[11px] font-semibold text-white/95">
                   <Lock className="size-3" aria-hidden="true" />
                   内部视角 · 新师不可见
                 </span>
+                {brief.reportMode === "process" && (
+                  <span className="surface-warm-soft inline-flex rounded-full border border-(--warm-border) px-2.5 py-0.5 text-[11px] font-semibold text-(--warm-text) opacity-95 print:opacity-100">
+                    过程版 · 待终试
+                  </span>
+                )}
               </div>
               {(!embedded || isPrintMode) && (
                 <p className="text-xs text-white/85 sm:text-sm">
@@ -638,7 +642,7 @@ export function TeacherDossierReport({
                       type="button"
                       onClick={() => setMenuOpen((prev) => !prev)}
                       aria-expanded={menuOpen}
-                      className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/30 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25"
+                      className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/30 bg-(--surface-subtle)/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-(--surface-subtle)/25"
                     >
                       <Edit3 className="size-3.5" aria-hidden="true" />
                       补录资料
@@ -685,7 +689,7 @@ export function TeacherDossierReport({
                   type="button"
                   onClick={() => void handlePrint()}
                   disabled={printing}
-                  className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/30 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-60"
+                  className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/30 bg-(--surface-subtle)/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-(--surface-subtle)/25 disabled:opacity-60"
                 >
                   <Printer className="size-3.5" aria-hidden="true" />
                   {printing ? "正在准备…" : "打印 / PDF"}
@@ -705,7 +709,7 @@ export function TeacherDossierReport({
               {heroMetrics.map((metric) => (
                 <div
                   key={metric.label}
-                  className="min-w-[6.5rem] rounded-xl border border-white/20 bg-white/10 px-3.5 py-2"
+                  className="min-w-[6.5rem] rounded-xl border border-white/20 bg-(--surface-subtle)/10 px-3.5 py-2"
                 >
                   <div className="text-[11px] font-semibold text-white/80">{metric.label}</div>
                   <div className="mt-0.5 text-xl font-extrabold leading-tight tabular-nums sm:text-2xl">
@@ -718,7 +722,7 @@ export function TeacherDossierReport({
           )}
 
           {(heroStrengthLine || heroWatchLine || showHeroNextLine) && (
-            <div className="mt-4 space-y-1.5 rounded-r-xl border-l-3 border-white/65 bg-white/10 px-3.5 py-3 text-xs leading-6 sm:text-[13px]">
+            <div className="mt-4 space-y-1.5 rounded-r-xl border-l-3 border-white/65 bg-(--surface-subtle)/10 px-3.5 py-3 text-xs leading-6 sm:text-[13px]">
               {heroStrengthLine && (
                 <p className="wrap-anywhere">
                   <strong className="font-bold">▸ 优势底子：</strong>
@@ -910,7 +914,34 @@ export function TeacherDossierReport({
           )}
         </section>
 
-        {/* 第二节：终试评委原话与教学表现（有记录才展示） */}
+        {brief.reportMode === "process" && (
+          <section className="report-section" aria-label="阶段进度">
+            <SectionHeading index={nextSec()} title="阶段进度" />
+            <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5 print:grid-cols-5">
+              {brief.processProgress.map((step) => (
+                <li
+                  key={step.key}
+                  className={`min-w-0 rounded-lg border px-2.5 py-2 text-xs ${
+                    step.done
+                      ? "surface-growth-soft border-(--growth-border) text-(--growth-text)"
+                      : "surface-subtle border-(--border-subtle) text-secondary"
+                  }`}
+                >
+                  <span className="flex items-center gap-1 font-semibold">
+                    {step.done && <Check className="size-3.5 shrink-0" aria-hidden="true" />}
+                    {step.label}
+                  </span>
+                  <span className="mt-0.5 block wrap-anywhere tabular-nums">{step.statusText}</span>
+                </li>
+              ))}
+            </ol>
+            <p className="mt-2 text-xs leading-5 text-secondary">
+              尚未完成终试考核，当前仅呈现过程进度，不作为最终录用结论。
+            </p>
+          </section>
+        )}
+
+        {/* 终试评委原话与教学表现（有记录才展示） */}
         {hasTeachingSection && (
           <section className="report-section" aria-label="终试与教学表现">
             <SectionHeading index={nextSec()} title="终试与教学表现" />
@@ -1019,6 +1050,26 @@ export function TeacherDossierReport({
                     )}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {brief.judgeCrossCheck && (
+              <div
+                className={`mt-2 flex break-inside-avoid items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-5 ${
+                  brief.judgeCrossCheck.tone === "success"
+                    ? "surface-growth-soft border-(--growth-border) text-(--growth-text)"
+                    : "surface-warm-soft border-(--warm-border) text-(--warm-text)"
+                }`}
+              >
+                {brief.judgeCrossCheck.tone === "success" ? (
+                  <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                )}
+                <p className="min-w-0 wrap-anywhere">
+                  <strong className="mr-2 inline-block">{brief.judgeCrossCheck.title}</strong>
+                  {brief.judgeCrossCheck.detail}
+                </p>
               </div>
             )}
 
