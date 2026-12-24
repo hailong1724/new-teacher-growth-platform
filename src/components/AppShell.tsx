@@ -51,7 +51,7 @@ import { PermissionKey } from "@/lib/rbac";
 import { PROJECTS, ROLES, RoleKey, WORKBENCH_ROLES } from "@/lib/domain";
 import { getProjectToneIndex } from "@/lib/project-cohort";
 import { CampusMark } from "./ui/Illustrations";
-import { EmptyState, StatusBadge } from "./ui/Primitives";
+import { EmptyState, InfoTip, StatusBadge } from "./ui/Primitives";
 import { ModalPortal } from "./ui/MotionPrimitives";
 import { ProjectBadge } from "./ui/ScopeBadges";
 import { DEFAULT_MODULE_FLAGS, normalizeModuleFlags, type ModuleFlags } from "@/lib/module-flags";
@@ -1161,8 +1161,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-2 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 motion-safe:transition-colors motion-safe:duration-200">
-          <div className="flex min-w-0 items-center gap-2 md:flex-wrap">
+        <header className="sticky top-0 z-30 header-surface backdrop-blur-xl border-b px-2 sm:px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 motion-safe:transition-colors motion-safe:duration-200">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -1176,6 +1176,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <StatusBadge key={rk} label={ROLES[rk]?.label || rk} />
               ))}
             </div>
+            {user?.demo && (
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <StatusBadge tone="warm" label="演示环境" className="!py-0.5 !px-2 !text-[11px]" />
+                <InfoTip
+                  label="演示环境说明"
+                  align="left"
+                  content="请只使用模拟资料。页面数字仅供演练，请勿用于业务汇报。"
+                />
+              </span>
+            )}
             <HeaderProjectIndicator name={user.name}/>
           </div>
 
@@ -1223,10 +1233,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {user?.demo && <div className="surface-warm-soft rounded-xl px-4 py-2.5 mb-4 text-xs leading-5">
-            <strong>演示环境</strong> · 请只使用模拟资料。页面数字仅供演练，请勿用于业务汇报。
-          </div>}
+        <main className="flex-1 p-4 sm:p-5 lg:px-7 lg:py-4 max-w-[1440px] w-full mx-auto">
           <ListVisits>{children}</ListVisits>
         </main>
       </div>

@@ -45,7 +45,6 @@ import {
   StatusBadge,
   TactileCheckbox,
 } from "@/components/ui/Primitives";
-import { CompactStatStrip } from "@/components/ui/CompactStatStrip";
 import {
   CompactScopeInline,
   FilterToolbar,
@@ -947,17 +946,30 @@ export default function OnboardingCampPage() {
       header={{
         title: "岗前训练营",
         icon: <Flame className="w-5 h-5 text-brand" aria-hidden="true" />,
-        infoTip:
-          "岗前训练营为可选专题活动，不作为入职与项目带教的前置条件；进行中与历史营期数据完整保留。" +
-          (camp && !openCamp
+        infoTip: [
+          "岗前训练营为可选专题活动，不作为入职与项目带教的前置条件；进行中与历史营期数据完整保留。",
+          camp && !openCamp
             ? "本期已结营，可查看记录，不再安排新活动、提交听课、加分或兑换。"
-            : "选择岗前营期查看课表、签到、积分与赛课成绩。") +
-          (ownOnly ? "当前仅显示你自己的记录，积分与赛课成绩不作全营排名。" : ""),
+            : "选择岗前营期查看课表、签到、积分与赛课成绩。",
+          ownOnly ? "当前仅显示你自己的记录，积分与赛课成绩不作全营排名。" : "",
+          camp
+            ? ownOnly
+              ? `我的战队：${myEnrollment?.teamName || "待安排"}；累计积分 ${totalEarnedAll} 分；PASS 卡：${
+                  myEnrollment?.hasPassCard ? "已持有" : "暂无"
+                }；已确认听课 ${confirmedObservations} 次。`
+              : `在营 ${enrollments.length} 人；累计积分 ${totalEarnedAll} 分；PASS 卡 ${passCardHolders} 人；已确认听课 ${confirmedObservations} 次。`
+            : "",
+        ].filter(Boolean).join(""),
         meta: camp ? (
           <span className="inline-flex flex-wrap items-center gap-1.5">
             {campBadge}
             <span className="text-[11px] text-muted tabular-nums">
               {camp.startDate} ~ {camp.endDate} · 运营：{camp.opsOwnerName || "待指定"}
+            </span>
+            <span className="surface-subtle inline-flex min-h-5 items-center rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums text-secondary">
+              {ownOnly
+                ? `我的战队 ${myEnrollment?.teamName || "待安排"} · PASS 卡 ${myEnrollment?.hasPassCard ? "已持有" : "暂无"}`
+                : `在营 ${enrollments.length} 人 · PASS 卡 ${passCardHolders}`}
             </span>
           </span>
         ) : undefined,
@@ -1046,13 +1058,77 @@ export default function OnboardingCampPage() {
       }
       toolbar={
         camp && !ownOnly ? (
-          <FilterToolbar onReset={resetScope} resetActive={project !== "全部"}>
-            <CompactScopeInline
-              projects={availableProjects}
-              projectValue={project}
-              onProjectChange={setProject}
-            />
-          </FilterToolbar>
+          tab === "roster" ? (
+            <FilterToolbar
+              onReset={() => {
+                setRosterSearch("");
+                setRosterTeam("全部");
+                resetScope();
+              }}
+              resetActive={rosterSearch.trim() !== "" || rosterTeam !== "全部" || project !== "全部"}
+              moreFiltersActiveCount={project !== "全部" ? 1 : 0}
+              moreFilters={
+                availableProjects.length > 1 ? (
+                  <label className="block space-y-1">
+                    <span className="font-semibold text-secondary">项目</span>
+                    <select
+                      aria-label="按项目筛选营员"
+                      value={project}
+                      onChange={(e) => setProject(e.target.value)}
+                      className="select-refined h-8 w-full !px-2.5 !py-0 text-xs font-medium"
+                    >
+                      <option value="全部">全部项目</option>
+                      {availableProjects.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : undefined
+              }
+              right={
+                <span className="text-[11px] tabular-nums text-muted">
+                  共 {filteredRoster.length} / {enrollments.length} 位
+                </span>
+              }
+            >
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={rosterSearch}
+                  onChange={(e) => setRosterSearch(e.target.value)}
+                  aria-label="搜索营员姓名、战队或导师"
+                  placeholder="搜索营员姓名、战队或导师"
+                  className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+              {rosterTeams.length > 1 && (
+                <SelectField
+                  aria-label="按战队筛选营员"
+                  value={rosterTeam}
+                  onChange={(e) => setRosterTeam(e.target.value)}
+                  wrapperClassName="max-w-full"
+                  className="!w-auto max-w-full !py-1.5 text-xs font-medium"
+                >
+                  <option value="全部">全部战队</option>
+                  {rosterTeams.map((team) => (
+                    <option key={team} value={team}>{team}</option>
+                  ))}
+                </SelectField>
+              )}
+            </FilterToolbar>
+          ) : (
+            <FilterToolbar onReset={resetScope} resetActive={project !== "全部"}>
+              <CompactScopeInline
+                projects={availableProjects}
+                projectValue={project}
+                onProjectChange={setProject}
+              />
+            </FilterToolbar>
+          )
         ) : undefined
       }
     >
@@ -1083,160 +1159,103 @@ export default function OnboardingCampPage() {
         </BentoCard>
       ) : (
         <>
-          <CompactStatStrip
-            ariaLabel="岗前训练营概览"
-            items={[
-              ownOnly
-                ? { key: "team", label: "我的战队", value: myEnrollment?.teamName || "待安排", tone: "brand" }
-                : { key: "enrolled", label: "在营人数", value: enrollments.length, unit: "人", tone: "brand" },
-              { key: "earned", label: "累计积分", value: totalEarnedAll, unit: "分", tone: "success" },
-              ownOnly
-                ? { key: "pass", label: "PASS 卡", value: myEnrollment?.hasPassCard ? "已持有" : "暂无", tone: "warm" }
-                : { key: "pass", label: "PASS 卡", value: passCardHolders, unit: "人", tone: "warm" },
-              { key: "obs", label: "已确认听课", value: confirmedObservations, unit: "次" },
-            ]}
-          />
-
           {/* 全员参训总表 */}
           {tab === "roster" && !ownOnly && (
-            <BentoCard className="min-w-0 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="flex items-center gap-1.5 text-sm font-bold">
-                  <Users className="h-4 w-4 text-brand" aria-hidden="true" />
-                  全员参训总表
-                </h2>
-                <span className="text-[11px] tabular-nums text-muted">
-                  共 {filteredRoster.length} / {enrollments.length} 位
-                </span>
+            enrollments.length === 0 ? (
+              <div className="overflow-x-auto rounded-xl border border-(--border-subtle) bg-(--surface-card)">
+                <EmptyState compact illustration="caught-up" title="暂无营员" />
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-0 flex-1 sm:max-w-xs">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={rosterSearch}
-                    onChange={(e) => setRosterSearch(e.target.value)}
-                    aria-label="搜索营员姓名、战队或导师"
-                    placeholder="搜索营员姓名、战队或导师"
-                    className="input-refined w-full py-1.5 pl-8 pr-3 text-xs"
-                  />
-                </div>
-                <SelectField
-                  aria-label="按战队筛选营员"
-                  value={rosterTeam}
-                  onChange={(e) => setRosterTeam(e.target.value)}
-                  wrapperClassName="max-w-full"
-                  className="!w-auto max-w-full !py-1.5 text-xs font-medium"
-                >
-                  <option value="全部">全部战队</option>
-                  {rosterTeams.map((team) => (
-                    <option key={team} value={team}>
-                      {team}
-                    </option>
-                  ))}
-                </SelectField>
+            ) : filteredRoster.length === 0 ? (
+              <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
+                没有找到匹配的营员，可换一个姓名、战队或项目试试。
               </div>
-              {enrollments.length === 0 ? (
-                <EmptyState
-                  compact
-                  illustration="caught-up"
-                  title="暂无营员"
-                />
-              ) : filteredRoster.length === 0 ? (
-                <div className="surface-subtle rounded-xl border p-4 text-center text-xs text-secondary">
-                  没有找到匹配的营员，可换一个姓名、战队或项目试试。
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[860px] text-xs">
-                    <thead>
-                      <tr className="border-b border-(--border-subtle) text-left text-secondary">
-                        <th className="py-2 pr-3 font-bold">姓名</th>
-                        <th className="py-2 pr-3 font-bold">项目</th>
-                        <th className="py-2 pr-3 font-bold">战队</th>
-                        {schedule.map((day, idx) => (
-                          <th key={day.dayKey} className="py-2 pr-3 text-center font-bold">
-                            <span className="block">第 {idx + 1} 天</span>
-                            <span className="block text-[10px] font-normal text-muted">
-                              {attendanceDate(camp, schedule, day.dayKey) || "日期待核对"}
-                            </span>
-                          </th>
-                        ))}
-                        <th className="py-2 pr-3 text-right font-bold">总积分</th>
-                        <th className="py-2 pr-3 text-center font-bold">已确认听课</th>
-                        <th className="py-2 pr-3 text-right font-bold">赛课均分</th>
-                        <th className="py-2 font-bold">奖项</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredRoster.map((e) => (
-                        <tr key={e.id} className="border-b border-(--border-subtle) last:border-b-0">
-                          <td className="py-2.5 pr-3">
-                            <Link
-                              href={`/teachers/${e.teacherId}`}
-                              className="font-bold text-(--page-text) hover:text-brand hover:underline"
-                            >
-                              {e.teacherName}
-                            </Link>
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <ProjectBadge project={e.teacherProject} size="xs" />
-                          </td>
-                          <td className="py-2.5 pr-3 font-semibold text-secondary">{e.teamName}</td>
-                          {schedule.map((day) => {
-                            const status = e.attendance[day.dayKey] || "待签到";
-                            return (
-                              <td key={day.dayKey} className="py-2.5 pr-3 text-center">
-                                {status === "已签到" ? (
-                                  <StatusBadge
-                                    tone="success"
-                                    label="已签到"
-                                    icon={<CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
-                                  />
-                                ) : (
-                                  <span
-                                    className={
-                                      status === "待签到"
-                                        ? "text-muted"
-                                        : "font-semibold text-(--warm-text)"
-                                    }
-                                  >
-                                    {status}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                          <td className="py-2.5 pr-3 text-right font-extrabold tabular-nums text-brand">
-                            {e.totalEarned}
-                          </td>
-                          <td className="py-2.5 pr-3 text-center font-semibold tabular-nums">
-                            {e.confirmedObservations}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">
-                            {e.avgContestScore == null ? "—" : e.avgContestScore}
-                          </td>
-                          <td className="py-2.5">
-                            {e.contestAwards.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {e.contestAwards.map((award) => (
-                                  <StatusBadge key={award} tone="warm" label={award} />
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </td>
-                        </tr>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-(--border-subtle) bg-(--surface-card)">
+                <table className="w-full min-w-[860px] text-xs">
+                  <thead>
+                    <tr className="border-b border-(--border-subtle) text-left text-secondary">
+                      <th className="py-2 pr-3 font-bold">姓名</th>
+                      <th className="py-2 pr-3 font-bold">项目</th>
+                      <th className="py-2 pr-3 font-bold">战队</th>
+                      {schedule.map((day, idx) => (
+                        <th key={day.dayKey} className="py-2 pr-3 text-center font-bold">
+                          <span className="block">第 {idx + 1} 天</span>
+                          <span className="block text-[10px] font-normal text-muted">
+                            {attendanceDate(camp, schedule, day.dayKey) || "日期待核对"}
+                          </span>
+                        </th>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </BentoCard>
+                      <th className="py-2 pr-3 text-right font-bold">总积分</th>
+                      <th className="py-2 pr-3 text-center font-bold">已确认听课</th>
+                      <th className="py-2 pr-3 text-right font-bold">赛课均分</th>
+                      <th className="py-2 font-bold">奖项</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRoster.map((e) => (
+                      <tr key={e.id} className="border-b border-(--border-subtle) last:border-b-0">
+                        <td className="py-2.5 pr-3">
+                          <Link
+                            href={`/teachers/${e.teacherId}`}
+                            className="font-bold text-(--page-text) hover:text-brand hover:underline"
+                          >
+                            {e.teacherName}
+                          </Link>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <ProjectBadge project={e.teacherProject} size="xs" />
+                        </td>
+                        <td className="py-2.5 pr-3 font-semibold text-secondary">{e.teamName}</td>
+                        {schedule.map((day) => {
+                          const status = e.attendance[day.dayKey] || "待签到";
+                          return (
+                            <td key={day.dayKey} className="py-2.5 pr-3 text-center">
+                              {status === "已签到" ? (
+                                <StatusBadge
+                                  tone="success"
+                                  label="已签到"
+                                  icon={<CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+                                />
+                              ) : (
+                                <span
+                                  className={
+                                    status === "待签到"
+                                      ? "text-muted"
+                                      : "font-semibold text-(--warm-text)"
+                                  }
+                                >
+                                  {status}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="py-2.5 pr-3 text-right font-extrabold tabular-nums text-brand">
+                          {e.totalEarned}
+                        </td>
+                        <td className="py-2.5 pr-3 text-center font-semibold tabular-nums">
+                          {e.confirmedObservations}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-semibold tabular-nums">
+                          {e.avgContestScore == null ? "—" : e.avgContestScore}
+                        </td>
+                        <td className="py-2.5">
+                          {e.contestAwards.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {e.contestAwards.map((award) => (
+                                <StatusBadge key={award} tone="warm" label={award} />
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
           )}
 
           {/* 课表与签到 */}

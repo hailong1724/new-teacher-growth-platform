@@ -126,7 +126,7 @@ export function MoreFiltersPopover({
           id={panelId}
           role="dialog"
           aria-label={label}
-          className="absolute right-0 top-full z-40 mt-1.5 w-72 max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-(--control-border) bg-(--surface-elevated) p-3.5 shadow-lg"
+          className="absolute left-0 sm:left-auto sm:right-0 top-full z-40 mt-1.5 w-72 max-w-[calc(100vw-2rem)] space-y-3 rounded-xl border border-(--control-border) bg-(--surface-elevated) p-3.5 shadow-lg"
         >
           <div className="flex items-center justify-between gap-2 border-b border-(--border-subtle) pb-2">
             <span className="text-xs font-bold text-(--page-text)">{label}</span>
