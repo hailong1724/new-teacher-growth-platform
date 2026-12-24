@@ -397,6 +397,7 @@ export default function DashboardPage() {
     let cancelled = false;
     setRecruitmentLoading(true);
     setRecruitmentError(null);
+    setRecruitmentData(null);
     const query = new URLSearchParams();
     if (selectedProject !== "全部") query.set("project", selectedProject);
     query.set("fiscalYear", businessDate().slice(0, 4));

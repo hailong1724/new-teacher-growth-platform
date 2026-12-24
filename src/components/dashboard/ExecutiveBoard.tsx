@@ -267,6 +267,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
     let cancelled = false;
     setRecruitmentLoading(true);
     setRecruitmentError(null);
+    setRecruitmentData(null);
     const query = new URLSearchParams();
     if (project && project !== "全部") query.set("project", project);
     query.set("fiscalYear", String(Number(today.slice(0, 4))));
@@ -653,6 +654,7 @@ export function ExecutiveBoard({ teachers, today, tasks, projects, viewerId, pro
       });
       await onTargetSaved?.(saved);
       retryOverview((value) => value + 1);
+      retryRecruitment((value) => value + 1);
       setTargetModalOpen(false);
     } catch (error) {
       setTargetError(error instanceof Error ? error.message : "目标没有保存成功，请核对后重试。");
