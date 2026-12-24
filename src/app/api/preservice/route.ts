@@ -1,4 +1,5 @@
 import { cohortTraceIds } from "@/lib/preservice-rule-lock";
+import { trainingRoster } from "@/lib/preservice-roster";
 import { claimOpenCohort } from "@/lib/cohort-lifecycle";
 import { permitsProject } from "@/lib/role-projects";
 import { createHash } from "node:crypto";
@@ -247,6 +248,8 @@ export async function GET(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "请先登录" }, { status: 401 });
 
     const cohortId = req.nextUrl.searchParams.get("cohortId") || "";
+    // The roster and score picker are independent of the activity inbox scope.
+    const participantScope = req.nextUrl.searchParams.get("allParticipants") === "1" ? "" : cohortId;
     // Submitted records belong to the enrollment at submission, not the teacher's live cohort.
     // Legacy records without an enrollment stay in the all-cohort view for manual reconciliation.
     const activityCohort = cohortId && cohortId !== "全部" ? { enrollment: { cohortId } } : undefined;
@@ -267,7 +270,8 @@ export async function GET(req: NextRequest) {
         orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
       }),
       prisma.teacherProfile.findMany({
-        where: cohortId && cohortId !== "全部" ? { cohortId } : undefined,
+        where: participantScope && participantScope !== "全部"
+          ? { OR: [{ cohortId: participantScope }, { enrollments: { some: { cohortId: participantScope } } }] } : undefined,
         include: {
           cohort: { include: { template: true } },
           preService: true,
@@ -340,7 +344,9 @@ export async function GET(req: NextRequest) {
       addPending(leaveRequests,pendingLeaves);
     }
     const protectedRules = new Set(userHasPermission(user,"manage_cohorts") ? await cohortTraceIds(prisma) : []);
-    const accessibleTeachers = allTeachers.filter(trainingView);
+    const visibleProfiles = allTeachers.filter(trainingView).map(t => selfTeacherProfile(user, t));
+    const accessibleTeachers = visibleProfiles.filter(t =>
+      !participantScope || participantScope === "全部" || t.cohortId === participantScope);
     const pendingCandidates = pendingRaw.filter(trainingView);
     const activityForViewer = <T extends (typeof submissions)[number] | (typeof leaveRequests)[number]>(items: T[]) =>
       items.filter(item => trainingView(item.teacher)).map(({teacher, enrollment, ...item}) => ({
@@ -365,7 +371,8 @@ export async function GET(req: NextRequest) {
         ...t,
         items: parsePreServiceTemplateItems(t.itemsJson, []),
       })),
-      teachers: accessibleTeachers.map(t => selfTeacherProfile(user, t)),
+      teachers: accessibleTeachers,
+      roster: trainingRoster(visibleProfiles, participantScope),
       pendingCandidates: pendingCandidates.map(t => selfTeacherProfile(user, t)),
       submissions: activityForViewer(submissions),
       leaveRequests: activityForViewer(leaveRequests),
