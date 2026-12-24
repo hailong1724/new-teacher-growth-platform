@@ -1920,6 +1920,11 @@ export default function TeacherDossierPage() {
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-xs text-secondary sm:gap-x-3 sm:text-sm">
               <span className="font-semibold text-(--page-text)">{teacher.project} · {teacher.classRole}</span>
+              {latestMetrics?.commuteCampuses
+                ? <span>带班校区：{latestMetrics.commuteCampuses}</span>
+                : teacher.targetCampus && <span>意向校区：{teacher.targetCampus}</span>}
+              {autoSummaryPreservicePoints != null && <span>职前积分：{autoSummaryPreservicePoints}</span>}
+              {autoSummarySubjectTestScore != null && <span>功底测：{autoSummarySubjectTestScore} 分</span>}
               <span className="border-l border-(--border-strong) pl-2 sm:pl-3">导师：{teacher.dossierInteraction ? teacher.dossierInteraction.mentor || "待核对" : teacher.mentorName || "待分配"}</span>
               <span className="border-l border-(--border-strong) pl-2 sm:pl-3">{dossierStartLabel(teacher, today)}</span>
             </p>
