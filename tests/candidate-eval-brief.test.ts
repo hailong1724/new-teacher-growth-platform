@@ -312,3 +312,87 @@ test("司晗类场景：毕业年为 0 且终试两项不合格时不误判「0 
   assert.ok(failedBrief.watchItems.some((item) => item.includes("过分紧张")));
   assert.ok(!failedBrief.strengths.some((item) => item.includes("过分紧张")));
 });
+
+test("职前培训中尚无终试时展示五步进度，性格测评仅显示录入状态", () => {
+  const brief = buildCandidateEvalBrief(
+    { ...sampleTeacher, stage: "职前培训中", finalExams: [] },
+    { showSensitiveGpi: false }
+  );
+
+  assert.equal(brief.reportMode, "process");
+  assert.equal(brief.processProgress.length, 5);
+  assert.equal(brief.judgeCrossCheck, null);
+  assert.deepEqual(brief.processProgress, [
+    { key: "basic_profile", label: "基础背景", done: true, statusText: "已录入" },
+    { key: "personality_assessment", label: "性格测评", done: true, statusText: "已录入" },
+    { key: "preservice_points", label: "职前记录", done: true, statusText: "功底 67" },
+    { key: "trainer_observation", label: "培训师观察", done: false, statusText: "待补充" },
+    { key: "final_exam", label: "终试考核", done: false, statusText: "待终试" },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(brief.processProgress),
+    /GPI|北森|推荐|风险|低|基础分|承压|意志|共情|学习|7\.4|82|90|86|91/i
+  );
+});
+
+test("仅一位评委且与培训师同名时，忽略姓名中的空白并提示独立复核", () => {
+  const brief = buildCandidateEvalBrief(
+    {
+      ...sampleTeacher,
+      trainerName: " 林 老师 ",
+      finalExams: [{ judgeName: "林老　师", grade: "B", result: "通过" }],
+    },
+    { showSensitiveGpi: false }
+  );
+
+  assert.equal(brief.reportMode, "final");
+  assert.equal(brief.judgeCrossCheck?.status, "single_judge");
+  assert.equal(brief.judgeCrossCheck.singleJudgeIsTrainer, true);
+  assert.equal(brief.judgeCrossCheck.judgeCount, 1);
+  assert.match(brief.judgeCrossCheck.detail, /同一人/);
+});
+
+test("两位评委等级和结论相同但教学内容不同，明确提示分歧维度", () => {
+  const exam = { teachingForm: "合格", teachingState: "合格", grade: "B", result: "通过" };
+  const { judgeCrossCheck } = buildCandidateEvalBrief(
+    {
+      ...sampleTeacher,
+      finalExams: [
+        { ...exam, judgeName: "评委甲", teachingContent: "优秀" },
+        { ...exam, judgeName: "评委乙", teachingContent: "合格" },
+      ],
+    },
+    { showSensitiveGpi: false }
+  );
+
+  assert.equal(judgeCrossCheck?.status, "disagreement");
+  assert.deepEqual(judgeCrossCheck.diffDims, ["教学内容"]);
+  assert.equal(judgeCrossCheck.judgeCount, 2);
+  assert.match(judgeCrossCheck.detail, /教学内容/);
+  assert.equal(judgeCrossCheck.tone, "warm");
+});
+
+test("两位评委的三维评定、等级与结论相同，显示一致验证", () => {
+  const exam = {
+    teachingContent: "优秀",
+    teachingForm: "合格",
+    teachingState: "合格",
+    grade: "B",
+    result: "通过",
+  };
+  const { judgeCrossCheck } = buildCandidateEvalBrief(
+    {
+      ...sampleTeacher,
+      finalExams: [
+        { ...exam, judgeName: "评委甲" },
+        { ...exam, judgeName: "评委乙" },
+      ],
+    },
+    { showSensitiveGpi: false }
+  );
+
+  assert.equal(judgeCrossCheck?.status, "consensus");
+  assert.equal(judgeCrossCheck.diffDims.length, 0);
+  assert.equal(judgeCrossCheck.judgeCount, 2);
+  assert.equal(judgeCrossCheck.tone, "success");
+});
